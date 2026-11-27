@@ -72,7 +72,10 @@ const MARKUP = `
         <div class="speaker-next preview"></div>
       </div>
       <section class="timers" aria-label="Presentation timing">
-        <div class="presenter-clock presentation-clock"><span>Presentation elapsed</span><strong class="speaker-presentation-timer">00:00</strong></div>
+        <div class="presenter-clock presentation-clock">
+          <div class="presenter-clock-heading"><span>Presentation elapsed</span><button class="speaker-reset-timer" title="Restart the presentation and slide timers from 00:00">Reset</button></div>
+          <strong class="speaker-presentation-timer">00:00</strong>
+        </div>
         <div class="presenter-clock slide-clock"><span>Current slide</span><strong class="speaker-slide-timer">00:00</strong></div>
         <div class="presenter-clock wall-clock"><span>Local time</span><strong class="speaker-wall-clock">--:--</strong></div>
       </section>
@@ -342,6 +345,7 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
   pick('.speaker-prev').addEventListener('click', send({ type: 'prev' }));
   pick('.speaker-next-button').addEventListener('click', send({ type: 'next' }));
   pick('.speaker-blank').addEventListener('click', send({ type: 'toggleBlank' }));
+  pick('.speaker-reset-timer').addEventListener('click', send({ type: 'resetTimer' }));
   slidesButton.addEventListener('click', toggleOverview);
   gridButton.addEventListener('click', toggleGrid);
   pick('.speaker-overview-close').addEventListener('click', closeOverview);

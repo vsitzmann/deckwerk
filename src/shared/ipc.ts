@@ -252,6 +252,8 @@ export type { AgentContextDraft, AgentRequest, AgentResponse };
 
 export type PresentationCommand =
   | { type: 'next' | 'prev' | 'toggleBlank' | 'swapDisplays' | 'exit' }
+  /** Restart the presentation and slide timers from now; the surface that owns the cursor owns the clocks. */
+  | { type: 'resetTimer' }
   | { type: 'goTo'; slide: number }
   /** The presenter's video speed for the current slide (`>` / `<` / `=`). */
   | { type: 'videoRate'; change: 'faster' | 'slower' | 'normal' };

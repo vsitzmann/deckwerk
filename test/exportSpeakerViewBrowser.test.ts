@@ -163,6 +163,16 @@ it('keeps offline export windows in sync over builds, slides, blanking and reope
       await assertState();
     }
 
+    // Reset restarts both clocks. Speaker View never restarts its own: the
+    // 00:00 is the new start the presentation sends back.
+    const clocks = () => speaker.evaluate<{ talk: string; slide: string }>(`({
+      talk: document.querySelector('.speaker-presentation-timer').textContent,
+      slide: document.querySelector('.speaker-slide-timer').textContent,
+    })`);
+    await eventually(clocks, 'the presentation timer never left 00:00', (c) => c.talk !== '00:00');
+    await speaker.click('.speaker-reset-timer', 'Reset');
+    await eventually(clocks, 'Reset did not restart the timers', (c) => c.talk === '00:00' && c.slide === '00:00');
+
     await speaker.click('.speaker-end');
     await eventually(async () => {
       const response = await fetch(`http://127.0.0.1:${debugPort}/json/list`);

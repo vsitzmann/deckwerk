@@ -223,6 +223,19 @@ describe.skipIf(!electronBinary)('browser presentation pair', () => {
       (value) => value === '1',
     );
 
+    // Reset: the audience owns the clocks, and restarts them from the speaker's press.
+    await eventually(
+      async () => speaker!.evaluate<SpeakerReading>(SPEAKER_PROBE),
+      'the presentation timer never left 00:00 before Reset',
+      (value) => value.presentation !== null && value.presentation !== '00:00',
+    );
+    await speaker.click('.speaker-reset-timer', 'Speaker View reset timer');
+    await eventually(
+      async () => speaker!.evaluate<SpeakerReading>(SPEAKER_PROBE),
+      'Reset did not restart the presentation timer',
+      (value) => value.presentation === '00:00',
+    );
+
     // Previous, twice, from the first slide of the range: the second must not
     // walk out of the range into the rest of the deck.
     await speaker.click('.speaker-prev', 'Speaker View previous');

@@ -176,11 +176,12 @@ describe('speaker view', () => {
     host.querySelector<HTMLButtonElement>('.speaker-prev')!.click();
     host.querySelector<HTMLButtonElement>('.speaker-next-button')!.click();
     host.querySelector<HTMLButtonElement>('.speaker-blank')!.click();
+    host.querySelector<HTMLButtonElement>('.speaker-reset-timer')!.click();
     host.querySelector<HTMLButtonElement>('.speaker-swap')!.click();
     host.querySelector<HTMLButtonElement>('.speaker-end')!.click();
 
     expect(commands.map((command) => command.type))
-      .toEqual(['prev', 'next', 'toggleBlank', 'swapDisplays', 'exit']);
+      .toEqual(['prev', 'next', 'toggleBlank', 'resetTimer', 'swapDisplays', 'exit']);
     view.destroy();
   });
 

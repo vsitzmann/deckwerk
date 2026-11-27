@@ -33,7 +33,7 @@ let themeLink: HTMLStyleElement | null = null;
  * timers carried over rather than restarted.
  */
 const resume = resumePoint(new URLSearchParams(location.search));
-const startedAt = resume?.startedAt ?? Date.now();
+let startedAt = resume?.startedAt ?? Date.now();
 let slideStartedAt = resume?.slideStartedAt ?? startedAt;
 let timedSlide = resume?.slide ?? -1;
 /**
@@ -194,6 +194,12 @@ window.api.onPresentCommand((command: PresentationCommand) => {
   }
   else if (command.type === 'toggleBlank') toggleBlank();
   else if (command.type === 'videoRate') player.changeVideoRate(command.change);
+  else if (command.type === 'resetTimer') {
+    // Published like any move, so Switch displays carries the new start along.
+    startedAt = Date.now();
+    slideStartedAt = startedAt;
+    publish();
+  }
 });
 
 // Live updates while presenting (editing on a second screen mid-rehearsal).

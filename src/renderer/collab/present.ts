@@ -528,7 +528,7 @@ bus?.subscribe((message) => {
   if (role !== 'audience' || !player) return;
   const command = message.command;
   if (command.type === 'goTo') runCommand(command);
-  else if (command.type === 'next' || command.type === 'prev' || command.type === 'toggleBlank') {
+  else if (command.type === 'next' || command.type === 'prev' || command.type === 'toggleBlank' || command.type === 'resetTimer') {
     runCommand({ type: command.type });
   } else if (command.type === 'exit') {
     if (embedded) window.parent.postMessage({ type: 'present-exit' }, location.origin);
@@ -551,7 +551,13 @@ function runCommand(command: RemoteCommand): void {
   if (command.type === 'next') advance();
   else if (command.type === 'prev') retreat();
   else if (command.type === 'toggleBlank') player.toggleBlank();
-  else {
+  else if (command.type === 'resetTimer') {
+    // The audience owns the clocks as it owns the cursor; a swap hands the new start over.
+    startedAt = Date.now();
+    slideStartedAt = startedAt;
+    timedSlide = player.getCursor().slide;
+    publishState(player.getCursor(), lastState.steps);
+  } else {
     player.goToSlide(range
       ? Math.min(Math.max(command.slide, range.start), range.end)
       : command.slide, { play: true });

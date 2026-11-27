@@ -10,6 +10,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; }
 .next-panel .preview { aspect-ratio: 16 / 9; }
 .timers { display: flex; flex-direction: column; justify-content: center; gap: clamp(18px, 3vh, 32px); min-height: 0; }
 .presenter-clock { display: grid; gap: 6px; }
+.presenter-clock-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .presenter-clock span { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .presenter-clock strong { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; font-variant-numeric: tabular-nums; line-height: .95; }
 .presentation-clock strong { font-size: clamp(58px, 6vw, 84px); font-weight: 750; letter-spacing: -.06em; }

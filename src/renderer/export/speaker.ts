@@ -300,6 +300,13 @@ export function exportSpeakerControls(root: HTMLElement, canvas: Deck['canvas'])
             case 'videoRate':
               if (['faster', 'slower', 'normal'].includes(message.data.change)) player.changeVideoRate(message.data.change);
               break;
+            case 'resetTimer': {
+              // The presentation owns the clocks, as it owns the cursor.
+              const now = Date.now();
+              state = { ...state, startedAt: now, slideStartedAt: now };
+              publish();
+              break;
+            }
           }
         };
         publish();
