@@ -163,6 +163,20 @@ it('keeps offline export windows in sync over builds, slides, blanking and reope
       await assertState();
     }
 
+    // − and + resize the notes text in place, and move nothing in the show.
+    const notesSize = () => speaker.evaluate<number>(
+      'parseFloat(getComputedStyle(document.querySelector(".speaker-notes")).fontSize)',
+    );
+    const before = await notesSize();
+    await speaker.click('.speaker-notes-larger', 'larger notes');
+    expect(await notesSize()).toBeGreaterThan(before);
+    await speaker.click('.speaker-notes-smaller', 'smaller notes');
+    await speaker.click('.speaker-notes-smaller', 'smaller notes again');
+    expect(await notesSize()).toBeLessThan(before);
+    await speaker.click('.speaker-notes-larger', 'back to the default');
+    expect(await notesSize()).toBe(before);
+    await assertState();
+
     // Reset restarts both clocks. Speaker View never restarts its own: the
     // 00:00 is the new start the presentation sends back.
     const clocks = () => speaker.evaluate<{ talk: string; slide: string }>(`({

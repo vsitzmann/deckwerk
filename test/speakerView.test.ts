@@ -5,6 +5,8 @@ import type { PresentationCommand, PresentationState } from '../src/shared/ipc.j
 import {
   bindSpeakerKeys,
   createSpeakerView,
+  NOTES_SCALE_KEY,
+  NOTES_SCALES,
   type SpeakerViewOptions,
 } from '../src/renderer/presenter/speakerView.js';
 
@@ -183,6 +185,46 @@ describe('speaker view', () => {
     expect(commands.map((command) => command.type))
       .toEqual(['prev', 'next', 'toggleBlank', 'resetTimer', 'swapDisplays', 'exit']);
     view.destroy();
+  });
+
+  it('steps the notes text size with − and +, within limits, and remembers it per machine', () => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+      removeItem: (key: string) => void stored.delete(key),
+    });
+    const view = open();
+    view.setDeck(deckOf(['Intro']));
+    const smaller = host.querySelector<HTMLButtonElement>('.speaker-notes-smaller')!;
+    const larger = host.querySelector<HTMLButtonElement>('.speaker-notes-larger')!;
+    const scale = () => host.style.getPropertyValue('--speaker-notes-scale');
+    expect(scale()).toBe('1');
+
+    larger.click();
+    larger.click();
+    expect(scale()).toBe('1.35');
+    smaller.click();
+    expect(scale()).toBe('1.15');
+    // Resizing the text is not a presenter command.
+    expect(commands).toEqual([]);
+
+    for (let i = 0; i < NOTES_SCALES.length; i += 1) larger.click();
+    expect(scale()).toBe(String(NOTES_SCALES.at(-1)));
+    expect(larger.disabled).toBe(true);
+    for (let i = 0; i < NOTES_SCALES.length; i += 1) smaller.click();
+    expect(scale()).toBe(String(NOTES_SCALES[0]));
+    expect(smaller.disabled).toBe(true);
+    expect(larger.disabled).toBe(false);
+    view.destroy();
+    expect(scale()).toBe('');
+
+    // The next Speaker View on this machine opens at the size last chosen.
+    const reopened = open();
+    expect(host.style.getPropertyValue('--speaker-notes-scale')).toBe(String(NOTES_SCALES[0]));
+    expect(stored.get(NOTES_SCALE_KEY)).toBe(String(NOTES_SCALES[0]));
+    reopened.destroy();
+    vi.unstubAllGlobals();
   });
 
   it('opens a docked slide rail and jumps to a chosen slide', () => {

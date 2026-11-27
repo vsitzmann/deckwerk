@@ -80,7 +80,13 @@ const MARKUP = `
         <div class="presenter-clock wall-clock"><span>Local time</span><strong class="speaker-wall-clock">--:--</strong></div>
       </section>
       <section class="notes-panel" aria-label="Speaker notes">
-        <h2>Notes</h2>
+        <div class="panel-heading">
+          <h2>Notes</h2>
+          <div class="speaker-notes-size" role="group" aria-label="Notes text size">
+            <button class="speaker-notes-smaller" title="Smaller notes text" aria-label="Smaller notes text">−</button>
+            <button class="speaker-notes-larger" title="Larger notes text" aria-label="Larger notes text">+</button>
+          </div>
+        </div>
         <textarea class="speaker-notes" aria-label="Speaker notes for the current slide" placeholder="Notes for this slide…" spellcheck="true"></textarea>
       </section>
     </aside>
@@ -99,6 +105,32 @@ const MARKUP = `
     <button class="speaker-end danger">End show</button>
   </footer>
 `;
+
+/**
+ * Sizes the notes text steps through, as multiples of its default. The choice
+ * is the presenter's eyesight and screen, not the deck's, so it is kept per
+ * machine (like the UI theme) and shared by every Speaker View shell.
+ */
+export const NOTES_SCALES = [0.5, 0.6, 0.75, 0.9, 1, 1.15, 1.35, 1.6, 1.9, 2.25] as const;
+export const NOTES_SCALE_KEY = 'deckwerk.speakerNotesScale';
+
+function storedNotesScale(): number {
+  try {
+    const value = Number(localStorage.getItem(NOTES_SCALE_KEY));
+    return (NOTES_SCALES as readonly number[]).includes(value) ? value : 1;
+  } catch {
+    return 1;
+  }
+}
+
+function storeNotesScale(scale: number): void {
+  try {
+    if (scale === 1) localStorage.removeItem(NOTES_SCALE_KEY);
+    else localStorage.setItem(NOTES_SCALE_KEY, String(scale));
+  } catch {
+    // A locked-down profile (or a file:// export) still sizes this window.
+  }
+}
 
 export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
   const { host, resolveSrc, onCommand, now = () => Date.now() } = options;
@@ -346,6 +378,27 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
   pick('.speaker-next-button').addEventListener('click', send({ type: 'next' }));
   pick('.speaker-blank').addEventListener('click', send({ type: 'toggleBlank' }));
   pick('.speaker-reset-timer').addEventListener('click', send({ type: 'resetTimer' }));
+
+  const smaller = pick<HTMLButtonElement>('.speaker-notes-smaller');
+  const larger = pick<HTMLButtonElement>('.speaker-notes-larger');
+  let notesScale = storedNotesScale();
+  const applyNotesScale = (): void => {
+    host.style.setProperty('--speaker-notes-scale', String(notesScale));
+    const index = (NOTES_SCALES as readonly number[]).indexOf(notesScale);
+    smaller.disabled = index <= 0;
+    larger.disabled = index >= NOTES_SCALES.length - 1;
+  };
+  const stepNotesScale = (by: number): void => {
+    const index = (NOTES_SCALES as readonly number[]).indexOf(notesScale);
+    const next = NOTES_SCALES[Math.min(NOTES_SCALES.length - 1, Math.max(0, index + by))];
+    if (next === notesScale) return;
+    notesScale = next;
+    storeNotesScale(next);
+    applyNotesScale();
+  };
+  smaller.addEventListener('click', () => stepNotesScale(-1));
+  larger.addEventListener('click', () => stepNotesScale(1));
+  applyNotesScale();
   slidesButton.addEventListener('click', toggleOverview);
   gridButton.addEventListener('click', toggleGrid);
   pick('.speaker-overview-close').addEventListener('click', closeOverview);
@@ -398,6 +451,7 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
       theme = null;
       host.replaceChildren();
       host.classList.remove('speaker-view', 'overview-open', 'overview-grid');
+      host.style.removeProperty('--speaker-notes-scale');
     },
   };
 }
