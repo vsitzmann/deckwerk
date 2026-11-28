@@ -7,6 +7,7 @@ import {
   createSpeakerView,
   NOTES_SCALE_KEY,
   NOTES_SCALES,
+  SLIDE_TIMER_HIDDEN_KEY,
   type SpeakerViewOptions,
 } from '../src/renderer/presenter/speakerView.js';
 
@@ -223,6 +224,49 @@ describe('speaker view', () => {
     const reopened = open();
     expect(host.style.getPropertyValue('--speaker-notes-scale')).toBe(String(NOTES_SCALES[0]));
     expect(stored.get(NOTES_SCALE_KEY)).toBe(String(NOTES_SCALES[0]));
+    reopened.destroy();
+    vi.unstubAllGlobals();
+  });
+
+  /** This environment's own localStorage is not a working Storage; the view's is per machine. */
+  const memoryStorage = (): Map<string, string> => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+      removeItem: (key: string) => void stored.delete(key),
+    });
+    return stored;
+  };
+
+  it('hides and shows the time on the current slide, and remembers the choice', () => {
+    const stored = memoryStorage();
+    let now = 1_000_000;
+    const view = open({ now: () => now });
+    view.setDeck(deckOf(['Intro']));
+    view.setState(state({ startedAt: now - 90_000, slideStartedAt: now - 30_000 }));
+    const toggle = host.querySelector<HTMLButtonElement>('.speaker-slide-timer-toggle')!;
+    const timer = host.querySelector<HTMLElement>('.speaker-slide-timer')!;
+    expect(timer.hidden).toBe(false);
+    expect(toggle.textContent).toBe('Hide');
+
+    toggle.click();
+    expect(timer.hidden).toBe(true);
+    expect(toggle.textContent).toBe('Show');
+    // Only the slide clock goes; the talk's own clock keeps counting.
+    now += 5_000;
+    view.tick();
+    expect(host.querySelector('.speaker-presentation-timer')!.textContent).toBe('01:35');
+    expect(commands).toEqual([]);
+    expect(stored.get(SLIDE_TIMER_HIDDEN_KEY)).toBe('1');
+    view.destroy();
+
+    const reopened = open();
+    const toggleAgain = host.querySelector<HTMLButtonElement>('.speaker-slide-timer-toggle')!;
+    expect(host.querySelector<HTMLElement>('.speaker-slide-timer')!.hidden).toBe(true);
+    toggleAgain.click();
+    expect(host.querySelector<HTMLElement>('.speaker-slide-timer')!.hidden).toBe(false);
+    expect(stored.has(SLIDE_TIMER_HIDDEN_KEY)).toBe(false);
     reopened.destroy();
     vi.unstubAllGlobals();
   });

@@ -177,6 +177,16 @@ it('keeps offline export windows in sync over builds, slides, blanking and reope
     expect(await notesSize()).toBe(before);
     await assertState();
 
+    // The time on the current slide can be hidden, leaving the talk's clock.
+    const display = (selector: string) => speaker.evaluate<string>(
+      `getComputedStyle(document.querySelector(${JSON.stringify(selector)})).display`,
+    );
+    await speaker.click('.speaker-slide-timer-toggle', 'Hide slide timer');
+    expect(await display('.speaker-slide-timer')).toBe('none');
+    expect(await display('.speaker-presentation-timer')).not.toBe('none');
+    await speaker.click('.speaker-slide-timer-toggle', 'Show slide timer');
+    expect(await display('.speaker-slide-timer')).not.toBe('none');
+
     // Reset restarts both clocks. Speaker View never restarts its own: the
     // 00:00 is the new start the presentation sends back.
     const clocks = () => speaker.evaluate<{ talk: string; slide: string }>(`({

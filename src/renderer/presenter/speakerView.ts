@@ -76,7 +76,10 @@ const MARKUP = `
           <div class="presenter-clock-heading"><span>Presentation elapsed</span><button class="speaker-reset-timer" title="Restart the presentation and slide timers from 00:00">Reset</button></div>
           <strong class="speaker-presentation-timer">00:00</strong>
         </div>
-        <div class="presenter-clock slide-clock"><span>Current slide</span><strong class="speaker-slide-timer">00:00</strong></div>
+        <div class="presenter-clock slide-clock">
+          <div class="presenter-clock-heading"><span>Current slide</span><button class="speaker-slide-timer-toggle" title="Hide the time spent on the current slide">Hide</button></div>
+          <strong class="speaker-slide-timer">00:00</strong>
+        </div>
         <div class="presenter-clock wall-clock"><span>Local time</span><strong class="speaker-wall-clock">--:--</strong></div>
       </section>
       <section class="notes-panel" aria-label="Speaker notes">
@@ -129,6 +132,27 @@ function storeNotesScale(scale: number): void {
     else localStorage.setItem(NOTES_SCALE_KEY, String(scale));
   } catch {
     // A locked-down profile (or a file:// export) still sizes this window.
+  }
+}
+
+/** Whether the time on the current slide is hidden: a per-machine choice, like the notes size. */
+export const SLIDE_TIMER_HIDDEN_KEY = 'deckwerk.speakerSlideTimerHidden';
+
+function readPreference(key: string): string | null {
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+/** `null` forgets the choice, so the default can change under people who never made one. */
+function writePreference(key: string, value: string | null): void {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+  } catch {
+    // A locked-down profile (or a file:// export) still applies it to this window.
   }
 }
 
@@ -399,6 +423,27 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
   smaller.addEventListener('click', () => stepNotesScale(-1));
   larger.addEventListener('click', () => stepNotesScale(1));
   applyNotesScale();
+
+  // The time on the current slide can be hidden: some speakers find a
+  // counting clock per slide more distracting than useful.
+  const slideClock = pick('.slide-clock');
+  const slideTimerToggle = pick<HTMLButtonElement>('.speaker-slide-timer-toggle');
+  let slideTimerHidden = readPreference(SLIDE_TIMER_HIDDEN_KEY) === '1';
+  const applySlideTimerHidden = (): void => {
+    slideClock.classList.toggle('timer-hidden', slideTimerHidden);
+    slideTimer.hidden = slideTimerHidden;
+    slideTimerToggle.textContent = slideTimerHidden ? 'Show' : 'Hide';
+    slideTimerToggle.title = slideTimerHidden
+      ? 'Show the time spent on the current slide'
+      : 'Hide the time spent on the current slide';
+  };
+  slideTimerToggle.addEventListener('click', () => {
+    slideTimerHidden = !slideTimerHidden;
+    writePreference(SLIDE_TIMER_HIDDEN_KEY, slideTimerHidden ? '1' : null);
+    applySlideTimerHidden();
+  });
+  applySlideTimerHidden();
+  
   slidesButton.addEventListener('click', toggleOverview);
   gridButton.addEventListener('click', toggleGrid);
   pick('.speaker-overview-close').addEventListener('click', closeOverview);
