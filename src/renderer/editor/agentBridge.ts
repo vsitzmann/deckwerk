@@ -1,3 +1,4 @@
+import { slideWithTemplateFields } from '@shared/templateFields.js';
 import { braceDepthOf } from '@shared/brace.js';
 import { authoredFlips } from '@shared/flip.js';
 import {
@@ -376,7 +377,7 @@ function mountSlide(deck: Deck, slide: Slide, resolveSrc: (src: string) => strin
     position: 'fixed', left: '-100000px', top: '0', width: `${deck.canvas.w}px`,
     height: `${deck.canvas.h}px`, visibility: 'hidden', pointerEvents: 'none',
   });
-  const root = renderSlide(slide, { resolveSrc, mediaPreload: 'metadata' });
+  const root = renderSlide(slideWithTemplateFields(deck, slide), { resolveSrc, mediaPreload: 'metadata' });
   // A measurement reads boxes, which CSS sizes; nothing here needs a frame of
   // video. Left with its source, every <video> in the copy opened a Chromium
   // media pipeline on each navigation and was then dropped with the host, so

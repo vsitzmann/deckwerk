@@ -639,7 +639,7 @@ rail.onSlideActivate = () => {
   designWorkspace.hide();
 };
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
+  if (event.key !== 'Escape' || document.querySelector('.workflow-overlay, .layout-editor-overlay .shape-menu')) return;
   // Escape in the toolbar's name field cancels the rename, and only that.
   if (deckNameField?.editing()) return;
   const escaped = designWorkspace.escape();

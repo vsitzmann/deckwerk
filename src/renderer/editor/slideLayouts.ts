@@ -1,11 +1,7 @@
 import type { Deck, Slide } from '@shared/deck.js';
-import {
-  defaultLayoutMasters,
-  syncSlideWithLayoutMaster,
-  type FixedLayout,
-} from '@shared/layoutMasters.js';
+import { getLayoutMaster, syncSlideWithLayoutMaster } from '@shared/layoutMasters.js';
 
-export type SlideLayout = FixedLayout;
+export type SlideLayout = string;
 
 /** Apply layout geometry without consulting or mutating the installed theme. */
 export function applySlideLayout(
@@ -13,15 +9,10 @@ export function applySlideLayout(
   layout: SlideLayout,
   masters: Deck['layoutMasters'] = null,
 ): void {
-  const master = masters?.[layout] ?? defaultLayoutMasters()[layout];
+  const master = getLayoutMaster(masters, layout);
+  if (!master) return;
   syncSlideWithLayoutMaster(slide, layout, master, {
     forceBackground: Boolean(masters),
     replaceStyle: true,
   });
 }
-
-export const LAYOUT_LABELS: Array<[SlideLayout, string]> = [
-  ['freeform', 'Freeform'],
-  ['standard', 'Title + body'],
-  ['title', 'Title slide'],
-];

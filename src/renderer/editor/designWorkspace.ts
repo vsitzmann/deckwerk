@@ -1,12 +1,15 @@
 import { emptyDeck, type Deck, type Slide, type SlideElement } from '@shared/deck.js';
-import { defaultLayoutMasters, syncDeckWithLayoutMasters, type FixedLayout } from '@shared/layoutMasters.js';
+import { defaultLayoutMasters, detachSlideLayout, isBuiltinLayout, layoutChoices, syncDeckWithLayoutMasters } from '@shared/layoutMasters.js';
+import { slideWithTemplateFields, VARIABLE_NAME } from '@shared/templateFields.js';
+import { makeId } from '@shared/geometry.js';
+import { showConfirmDialog } from './confirmDialog.js';
+import { createToolbarPicker, type ToolbarPickerEntry } from './exportPicker.js';
 import { ROLE_TYPE_SCALE_PROPERTIES, deckTheme, themeCss, type ThemePreset } from '@shared/themes.js';
 import { renderSlide } from '../player/render.js';
 import {
-  FIXED_LAYOUTS as LAYOUTS,
-  LAYOUT_LABELS_BY_ID as LABELS,
   applyThemeInline,
   previewSlide,
+  sizeLayoutPreview,
   revealPlaceholders,
 } from './layoutPreview.js';
 import { EditorCanvas } from './canvas.js';
@@ -23,7 +26,7 @@ export interface DesignWorkspaceDeps {
 }
 
 /**
- * Read-only theme preview plus the explicit editor for the three fixed masters.
+ * Read-only theme preview and the editor for built-in and custom layouts.
  * Previewing owns no deck state: it renders clones under a temporary stylesheet.
  */
 export class DesignWorkspace {
@@ -52,7 +55,7 @@ export class DesignWorkspace {
     note.textContent = 'Theme choices preview here without changing slide content.';
     copy.append(eyebrow, title, note);
     const edit = barButton('Edit layouts…', () => this.openLayoutEditor(
-      (this.deps.store.slide?.layout ?? 'freeform') as FixedLayout,
+      this.deps.store.slide?.layout ?? 'freeform',
     ));
     header.append(copy, edit);
     this.previewGrid = document.createElement('div');
@@ -115,6 +118,8 @@ export class DesignWorkspace {
     button.setAttribute('aria-label', 'Edit Title + Body layout');
     const frame = document.createElement('span');
     frame.className = 'design-preview-frame';
+    const canvas = this.deps.store.get().deck.canvas;
+    sizeLayoutPreview(frame, canvas);
     const master = this.deps.store.get().deck.layoutMasters?.standard ?? defaultLayoutMasters().standard;
     const slide = previewSlide('standard', master);
     slide.elements = slide.elements.filter((element) => element.id !== 'preview-standard-caption');
@@ -130,7 +135,7 @@ export class DesignWorkspace {
     button.append(frame, label);
     button.addEventListener('click', onActivate);
     const observer = new ResizeObserver(([entry]) => {
-      frame.style.setProperty('--design-preview-scale', String(entry.contentRect.width / 1920));
+      frame.style.setProperty('--design-preview-scale', String(entry.contentRect.width / canvas.w));
     });
     observer.observe(frame);
     this.layoutSummaryObserver = observer;
@@ -144,21 +149,24 @@ export class DesignWorkspace {
     this.previewObservers.forEach((observer) => observer.disconnect());
     this.previewObservers = [];
     this.previewGrid.replaceChildren();
-    const masters = this.deps.store.get().deck.layoutMasters ?? defaultLayoutMasters();
-    for (const layout of LAYOUTS) {
+    const deck = this.deps.store.get().deck;
+    const { canvas } = deck;
+    const masters = deck.layoutMasters ?? defaultLayoutMasters();
+    for (const [layout, name] of layoutChoices(masters)) {
       const item = document.createElement('button');
       item.type = 'button';
       item.className = `design-preview-item design-preview-${layout}`;
-      item.setAttribute('aria-label', `Edit ${LABELS[layout]} layout`);
+      item.setAttribute('aria-label', `Edit ${name} layout`);
       const frame = document.createElement('span');
       frame.className = 'design-preview-frame';
+      sizeLayoutPreview(frame, canvas);
       const slide = previewSlide(layout, masters[layout]);
-      frame.appendChild(renderSlide(slide, {
+      frame.appendChild(renderSlide(slideWithTemplateFields({ ...deck, slides: [slide] }, slide), {
         resolveSrc: (src) => window.api.assetUrl(src),
         mediaPreload: 'metadata',
       }));
       const observer = new ResizeObserver(([entry]) => {
-        frame.style.setProperty('--design-preview-scale', String(entry.contentRect.width / 1920));
+        frame.style.setProperty('--design-preview-scale', String(entry.contentRect.width / canvas.w));
       });
       observer.observe(frame);
       this.previewObservers.push(observer);
@@ -167,9 +175,11 @@ export class DesignWorkspace {
       const placeholders = masters[layout].elements.filter((element) => (
         element.type === 'text' && element.layoutPlaceholder
       )).length;
-      label.innerHTML = `<strong>${LABELS[layout]}</strong><small>${placeholders === 0
-        ? 'No fixed placeholders'
-        : `${placeholders} fixed placeholder${placeholders === 1 ? '' : 's'}`}</small>`;
+      const nameNode = document.createElement('strong');
+      nameNode.textContent = name;
+      const count = document.createElement('small');
+      count.textContent = `${placeholders} placeholder${placeholders === 1 ? '' : 's'}`;
+      label.append(nameNode, count);
       item.append(frame, label);
       item.addEventListener('click', () => this.openLayoutEditor(layout));
       this.previewGrid.appendChild(item);
@@ -195,7 +205,7 @@ export class DesignWorkspace {
     const layer = document.createElement('div');
     layer.className = 'design-slide-preview';
     const clone = structuredClone(slide);
-    layer.appendChild(renderSlide(clone, {
+    layer.appendChild(renderSlide(slideWithTemplateFields(this.deps.store.get().deck, clone), {
       resolveSrc: (src) => window.api.assetUrl(src),
       mediaPreload: 'metadata',
     }));
@@ -216,13 +226,13 @@ export class DesignWorkspace {
     this.deps.canvasHost.classList.toggle('design-theme-previewing', Boolean(theme));
   }
 
-  openLayoutEditor(initialLayout: FixedLayout): void {
+  openLayoutEditor(initialLayout: string): void {
     if (this.editingOverlay) return;
     const sourceDeck = this.deps.store.get().deck;
     const masters = structuredClone(sourceDeck.layoutMasters ?? defaultLayoutMasters());
     const masterDeck = masterEditingDeck(sourceDeck, masters);
     const masterStore = new EditorStore(masterDeck);
-    masterStore.selectSlide(Math.max(0, LAYOUTS.indexOf(initialLayout)));
+    masterStore.selectSlide(Math.max(0, masterDeck.slides.findIndex(({ id }) => id === initialLayout)));
 
     const overlay = document.createElement('div');
     overlay.className = 'layout-editor-overlay';
@@ -236,8 +246,35 @@ export class DesignWorkspace {
     heading.append(kicker, title);
     const tools = document.createElement('div');
     tools.className = 'layout-editor-tools';
+    const insertTemplateText = (text: string, placeholder?: string): void => {
+      const element = insertText(masterStore, {
+        html: text, layoutPlaceholder: placeholder, autoSize: !placeholder,
+        class: placeholder ? ['placeholder'] : [],
+      });
+      if (!placeholder) masterCanvas.beginTextEdit(element.id);
+    };
+    const fields: ToolbarPickerEntry[] = [];
+    const fieldPicker = createToolbarPicker('Field', fields);
+    const updateFields = (variables: Deck['templateVariables']): void => {
+      fields.splice(0, fields.length, ...[
+        ['Slide number', '{{slideNumber}}'],
+        ['Date', '{{date}}'],
+        ['Section', '{{section}}'],
+        ...Object.keys(variables).map((name) => [name, `{{var:${name}}}`]),
+      ].map(([label, token]) => ({ label, action: () => insertTemplateText(token) })));
+    };
+    updateFields(masterDeck.templateVariables);
     tools.append(
       barButton('Text', () => masterCanvas.beginTextEdit(insertText(masterStore).id)),
+      barButton('Placeholder', () => insertTemplateText('Placeholder text', makeId('slot'))),
+      fieldPicker,
+      barButton('Variables…', async () => {
+        const settings = await editVariables(masterStore.get().deck);
+        if (settings && this.editingOverlay === overlay) {
+          masterStore.commit((deck) => { Object.assign(deck, settings); });
+          updateFields(settings.templateVariables);
+        }
+      }),
       createShapeInsertPicker(masterStore, { drawPath: () => masterCanvas.startPen() }),
       barButton('Duplicate', () => duplicateUnlocked(masterStore)),
       barButton('Delete', () => deleteUnlocked(masterStore)),
@@ -265,52 +302,122 @@ export class DesignWorkspace {
     const overlayTheme = this.effectiveTheme();
     this.previewStyle.textContent = overlayTheme ? themeCss(overlayTheme) : '';
 
-    const masterCanvas = new EditorCanvas(canvasHost, masterStore);
+    const masterCanvas = new EditorCanvas(canvasHost, masterStore, true);
     const masterInspector = new Inspector(inspectorHost, masterStore);
     masterInspector.editsLayoutMasters = true;
     wireCanvasInspector(masterCanvas, masterInspector);
-    masterInspector.onEditLayouts = (layout) => masterStore.selectSlide(LAYOUTS.indexOf(layout));
 
     const renderRail = (): void => {
       const state = masterStore.get();
       rail.replaceChildren();
-      const railTitle = document.createElement('h3');
-      railTitle.textContent = 'Fixed layouts';
-      rail.appendChild(railTitle);
-      for (const [index, layout] of LAYOUTS.entries()) {
+      rail.append(createToolbarPicker('Add layout', [
+        { label: 'Blank layout', action: () => addLayout(masterStore, false) },
+        { label: 'Duplicate current layout', action: () => addLayout(masterStore, true) },
+      ]));
+      const options = document.createElement('div');
+      options.className = 'layout-editor-rail-options';
+      rail.append(options);
+      for (const [index, layout] of state.deck.slides.entries()) {
         const button = document.createElement('button');
         button.type = 'button';
+        button.setAttribute('aria-current', String(state.slideIndex === index));
         button.className = `layout-editor-rail-item${state.slideIndex === index ? ' active' : ''}`;
         const thumb = document.createElement('span');
         thumb.className = 'layout-editor-rail-thumb';
-        const railSlide = structuredClone(state.deck.slides[index]);
+        sizeLayoutPreview(thumb, state.deck.canvas);
+        const railSlide = structuredClone(layout);
         revealPlaceholders(railSlide.elements);
         thumb.appendChild(renderSlide(railSlide, {
           resolveSrc: (src) => window.api.assetUrl(src),
           mediaPreload: 'metadata',
         }));
         const label = document.createElement('span');
-        label.textContent = LABELS[layout];
+        label.textContent = layout.name;
         button.append(thumb, label);
         button.addEventListener('click', () => masterStore.selectSlide(index));
         rail.appendChild(button);
       }
-      const hint = document.createElement('p');
-      hint.textContent = 'Drop images onto the canvas. Locked title/body placeholders cannot be deleted or duplicated.';
-      rail.appendChild(hint);
+      const active = masterStore.slide;
+      if (!active) return;
+      if (!isBuiltinLayout(active.id)) {
+        const name = textInput('Layout name', active.name);
+        name.input.addEventListener('change', () => {
+          const next = name.input.value.trim();
+          if (next) masterStore.commit((deck) => {
+            const layout = deck.slides.find(({ id }) => id === active.id);
+            if (layout) layout.name = next;
+          });
+          else name.input.value = active.name;
+        });
+        options.append(name.field);
+      }
+      const sectionField = document.createElement('label');
+      sectionField.className = 'field field-check';
+      const sectionToggle = document.createElement('input');
+      sectionToggle.type = 'checkbox';
+      sectionToggle.checked = active.sectionStart !== undefined;
+      sectionToggle.addEventListener('change', () => {
+        masterStore.commit((deck) => {
+          const layout = deck.slides.find(({ id }) => id === active.id);
+          if (layout) layout.sectionStart = sectionToggle.checked ? '' : undefined;
+        });
+      });
+      const sectionLabel = document.createElement('span');
+      sectionLabel.textContent = 'Start section from slide title';
+      sectionField.append(sectionToggle, sectionLabel);
+      options.append(sectionField);
+      if (!isBuiltinLayout(active.id)) {
+        options.append(barButton('Delete layout…', async () => {
+          const confirmed = await showConfirmDialog({
+            title: 'Delete layout',
+            description: `Slides using “${active.name}” will keep their objects and switch to Freeform.`,
+            confirmLabel: 'Delete layout',
+            destructive: true,
+          });
+          if (!confirmed || this.editingOverlay !== overlay) return;
+          masterStore.commit((deck) => { deck.slides = deck.slides.filter(({ id }) => id !== active.id); });
+          masterStore.selectSlide(0);
+        }));
+      }
     };
     masterStore.subscribe(renderRail);
     renderRail();
 
     const close = (save: boolean): void => {
+      masterCanvas.endTextEditing(save);
       if (save) {
-        const edited = mastersFromEditingDeck(masterStore.get().deck);
-        this.deps.store.commit((deck) => {
-          deck.layoutMasters = edited;
-          syncDeckWithLayoutMasters(deck);
-        }, { label: 'Edit layout masters' });
-        void this.deps.save();
-        this.deps.setStatusMessage('Updated the three fixed layouts.');
+        if (document.activeElement instanceof HTMLElement && overlay.contains(document.activeElement)) {
+          document.activeElement.blur();
+        }
+        const draft = masterStore.get().deck;
+        const edited = mastersFromEditingDeck(draft);
+        const changed = new Set([...Object.keys(masters), ...Object.keys(edited)]
+          .filter((id) => JSON.stringify(masters[id]) !== JSON.stringify(edited[id])));
+        const variables = new Set([...Object.keys(sourceDeck.templateVariables), ...Object.keys(draft.templateVariables)]
+          .filter((name) => sourceDeck.templateVariables[name] !== draft.templateVariables[name]));
+        const numberChanged = sourceDeck.firstSlideNumber !== draft.firstSlideNumber;
+        if (changed.size || variables.size || numberChanged) {
+          this.deps.store.commit((deck) => {
+            if (changed.size) deck.layoutMasters ??= defaultLayoutMasters();
+            for (const id of changed) {
+              if (Object.hasOwn(edited, id)) deck.layoutMasters![id] = edited[id];
+              else {
+                delete deck.layoutMasters![id];
+                for (const slide of deck.slides.filter((candidate) => candidate.layout === id)) {
+                  detachSlideLayout(slide);
+                }
+              }
+            }
+            syncDeckWithLayoutMasters(deck, changed, masters);
+            if (numberChanged) deck.firstSlideNumber = draft.firstSlideNumber;
+            for (const name of variables) {
+              if (Object.hasOwn(draft.templateVariables, name)) deck.templateVariables[name] = draft.templateVariables[name];
+              else delete deck.templateVariables[name];
+            }
+          }, { label: 'Edit layouts and variables' });
+          void this.deps.save();
+          this.deps.setStatusMessage('Updated layouts and variables.');
+        }
       }
       overlay.remove();
       this.editingOverlay = null;
@@ -333,12 +440,14 @@ function masterEditingDeck(source: Deck, masters: NonNullable<Deck['layoutMaster
   deck.themeStyle = source.themeStyle ? structuredClone(source.themeStyle) : null;
   deck.themeSelection = source.themeSelection ? structuredClone(source.themeSelection) : null;
   deck.customThemes = structuredClone(source.customThemes ?? []);
-  deck.slides = LAYOUTS.map((layout) => ({
-    id: `master-slide-${layout}`,
-    name: LABELS[layout],
+  deck.templateVariables = structuredClone(source.templateVariables);
+  deck.firstSlideNumber = source.firstSlideNumber;
+  deck.slides = layoutChoices(masters).map(([layout, name]) => ({
+    id: layout,
+    name,
     background: structuredClone(masters[layout].background),
     notes: '',
-    layout: 'freeform',
+    ...(masters[layout].startsSection ? { sectionStart: '' } : {}),
     elements: structuredClone(masters[layout].elements),
     timeline: [],
   }));
@@ -346,38 +455,110 @@ function masterEditingDeck(source: Deck, masters: NonNullable<Deck['layoutMaster
 }
 
 function mastersFromEditingDeck(deck: Deck): NonNullable<Deck['layoutMasters']> {
-  const defaults = defaultLayoutMasters();
-  const result = {} as NonNullable<Deck['layoutMasters']>;
-  for (const [index, layout] of LAYOUTS.entries()) {
-    const slide = deck.slides[index];
-    const elements = structuredClone(slide?.elements ?? defaults[layout].elements);
+  const result = defaultLayoutMasters();
+  for (const slide of deck.slides) {
+    const elements = structuredClone(slide.elements);
     for (const element of elements) {
-      element.layoutMasterId = undefined;
+      delete element.layoutMasterId;
       element.class = element.class.filter((name) => name !== 'layout-master-element');
-      if (element.type === 'text') {
-        // Sizes are the deck's, not the layout's (see copyPlaceholderPresentation).
+      if (element.type !== 'text' || !element.layoutPlaceholder) continue;
+      if (isBuiltinLayout(slide.id) && (element.layoutPlaceholder === 'title' || element.layoutPlaceholder === 'body')) {
         for (const property of ROLE_TYPE_SCALE_PROPERTIES) {
           delete element.style[property];
           if (element.contentStyle) delete element.contentStyle[property];
         }
       }
-      if (element.type === 'text' && element.layoutPlaceholder) {
-        const role = `role-${element.layoutPlaceholder}`;
-        element.class = [...element.class.filter((name) => !name.startsWith('role-')), role, 'placeholder']
-          .filter((name, position, names) => names.indexOf(name) === position);
-      }
     }
-    result[layout] = {
-      background: structuredClone(slide?.background ?? defaults[layout].background),
+    result[slide.id] = {
+      ...(isBuiltinLayout(slide.id) ? {} : { name: slide.name }),
+      ...(slide.sectionStart === undefined ? {} : { startsSection: true }),
+      background: structuredClone(slide.background),
       elements,
     };
   }
   return result;
 }
 
+function addLayout(store: EditorStore, duplicate: boolean): void {
+  const source = store.slide;
+  if (!source) return;
+  const layout: Slide = duplicate ? structuredClone(source) : {
+    id: '', name: '', background: { color: null, image: null }, notes: '', elements: [], timeline: [],
+  };
+  layout.id = makeId('layout');
+  layout.name = duplicate ? `${source.name} copy` : 'New layout';
+  store.commit((deck) => { deck.slides.push(layout); });
+  store.selectSlide(store.get().deck.slides.length - 1);
+}
+
+function textInput(label: string, value: string): { field: HTMLLabelElement; input: HTMLInputElement } {
+  const field = document.createElement('label');
+  field.className = 'field';
+  const caption = document.createElement('span');
+  caption.textContent = label;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = value;
+  field.append(caption, input);
+  return { field, input };
+}
+
+type VariableSettings = Pick<Deck, 'firstSlideNumber' | 'templateVariables'>;
+
+async function editVariables(existing: VariableSettings): Promise<VariableSettings | null> {
+  const body = document.createElement('div');
+  const numbering = textInput('First slide number', String(existing.firstSlideNumber));
+  numbering.input.type = 'number';
+  numbering.input.required = true;
+  const rows = document.createElement('div');
+  const entries = new Map<HTMLElement, { name: HTMLInputElement; value: HTMLInputElement }>();
+  const add = (key = '', value = ''): void => {
+    const row = document.createElement('div');
+    row.className = 'template-variable-row';
+    const nameField = textInput('Variable name', key);
+    const valueField = textInput('Value', value);
+    const remove = barButton('Remove', () => {
+      entries.delete(row);
+      row.remove();
+    });
+    row.append(nameField.field, valueField.field, remove);
+    entries.set(row, { name: nameField.input, value: valueField.input });
+    rows.append(row);
+    if (!key) nameField.input.focus();
+  };
+  for (const [name, value] of Object.entries(existing.templateVariables)) add(name, value);
+  body.append(numbering.field, rows, barButton('Add variable', () => add()));
+  if (!entries.size) add();
+  let result: VariableSettings | null = null;
+  const saved = await showConfirmDialog({
+    title: 'Template variables',
+    description: 'Insert a variable with the Field menu or type {{var:name}} into a text box.',
+    confirmLabel: 'Save variables',
+    body,
+    validate: () => {
+      if (!numbering.input.reportValidity()) return false;
+      const values = new Map<string, string>();
+      for (const { name, value } of entries.values()) {
+        const key = name.value.trim();
+        if (!key && !value.value) continue;
+        const error = !VARIABLE_NAME.test(key) ? 'Start with a letter. Use letters, digits, dots, hyphens or underscores.'
+          : values.has(key) ? 'A variable with this name already exists.' : '';
+        name.setCustomValidity(error);
+        if (!name.reportValidity()) return false;
+        values.set(key, value.value);
+      }
+      result = { firstSlideNumber: numbering.input.valueAsNumber, templateVariables: Object.fromEntries(values) };
+      return true;
+    },
+  });
+  return saved ? result : null;
+}
+
 function unlockedSelection(store: EditorStore): SlideElement[] {
   return store.selectedElements().filter((element) => !(
-    element.type === 'text' && element.layoutPlaceholder
+    isBuiltinLayout(store.slide?.id ?? '')
+    && element.type === 'text'
+    && (element.layoutPlaceholder === 'title' || element.layoutPlaceholder === 'body')
   ));
 }
 
@@ -396,4 +577,9 @@ function duplicateUnlocked(store: EditorStore): void {
   if (allowed.length === 0) return;
   store.select(allowed);
   store.duplicateSelection();
+  store.updateSelected((element) => {
+    if (element.type === 'text' && element.layoutPlaceholder) {
+      element.layoutPlaceholder = makeId('slot');
+    }
+  });
 }

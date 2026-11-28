@@ -252,6 +252,8 @@ function applyLenient(
       if (op.themeSelection !== undefined) deck.themeSelection = structuredClone(op.themeSelection);
       if (op.themeHistory !== undefined) deck.themeHistory = [...op.themeHistory];
       if (op.customThemes !== undefined) deck.customThemes = structuredClone(op.customThemes);
+      if (op.firstSlideNumber !== undefined) deck.firstSlideNumber = op.firstSlideNumber;
+      if (op.templateVariables !== undefined) deck.templateVariables = structuredClone(op.templateVariables);
       if (op.layoutMasters !== undefined) deck.layoutMasters = structuredClone(op.layoutMasters);
       if (op.morphEasing !== undefined) deck.morphEasing = op.morphEasing;
       draft.touchProps();

@@ -186,6 +186,8 @@ const SLIDE_FIELD_LABELS: Record<string, string> = {
   background: 'background',
   notes: 'speaker notes',
   layout: 'layout',
+  sectionStart: 'sectionStart',
+  hiddenLayoutObjects: 'layout',
   layoutBackgroundInherited: 'background',
   morphFromPrevious: 'transition',
   morphDuration: 'transition',
@@ -315,7 +317,7 @@ function withMergedComments(slide: Slide, base: Slide | undefined, local: Slide 
 
 const DECK_FIELDS = [
   'title', 'canvas', 'theme', 'themePreset', 'themeStyle', 'themeSelection',
-  'themeHistory', 'customThemes', 'layoutMasters', 'morphEasing',
+  'themeHistory', 'customThemes', 'layoutMasters', 'templateVariables', 'morphEasing', 'firstSlideNumber',
 ] as const;
 
 function deckFields(deck: Deck): Record<string, unknown> {

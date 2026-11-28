@@ -1,5 +1,5 @@
 import type { Deck, Slide, ThemeStyle } from '@shared/deck.js';
-import type { FixedLayout } from '@shared/layoutMasters.js';
+import { layoutChoices } from '@shared/layoutMasters.js';
 import {
   THEMES,
   adoptThemeStyles,
@@ -26,7 +26,7 @@ import type { CssEditor } from './cssEditor.js';
 import { fontFamilyField } from './fontPicker.js';
 import { numberField } from './inspector.js';
 import { lineSpacingValue } from '@shared/lineHeight.js';
-import { FIXED_LAYOUTS, LAYOUT_LABELS_BY_ID, masterTile } from './layoutPreview.js';
+import { masterTile } from './layoutPreview.js';
 import { barButton } from './shellWiring.js';
 import type { EditorStore } from './store.js';
 import {
@@ -103,7 +103,7 @@ export interface ThemePanelDeps {
    */
   onThemePreview?: (theme: ThemePreset | null) => void;
   /** Enter the explicit editor for the fixed layout masters. */
-  onEditLayouts?: (layout: FixedLayout) => void;
+  onEditLayouts?: (layout: string) => void;
   /** Show a dry-run slide on the canvas in place of the real one; `null` clears it. */
   onPreviewSlide?: (slide: Slide | null, label: string) => void;
   /** Lay a theme draft's stylesheet over the editor; `null` removes it. */
@@ -491,14 +491,14 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
     if (!force && key === mastersKey) return;
     mastersKey = key;
     mastersHost.replaceChildren();
-    for (const layout of FIXED_LAYOUTS) {
+    for (const [layout, label] of layoutChoices(deck.layoutMasters)) {
       const item = document.createElement('button');
       item.type = 'button';
       item.className = 'layout-popover-item design-master';
-      item.setAttribute('aria-label', `Edit ${LAYOUT_LABELS_BY_ID[layout]} layout`);
-      const { frame } = masterTile(layout, deck.layoutMasters, theme, { caption: false });
+      item.setAttribute('aria-label', `Edit ${label} layout`);
+      const { frame } = masterTile(layout, deck.layoutMasters, theme, { caption: false, canvas: deck.canvas });
       const caption = document.createElement('em');
-      caption.textContent = LAYOUT_LABELS_BY_ID[layout];
+      caption.textContent = label;
       item.append(frame, caption);
       item.addEventListener('click', () => deps.onEditLayouts?.(layout));
       mastersHost.appendChild(item);
@@ -721,7 +721,7 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
     const mastersRow = document.createElement('div');
     mastersRow.className = 'theme-default-row design-masters-row';
     const editLayouts = barButton('Edit layouts…', () => deps.onEditLayouts?.(
-      (store.slide?.layout ?? 'standard') as FixedLayout,
+      store.slide?.layout ?? 'standard',
     ));
     editLayouts.classList.add('theme-section-action');
     mastersRow.append(editLayouts);

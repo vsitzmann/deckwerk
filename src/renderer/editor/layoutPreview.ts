@@ -1,24 +1,16 @@
-import type { LayoutMaster, Slide, SlideElement } from '@shared/deck.js';
-import { defaultLayoutMasters, type FixedLayout } from '@shared/layoutMasters.js';
+import type { Deck, LayoutMaster, Slide, SlideElement } from '@shared/deck.js';
+import { getLayoutMaster, isBuiltinLayout, layoutName } from '@shared/layoutMasters.js';
 import type { ThemePreset } from '@shared/themes.js';
 import { renderSlide } from '../player/render.js';
 
 /**
- * Sample slides for the design surfaces: the three fixed masters dressed in a
+ * Sample slides for the design surfaces: layout masters dressed in a
  * theme, drawn through the player so they look exactly like real slides.
  * Shared by the Design tab's master strip, the Props tab's layout picker and
  * the layout editor, which is why this lives apart from either panel.
  */
 
-export const FIXED_LAYOUTS: FixedLayout[] = ['freeform', 'standard', 'title'];
-
-export const LAYOUT_LABELS_BY_ID: Record<FixedLayout, string> = {
-  freeform: 'Freeform',
-  standard: 'Title + Body',
-  title: 'Title',
-};
-
-export function previewSlide(layout: FixedLayout, master: LayoutMaster): Slide {
+export function previewSlide(layout: string, master: LayoutMaster): Slide {
   const elements = revealPlaceholders(structuredClone(master.elements));
   for (const element of elements) {
     if (element.type !== 'text') continue;
@@ -51,7 +43,7 @@ export function previewSlide(layout: FixedLayout, master: LayoutMaster): Slide {
   }
   return {
     id: `preview-${layout}`,
-    name: LAYOUT_LABELS_BY_ID[layout],
+    name: master.name ?? layoutName(layout, null),
     background: structuredClone(master.background),
     notes: '',
     layout: 'freeform',
@@ -69,12 +61,13 @@ const PREVIEW_ROLES = ['title', 'heading', 'body', 'caption'] as const;
  * keys are kebab-case. The size belongs here too: a type scale is most of what
  * distinguishes one theme from the next.
  */
-export function applyThemeInline(slide: Slide, theme: ThemePreset): void {
+export function applyThemeInline(slide: Slide, theme: ThemePreset, preferOwnStyles = false): void {
   if (!slide.background.color && !slide.background.image) {
     slide.background = { color: theme.colors.background, image: null };
   }
   for (const element of slide.elements) {
     if (element.type !== 'text') continue;
+    const ownStyle = element.style;
     const role = PREVIEW_ROLES.find((name) => element.class.includes(`role-${name}`)) ?? 'base';
     const font = theme.fonts[role];
     element.style = {
@@ -85,6 +78,7 @@ export function applyThemeInline(slide: Slide, theme: ThemePreset): void {
       'letter-spacing': font.letterSpacing,
       'line-height': String(font.lineHeight),
       color: font.color ?? (role === 'caption' ? theme.colors.muted : theme.colors.text),
+      ...(preferOwnStyles ? ownStyle : {}),
     };
   }
 }
@@ -101,24 +95,32 @@ export function revealPlaceholders<T extends SlideElement>(elements: T[]): T[] {
   return elements;
 }
 
+export function sizeLayoutPreview(frame: HTMLElement, canvas: Deck['canvas']): void {
+  frame.style.aspectRatio = `${canvas.w} / ${canvas.h}`;
+  frame.style.setProperty('--layout-preview-width', `${canvas.w}px`);
+  frame.style.setProperty('--layout-preview-height', `${canvas.h}px`);
+}
+
 /**
- * A 16:9 frame holding a master rendered in `theme`, scaled to the frame's
+ * A frame holding a master rendered in `theme`, scaled to the frame's
  * width. Returns the frame and the observer keeping it scaled.
  */
 export function masterTile(
-  layout: FixedLayout,
+  layout: string,
   masters: NonNullable<import('@shared/deck.js').Deck['layoutMasters']> | null | undefined,
   theme: ThemePreset | null,
-  options: { caption?: boolean } = {},
+  options: { caption?: boolean; canvas?: Deck['canvas'] } = {},
 ): { frame: HTMLElement; observer: ResizeObserver | null } {
   const frame = document.createElement('span');
   frame.className = 'design-preview-frame';
-  const master = (masters ?? defaultLayoutMasters())[layout];
+  const canvas = options.canvas ?? { w: 1920, h: 1080 };
+  sizeLayoutPreview(frame, canvas);
+  const master = getLayoutMaster(masters ?? null, layout) ?? getLayoutMaster(null, 'freeform')!;
   const slide = previewSlide(layout, master);
   if (options.caption === false) {
     slide.elements = slide.elements.filter((element) => !element.id.endsWith('-caption'));
   }
-  if (theme) applyThemeInline(slide, theme);
+  if (theme) applyThemeInline(slide, theme, !isBuiltinLayout(layout));
   frame.appendChild(renderSlide(slide, {
     resolveSrc: (src) => window.api?.assetUrl?.(src) ?? src,
     mediaPreload: 'metadata',
@@ -126,7 +128,7 @@ export function masterTile(
   let observer: ResizeObserver | null = null;
   if (typeof ResizeObserver !== 'undefined') {
     observer = new ResizeObserver(([entry]) => {
-      frame.style.setProperty('--design-preview-scale', String(entry.contentRect.width / 1920));
+      frame.style.setProperty('--design-preview-scale', String(entry.contentRect.width / canvas.w));
     });
     observer.observe(frame);
   }

@@ -24,6 +24,7 @@ export interface ConfirmDialogOptions {
   /** Extra class names for the dialog panel, to size or style one kind of dialog. */
   className?: string;
   returnFocus?: HTMLElement | null;
+  validate?: () => boolean;
 }
 
 export function showConfirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
@@ -62,7 +63,7 @@ export function showConfirmDialog(options: ConfirmDialogOptions): Promise<boolea
 
     let finished = false;
     const finish = (confirmed: boolean): void => {
-      if (finished) return;
+      if (finished || (confirmed && options.validate && !options.validate())) return;
       finished = true;
       overlay.remove();
       if (returnFocus?.isConnected) returnFocus.focus();

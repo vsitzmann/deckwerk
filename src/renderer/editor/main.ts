@@ -572,6 +572,7 @@ function buildToolbar(): void {
   };
   const saveEntries = [
     { label: 'Deck…', action: () => void saveAsPresentation() },
+    { label: 'Deck template…', action: () => void saveAsPresentation(true) },
     uploadEntry,
     {
       label: 'Lossy export',
@@ -606,6 +607,7 @@ function buildToolbar(): void {
       label: 'Save and export',
       options: [
         { label: 'Save As…', action: () => void saveAsPresentation() },
+        { label: 'Save as Deck Template…', action: () => void saveAsPresentation(true) },
         uploadEntry,
         { label: 'Export PDF…', action: () => void exportPdf() },
         { label: 'Export Web…', action: () => void exportWeb() },
@@ -1374,21 +1376,21 @@ async function openLocalPresentation(): Promise<void> {
   }
 }
 
-async function saveAsPresentation(): Promise<void> {
+async function saveAsPresentation(template = false): Promise<void> {
   try {
-    const session = await runOperation('Saving a copy…', async (operation) => {
+    const session = await runOperation(template ? 'Saving a template…' : 'Saving a copy…', async (operation) => {
       operation.update('Saving deck.json and theme.css');
       await cssEditor.flush();
       await save();
       operation.update('Waiting for a destination folder');
-      const saved = await window.api.saveDeckAs(operation.id);
-      if (saved) await adopt(saved.dir, saved.deck, operation);
+      const saved = await window.api.saveDeckAs(operation.id, template);
+      if (saved && !template) await adopt(saved.dir, saved.deck, operation);
       return saved;
     });
     if (!session) return;
-    setStatusMessage(`Saved as ${session.dir}`);
+    setStatusMessage(template ? `Saved template to ${session.dir}` : `Saved as ${session.dir}`);
   } catch (err) {
-    setStatusMessage(`Save As failed: ${err instanceof Error ? err.message : err}`);
+    setStatusMessage(`${template ? 'Template save' : 'Save As'} failed: ${err instanceof Error ? err.message : err}`);
   }
 }
 
@@ -1454,7 +1456,7 @@ rail.onSlideActivate = () => {
   designWorkspace.hide();
 };
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
+  if (event.key !== 'Escape' || document.querySelector('.workflow-overlay, .layout-editor-overlay .shape-menu')) return;
   const escaped = designWorkspace.escape();
   if (escaped === 'theme') themePanel.dismiss();
   const dismissedThemeEditor = !escaped && themePanel.dismiss();

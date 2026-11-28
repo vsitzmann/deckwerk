@@ -52,6 +52,7 @@ import {
   createDeck,
   deckFolderPath,
   copyDeck,
+  copyDeckTemplate,
   derivedAssetPath,
   importAsset,
   importImageBuffer,
@@ -989,17 +990,23 @@ function registerHandlers(): void {
     }
   });
 
-  ipcMain.handle(IPC.deckSaveAs, async (event, operationId?: string): Promise<DeckSession | null> => {
+  ipcMain.handle(IPC.deckSaveAs, async (event, operationId?: string, template = false): Promise<DeckSession | null> => {
     const s = requireSession(event);
     const target = await showSaveDialog({
-      title: 'Save deck as',
-      buttonLabel: 'Save As',
-      defaultPath: basename(s.dir),
+      title: template ? 'Save deck template' : 'Save deck as',
+      buttonLabel: template ? 'Save Template' : 'Save As',
+      defaultPath: template ? `${basename(s.dir)} Template` : basename(s.dir),
       properties: ['createDirectory'],
     });
     if (target.canceled || !target.filePath) return null;
     const dir = deckFolderPath(target.filePath);
 
+    if (template) {
+      reportOperation(event, operationId, `Preparing template ${basename(dir)}`);
+      const deck = await copyDeckTemplate(s.dir, dir, (message, ratio) =>
+        reportOperation(event, operationId, message, ratio));
+      return { dir, deck };
+    }
     reportOperation(event, operationId, `Copying deck to ${basename(dir)}`);
     const deck = await copyDeck(s.dir, dir);
     reportOperation(event, operationId, 'Opening the saved copy', 0.8);

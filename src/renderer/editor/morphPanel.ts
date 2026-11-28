@@ -1,3 +1,4 @@
+import { slideWithTemplateFields } from '@shared/templateFields.js';
 import type { Slide } from '@shared/deck.js';
 import { durationField } from './durationField.js';
 import { MORPH_NAME } from '@shared/featureNames.js';
@@ -487,6 +488,7 @@ export class MorphPanel {
     canvas: { w: number; h: number },
   ): HTMLElement {
     const key = `${side}:${interactive ? 'modal' : 'compact'}`;
+    slide = slideWithTemplateFields(this.store.get().deck, slide);
     const cached = this.previews.get(key);
     if (
       cached

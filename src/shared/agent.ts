@@ -154,6 +154,8 @@ const UpdateDeckOperation = z.object({
   themeHistory: DeckSchema.shape.themeHistory.removeDefault().optional(),
   customThemes: DeckSchema.shape.customThemes.removeDefault().optional(),
   layoutMasters: DeckSchema.shape.layoutMasters.removeDefault().optional(),
+  templateVariables: DeckSchema.shape.templateVariables.removeDefault().optional(),
+  firstSlideNumber: DeckSchema.shape.firstSlideNumber.removeDefault().optional(),
   morphEasing: z.enum(['ease-in-out', 'ease-out', 'linear']).optional(),
 });
 /**
@@ -391,6 +393,8 @@ function applyOperation(deck: Deck, operation: AgentOperation): void {
         deck.themeSelection = structuredClone(operation.themeSelection);
       }
       if (operation.themeHistory !== undefined) deck.themeHistory = [...operation.themeHistory];
+      if (operation.firstSlideNumber !== undefined) deck.firstSlideNumber = operation.firstSlideNumber;
+      if (operation.templateVariables !== undefined) deck.templateVariables = structuredClone(operation.templateVariables);
       if (operation.layoutMasters !== undefined) {
         // Slides are not synchronized here on purpose. `updateDeck` is a field
         // setter in an operation algebra that undo, redo and collaboration all

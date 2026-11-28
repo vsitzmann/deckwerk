@@ -14,7 +14,10 @@ function nextZ(store: EditorStore): number {
 }
 
 /** Insert a text box and select it. Exported so creation has direct tests. */
-export function insertText(store: EditorStore): TextEl {
+export function insertText(
+  store: EditorStore,
+  options: Partial<Pick<TextEl, 'html' | 'layoutPlaceholder' | 'autoSize' | 'class'>> = {},
+): TextEl {
   const { deck } = store.get();
   const created: TextEl = {
     type: 'text', id: makeId('text'),
@@ -25,6 +28,7 @@ export function insertText(store: EditorStore): TextEl {
     // body box for prose — so it hugs its text and the canvas measures it to
     // size. Dragging a handle turns it into an ordinary wrapping box.
     autoSize: true,
+    ...options,
   };
   store.commit((d) => d.slides[store.get().slideIndex].elements.push(created));
   store.select([created.id]);

@@ -1,89 +1,70 @@
 import type { Deck, LayoutMaster, Slide, SlideElement, TextEl } from './deck.js';
+import { defaultLayoutMasters } from './layoutDefaults.js';
+export { defaultLayoutMasters } from './layoutDefaults.js';
 import { ROLE_TYPE_SCALE_PROPERTIES } from './themes.js';
 
 export type FixedLayout = 'freeform' | 'standard' | 'title';
 
+export const BUILTIN_LAYOUTS = ['freeform', 'standard', 'title'] as const;
+const BUILTIN_LABELS: Record<FixedLayout, string> = {
+  freeform: 'Freeform',
+  standard: 'Title + body',
+  title: 'Title slide',
+};
+
+export function isBuiltinLayout(layout: string): layout is FixedLayout {
+  return BUILTIN_LAYOUTS.some((id) => id === layout);
+}
+
+/** Keep the visible copies when the original master is unavailable or removed. */
+export function detachSlideLayout(slide: Slide): void {
+  slide.layout = 'freeform';
+  slide.layoutBackgroundInherited = false;
+  delete slide.hiddenLayoutObjects;
+  for (const element of slide.elements) {
+    delete element.layoutMasterId;
+    element.class = element.class.filter((name) => name !== 'layout-master-element');
+    if (element.type === 'text') delete element.layoutPlaceholder;
+  }
+}
+
+export function layoutName(layout: string, masters: Deck['layoutMasters']): string {
+  if (isBuiltinLayout(layout)) return BUILTIN_LABELS[layout];
+  return getLayoutMaster(masters, layout)?.name || layout;
+}
+
+export function layoutChoices(masters: Deck['layoutMasters']): Array<[string, string]> {
+  const custom = Object.keys(masters ?? {}).filter((layout) => !isBuiltinLayout(layout));
+  return [...BUILTIN_LAYOUTS, ...custom].map((layout) => [layout, layoutName(layout, masters)]);
+}
+
+export function getLayoutMaster(masters: Deck['layoutMasters'], layout: string): LayoutMaster | undefined {
+  if (masters && Object.hasOwn(masters, layout)) return masters[layout];
+  if (isBuiltinLayout(layout)) return defaultLayoutMasters()[layout];
+  return undefined;
+}
+
 const roleClass = (slot: 'title' | 'body'): string => `role-${slot}`;
-
-function placeholder(
-  id: string,
-  slot: 'title' | 'body',
-  box: Pick<TextEl, 'x' | 'y' | 'w' | 'h' | 'align' | 'valign'>,
-): TextEl {
-  return {
-    id,
-    type: 'text',
-    ...box,
-    rot: 0,
-    z: slot === 'title' ? 10 : 11,
-    opacity: 1,
-    class: [roleClass(slot), 'placeholder'],
-    style: {},
-    html: slot === 'title' ? 'Slide title' : 'Body text',
-    autoFit: true,
-    layoutPlaceholder: slot,
-  };
-}
-
-/** Initial masters exactly match the legacy geometry, so installing them is visually neutral. */
-export function defaultLayoutMasters(): NonNullable<Deck['layoutMasters']> {
-  return {
-    freeform: { background: { color: null, image: null }, elements: [] },
-    standard: {
-      background: { color: null, image: null },
-      elements: [
-        placeholder('master-standard-title', 'title', {
-          x: 120, y: 58, w: 1680, h: 142, align: 'left', valign: 'middle',
-        }),
-        placeholder('master-standard-body', 'body', {
-          x: 120, y: 252, w: 1680, h: 700, align: 'left', valign: 'top',
-        }),
-      ],
-    },
-    title: {
-      background: { color: null, image: null },
-      elements: [
-        placeholder('master-title-title', 'title', {
-          x: 180, y: 350, w: 1560, h: 300, align: 'center', valign: 'middle',
-        }),
-      ],
-    },
-  };
-}
 
 export function layoutMaster(
   deck: Deck,
-  layout: FixedLayout,
+  layout: string,
 ): LayoutMaster {
-  return deck.layoutMasters?.[layout] ?? defaultLayoutMasters()[layout];
+  return getLayoutMaster(deck.layoutMasters, layout) ?? defaultLayoutMasters().freeform;
 }
 
-/** The prompt copy a fresh placeholder is created holding. */
-const PROMPT_COPY: Record<'title' | 'body', string> = {
-  title: 'Slide title',
-  body: 'Body text',
-};
-
-/** Does this box still hold nothing but the prompt it was created with? */
-function isUnwrittenPrompt(element: SlideElement, slot: 'title' | 'body'): boolean {
-  if (element.type !== 'text') return false;
-  const written = element.html
-    .replace(/<[^>]*>/g, '')
-    .replace(/&nbsp;/g, ' ')
-    .replace(/[\s ​⁠]+/g, ' ')
-    .trim();
-  return written === '' || written === PROMPT_COPY[slot];
-}
-
-function textForSlot(slide: Slide, slot: 'title' | 'body'): TextEl | undefined {
-  return slide.elements.find((element): element is TextEl => element.type === 'text'
-    && (element.layoutPlaceholder === slot || element.class.includes(roleClass(slot))));
+function textForSlot(slide: Slide, slot: string): TextEl | undefined {
+  const text = slide.elements.filter((element): element is TextEl => element.type === 'text');
+  return text.find((element) => element.layoutPlaceholder === slot)
+    ?? text.find((element) => !element.layoutPlaceholder
+      && (slot === 'title' || slot === 'body') && element.class.includes(roleClass(slot)));
 }
 
 function copyPlaceholderPresentation(
   target: TextEl,
   source: TextEl,
   replaceStyle: boolean,
+  useThemeScale: boolean,
 ): void {
   target.x = source.x;
   target.y = source.y;
@@ -99,12 +80,12 @@ function copyPlaceholderPresentation(
   // editor and pressing Done dropped the deck's typography back to the
   // stylesheet's on every slide at once, as if the deck had changed theme.
   //
-  // A master carries geometry and, at most, a face and weight -- never a type
-  // scale. The size of a title is the deck's, set once for every title in the
-  // theme; a size typed on a placeholder used to stamp itself onto every slide
-  // and silently take those boxes off the deck's scale for good.
-  const sourceStyle = withoutTypeScale(source.style);
-  const strippedContent = source.contentStyle ? withoutTypeScale(source.contentStyle) : undefined;
+  // The built-in title and body slots follow the deck's type scale. Custom
+  // layouts can specify their own styles, including the sizes imported from a
+  // PowerPoint layout.
+  const sourceStyle = useThemeScale ? withoutTypeScale(source.style) : structuredClone(source.style);
+  const strippedContent = source.contentStyle && (useThemeScale
+    ? withoutTypeScale(source.contentStyle) : structuredClone(source.contentStyle));
   const sourceContentStyle = strippedContent && Object.keys(strippedContent).length > 0
     ? strippedContent
     : undefined;
@@ -132,7 +113,8 @@ function copyPlaceholderPresentation(
   const stillPrompting = target.class.includes('placeholder');
   target.class = [
     ...source.class.filter((name) => name !== 'layout-master-element' && name !== 'placeholder'),
-    roleClass(source.layoutPlaceholder ?? target.layoutPlaceholder ?? 'body'),
+    ...(source.layoutPlaceholder === 'title' || source.layoutPlaceholder === 'body'
+      ? [roleClass(source.layoutPlaceholder)] : []),
     ...(stillPrompting ? ['placeholder'] : []),
   ].filter((name, index, names) => names.indexOf(name) === index);
   target.layoutPlaceholder = source.layoutPlaceholder;
@@ -166,49 +148,72 @@ function decorationCopy(slideId: string, source: SlideElement, order: number): S
  */
 export function syncSlideWithLayoutMaster(
   slide: Slide,
-  layout: FixedLayout,
+  layout: string,
   master: LayoutMaster,
-  options: { forceBackground?: boolean; replaceStyle?: boolean } = {},
+  options: { forceBackground?: boolean; replaceStyle?: boolean; previousMaster?: LayoutMaster } = {},
 ): void {
+  if (slide.layout && slide.layout !== layout && options.replaceStyle) delete slide.hiddenLayoutObjects;
   slide.layout = layout;
-  const retiredCopies = new Map(slide.elements
+  const previous = new Map(options.previousMaster?.elements.map((element) => [element.id, element]));
+  const oldCopies = new Map(slide.elements
     .filter((element) => element.layoutMasterId)
-    .map((element) => [element.id, element.layoutMasterId!]));
+    .map((element) => [element.layoutMasterId!, element]));
+  const unchanged = (source: SlideElement): boolean =>
+    JSON.stringify(previous.get(source.id)) === JSON.stringify(source);
+  const retiredCopies = new Map([...oldCopies].map(([id, element]) => [element.id, id]));
   slide.elements = slide.elements.filter((element) => !element.layoutMasterId);
 
   for (const source of master.elements) {
     if (source.type !== 'text' || !source.layoutPlaceholder) continue;
     let target = textForSlot(slide, source.layoutPlaceholder);
+    if (unchanged(source)) continue;
     if (!target) {
       target = structuredClone(source);
-      target.id = `text-${slide.id}-${source.layoutPlaceholder}`;
-      target.html = source.layoutPlaceholder === 'title' ? 'Slide title' : 'Body text';
+      const baseId = `text-${slide.id}-${source.layoutPlaceholder}`;
+      const used = new Set(slide.elements.map((element) => element.id));
+      target.id = baseId;
+      for (let n = 2; used.has(target.id); n += 1) target.id = `${baseId}-${n}`;
+      target.class = [...new Set([...target.class, 'placeholder'])];
       slide.elements.push(target);
+    } else if (target.class.includes('placeholder') && previous.get(source.id)?.type === 'text') {
+      const before = previous.get(source.id) as TextEl;
+      if (target.html === before.html) target.html = source.html;
     }
-    copyPlaceholderPresentation(target, source, options.replaceStyle === true);
+    const useThemeScale = isBuiltinLayout(layout) && (source.layoutPlaceholder === 'title' || source.layoutPlaceholder === 'body');
+    copyPlaceholderPresentation(target, source, options.replaceStyle === true, useThemeScale);
   }
 
-  // A prompt the new layout has no slot for, and that nobody has written
-  // into, goes: switching a fresh slide from Title + body to Title slide used
-  // to leave the empty body prompt standing on top of the title. Two
-  // independent things must both say "unwritten" before a box is dropped --
-  // the `placeholder` class the first content commit retires, and the text
-  // itself still being the prompt copy or nothing at all. Either one alone
-  // would eventually eat an author's words: a path that writes html without
-  // clearing the class, or a title that genuinely reads "Slide title".
-  const slots = new Set(master.elements
-    .map((element) => (element.type === 'text' ? element.layoutPlaceholder : undefined))
-    .filter((slot): slot is 'title' | 'body' => slot !== undefined));
+  const slots = new Set(master.elements.flatMap((element) =>
+    element.type === 'text' && element.layoutPlaceholder ? [element.layoutPlaceholder] : []));
+  const removedPrompts = new Set<string>();
   slide.elements = slide.elements.filter((element) => {
     const slot = layoutSlotOf(element);
-    if (slot === null || slots.has(slot)) return true;
-    return !element.class.includes('placeholder') || !isUnwrittenPrompt(element, slot);
+    if (!slot || slots.has(slot) || !element.class.includes('placeholder')) return true;
+    if ((slot === 'title' || slot === 'body') && element.type === 'text' && !element.class.includes('pp-text')) {
+      const text = element.html.replace(/<[^>]*>|&nbsp;/g, '').trim();
+      if (text && text !== (slot === 'title' ? 'Slide title' : 'Body text')) return true;
+    }
+    removedPrompts.add(element.id);
+    return false;
   });
+  if (removedPrompts.size) {
+    slide.timeline = slide.timeline.filter(({ action, trigger }) =>
+      !removedPrompts.has(action.target) && !removedPrompts.has(trigger.ref ?? ''));
+  }
 
-  const decorations = master.elements.filter((element) => (
-    element.type !== 'text' || !element.layoutPlaceholder
-  ));
-  slide.elements.unshift(...decorations.map((element, index) => decorationCopy(slide.id, element, index)));
+  const hidden = new Set(slide.hiddenLayoutObjects);
+  const decorations = master.elements.filter((element) => !hidden.has(element.id)
+    && (element.type !== 'text' || !element.layoutPlaceholder));
+  slide.elements.unshift(...decorations.map((element, index) => {
+    const old = oldCopies.get(element.id);
+    if (old && unchanged(element)) return old;
+    const copy = decorationCopy(slide.id, element, index);
+    if (old && options.previousMaster) {
+      copy.id = old.id;
+      copy.z = old.z;
+    }
+    return copy;
+  }));
 
   // A decoration the author removed from the master takes its per-slide copies
   // with it, so any build step aimed at one of them must go the same way --
@@ -263,7 +268,7 @@ export function syncSlideWithLayoutMaster(
  */
 export function placeNewPlaceholders(
   slide: Slide,
-  layout: FixedLayout,
+  layout: string,
   master: LayoutMaster,
   previous: Slide,
 ): void {
@@ -273,12 +278,13 @@ export function placeNewPlaceholders(
     if (source.type !== 'text' || !source.layoutPlaceholder) continue;
     const target = slide.elements.find((element): element is TextEl => element.type === 'text'
       && !known.has(element.id) && element.layoutPlaceholder === source.layoutPlaceholder);
-    if (target) copyPlaceholderPresentation(target, source, true);
+    if (target) copyPlaceholderPresentation(target, source, true, isBuiltinLayout(layout)
+      && (source.layoutPlaceholder === 'title' || source.layoutPlaceholder === 'body'));
   }
 }
 
 /** The layout slot a text box stands in, by its placeholder record or its role class. */
-export function layoutSlotOf(element: SlideElement): 'title' | 'body' | null {
+export function layoutSlotOf(element: SlideElement): string | null {
   if (element.type !== 'text') return null;
   if (element.layoutPlaceholder) return element.layoutPlaceholder;
   if (element.class.includes(roleClass('title'))) return 'title';
@@ -301,12 +307,12 @@ export function layoutGeometryFor(
 ): Pick<TextEl, 'x' | 'y' | 'w' | 'h' | 'rot' | 'align' | 'valign'> | null {
   const slot = layoutSlotOf(element);
   if (!slot) return null;
-  const layout = (slide.layout ?? 'freeform') as FixedLayout;
+  const layout = slide.layout ?? 'freeform';
   const all = masters ?? defaultLayoutMasters();
-  const slotIn = (master: LayoutMaster): TextEl | undefined => master.elements.find(
+  const slotIn = (master: LayoutMaster | undefined): TextEl | undefined => master?.elements.find(
     (candidate): candidate is TextEl => candidate.type === 'text' && candidate.layoutPlaceholder === slot,
   );
-  const source = slotIn(all[layout]) ?? slotIn(all.standard);
+  const source = slotIn(getLayoutMaster(all, layout)) ?? slotIn(all.standard);
   if (!source) return null;
   const { x, y, w, h, rot, align, valign } = source;
   return { x, y, w, h, rot, align, valign };
@@ -345,15 +351,24 @@ export function realignElementToLayout(
   return true;
 }
 
-/** Synchronize every slide that uses one of the fixed layouts. */
-export function syncDeckWithLayoutMasters(deck: Deck): void {
+/** Synchronize the slides that use a changed master. */
+export function syncDeckWithLayoutMasters(
+  deck: Deck,
+  changed?: ReadonlySet<string>,
+  previousMasters: Deck['layoutMasters'] = null,
+): void {
   if (!deck.layoutMasters) return;
   for (const slide of deck.slides) {
-    const layout = (slide.layout ?? 'freeform') as FixedLayout;
-    syncSlideWithLayoutMaster(slide, layout, deck.layoutMasters[layout]);
+    const layout = slide.layout ?? 'freeform';
+    const master = getLayoutMaster(deck.layoutMasters, layout);
+    if (!master || (changed && !changed.has(layout))) continue;
+    const previousMaster = getLayoutMaster(previousMasters, layout);
+    if (changed && previousMaster
+      && JSON.stringify(previousMaster.elements) === JSON.stringify(master.elements)
+      && JSON.stringify(previousMaster.background) === JSON.stringify(master.background)) continue;
+    syncSlideWithLayoutMaster(slide, layout, master, { previousMaster: changed ? previousMaster : undefined });
   }
 }
-
 
 /**
  * Put a slide's text boxes back where its layout puts them.
@@ -364,8 +379,9 @@ export function syncDeckWithLayoutMasters(deck: Deck): void {
  * on the freeform layout has nothing to align to. Returns how many boxes moved.
  */
 export function realignSlideToLayout(slide: Slide, masters: Deck['layoutMasters'] = null): number {
-  const layout = (slide.layout ?? 'freeform') as FixedLayout;
-  const master = masters?.[layout] ?? defaultLayoutMasters()[layout];
+  const layout = slide.layout ?? 'freeform';
+  const master = getLayoutMaster(masters, layout);
+  if (!master) return 0;
   let moved = 0;
   for (const source of master.elements) {
     if (source.type !== 'text' || !source.layoutPlaceholder) continue;

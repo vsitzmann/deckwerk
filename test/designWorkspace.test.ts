@@ -4,6 +4,7 @@ import { DesignWorkspace } from '../src/renderer/editor/designWorkspace.js';
 import { EditorStore } from '../src/renderer/editor/store.js';
 import { applySlideLayout } from '../src/renderer/editor/slideLayouts.js';
 import { emptyDeck, type Deck } from '../src/shared/deck.js';
+import { slideWithTemplateFields } from '../src/shared/templateFields.js';
 import { defaultLayoutMasters } from '../src/shared/layoutMasters.js';
 import { PLAYER_TYPE_CSS } from '../src/shared/playerTypeCss.js';
 import { THEMES } from '../src/shared/themes.js';
@@ -176,6 +177,7 @@ describe('leaving the layout editor', () => {
     const { workspace, store, save } = build(authoredDeck());
     workspace.openLayoutEditor('standard');
     clickInOverlay('.layout-editor-tools', 'Text');
+    document.querySelector<HTMLElement>('.layout-editor-canvas .editing .text-content')!.textContent = 'Reusable label';
     clickInOverlay('.layout-editor-actions', 'Done');
 
     const master = store.get().deck.layoutMasters!.standard;
@@ -187,6 +189,7 @@ describe('leaving the layout editor', () => {
     // authored title is untouched by the round trip.
     const copies = store.get().deck.slides[0].elements.filter((element) => element.layoutMasterId);
     expect(copies).toHaveLength(1);
+    expect(copies[0]).toMatchObject({ html: 'Reusable label' });
     expect(copies[0].class).toContain('layout-master-element');
     expect(titleOf(store).html).toBe('Authored title');
     expect(titleOf(store).class).not.toContain('placeholder');
@@ -216,6 +219,49 @@ describe('leaving the layout editor', () => {
     const saved = store.get().deck.layoutMasters!.standard.elements[0];
     expect(saved.type === 'text' && saved.style['font-size']).toBeUndefined();
     expect(titleOf(store).style['font-size']).toBeUndefined();
+  });
+
+  it('creates a reusable layout that carries the running section title and deck variables', async () => {
+    const { workspace, store } = build(authoredDeck());
+    workspace.openLayoutEditor('standard');
+    document.querySelector<HTMLButtonElement>('.layout-editor-rail .shape-menu-trigger')!.click();
+    clickInOverlay('.layout-editor-rail', 'Duplicate current layout');
+    const name = document.querySelector<HTMLInputElement>('.layout-editor-rail .field input[type=text]')!;
+    name.value = 'Chapter';
+    name.dispatchEvent(new Event('change'));
+    document.querySelector<HTMLInputElement>('.layout-editor-rail input[type=checkbox]')!.click();
+    clickInOverlay('.layout-editor-tools', 'Placeholder');
+    clickInOverlay('.layout-editor-tools', 'Field');
+    clickInOverlay('.layout-editor-tools', 'Section');
+    clickInOverlay('.layout-editor-tools', 'Variables…');
+    const [key, value] = document.querySelectorAll<HTMLInputElement>('.template-variable-row input');
+    key.value = 'speaker';
+    value.value = 'Ada & Grace';
+    clickInOverlay('.confirm-dialog', 'Save variables');
+    await Promise.resolve();
+    await Promise.resolve();
+    clickInOverlay('.layout-editor-actions', 'Done');
+
+    const deck = structuredClone(store.get().deck);
+    const layout = Object.keys(deck.layoutMasters!).find((id) => deck.layoutMasters![id].name === 'Chapter')!;
+    expect(deck.layoutMasters![layout].startsSection).toBe(true);
+    expect(deck.layoutMasters![layout].elements.filter((element) => element.type === 'text' && element.layoutPlaceholder))
+      .toHaveLength(3);
+    applySlideLayout(deck.slides[0], layout, deck.layoutMasters);
+    const field = deck.slides[0].elements.find((element) => element.type === 'text' && element.layoutMasterId);
+    if (field?.type !== 'text') throw new Error('missing field decoration');
+    field.html += ' | {{var:speaker}} | {{slideNumber}}';
+    const content = () => slideWithTemplateFields(deck, deck.slides.find(({ id }) => id === 'slide-1')!)
+      .elements.find((element) => element.id === field.id);
+    expect(content()).toMatchObject({ html: 'Authored title | Ada &amp; Grace | 1' });
+    deck.slides.unshift({ ...emptyDeck().slides[0], id: 'intro' });
+    expect(content()).toMatchObject({ html: 'Authored title | Ada &amp; Grace | 2' });
+    const following = { ...emptyDeck().slides[0], id: 'following', layout: 'freeform', elements: [{ ...field }] };
+    deck.slides.push(following);
+    expect(slideWithTemplateFields(deck, following).elements[0]).toMatchObject({
+      html: 'Authored title | Ada &amp; Grace | 3',
+    });
+    expect(field.html).toContain('{{section}}');
   });
 
   it('leaves the deck untouched on Cancel', () => {

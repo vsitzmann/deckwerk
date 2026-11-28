@@ -75,6 +75,7 @@ interface ModelSlide {
   /** Phrases this slide must hold, somewhere in its text. */
   markers: Set<string>;
   notes: string;
+  sectionStart?: string;
   skipped: boolean;
   comments: number;
 }
@@ -128,7 +129,7 @@ class Walk {
       for (const element of slide.elements) if (element.type === 'html') this.fixtureRegions.add(element.id);
       this.order.push(slide.id);
       this.slides.set(slide.id, {
-        markers: new Set(), notes: slide.notes, skipped: slide.skipped ?? false, comments: slide.comments?.length ?? 0,
+        markers: new Set(), notes: slide.notes, sectionStart: slide.sectionStart, skipped: slide.skipped ?? false, comments: slide.comments?.length ?? 0,
       });
     }
   }
@@ -262,9 +263,9 @@ class Walk {
       for (let move = 0; move < moves; move++) {
         const objects = [...section.querySelectorAll(':scope > [data-element-id]')];
         const texts = [...section.querySelectorAll('[data-text-content]')];
-        const op = this.pick(['retext', 'retext', 'add', 'shape', 'remove', 'restyle', 'build', 'effect', 'effect', 'notes', 'skip']);
+        const op = this.pick(['retext', 'retext', 'add', 'shape', 'remove', 'restyle', 'build', 'effect', 'effect', 'notes', 'skip', 'section']);
         const holding = texts.filter((text) => [...markersOf(id)].some((marker) => text.textContent?.includes(marker)));
-        if (op === 'notes' || op === 'skip') {
+        if (op === 'notes' || op === 'skip' || op === 'section') {
           // What the section carries besides its objects: the notes aside
           // and the skip. The page's version is the one that lands.
           edits.push(this.editSlideState(doc, section, op));
@@ -451,7 +452,7 @@ class Walk {
   }
 
   /** Rewrite a section's notes aside (adding one, or emptying it), or toggle its data-skipped; the model follows. */
-  editSlideState(doc: Document, section: Element, op: 'notes' | 'skip'): string {
+  editSlideState(doc: Document, section: Element, op: 'notes' | 'skip' | 'section'): string {
     const id = section.getAttribute('data-slide-id')!;
     const model = this.slides.get(id)!;
     if (op === 'skip') {
@@ -459,6 +460,16 @@ class Walk {
       else section.setAttribute('data-skipped', 'true');
       model.skipped = section.hasAttribute('data-skipped');
       return `${model.skipped ? 'skip' : 'un-skip'} ${id} on the page`;
+    }
+    if (op === 'section') {
+      if (model.sectionStart !== undefined && this.chance(0.5)) {
+        model.sectionStart = undefined;
+        section.removeAttribute('data-section-start');
+      } else {
+        model.sectionStart = `Section ${this.token()}`;
+        section.setAttribute('data-section-start', model.sectionStart);
+      }
+      return `set section start on ${id} to ${model.sectionStart ?? 'unset'}`;
     }
     let aside = section.querySelector(':scope > aside.notes');
     if (!aside) {
@@ -512,7 +523,7 @@ class Walk {
         markers.add(token);
         edits.push(`retext ${id}`);
       }
-      if (this.chance(0.3)) edits.push(this.editSlideState(doc, section, this.pick(['notes', 'skip'] as const)));
+      if (this.chance(0.3)) edits.push(this.editSlideState(doc, section, this.pick(['notes', 'skip', 'section'] as const)));
     }
     const permuted = this.chance(0.5);
     if (permuted) {
@@ -605,7 +616,7 @@ class Walk {
     this.expect(copied.timeline.length === sourceSlide.timeline.length,
       `the copy of ${sourceId} has ${copied.timeline.length} build steps, the slide ${sourceSlide.timeline.length}`);
     this.order.splice(after === null ? this.order.length : anchorIndex + 1, 0, id);
-    this.slides.set(id, { markers: new Set(markers), notes: source.notes, skipped: source.skipped, comments: 0 });
+    this.slides.set(id, { markers: new Set(markers), notes: source.notes, sectionStart: source.sectionStart, skipped: source.skipped, comments: 0 });
     this.lastPage = file;
   }
 
@@ -907,6 +918,7 @@ class Walk {
         this.expect(text.includes(marker), `slide ${slide.id} lost "${marker}": ${text.slice(0, 300)}`);
       }
       this.expect(slide.notes === model.notes, `slide ${slide.id} notes: "${slide.notes}", expected "${model.notes}"`);
+      this.expect(slide.sectionStart === model.sectionStart, `slide ${slide.id} section: ${slide.sectionStart}, expected ${model.sectionStart}`);
       this.expect((slide.skipped ?? false) === model.skipped, `slide ${slide.id} skipped: ${slide.skipped}, expected ${model.skipped}`);
       this.expect((slide.comments?.length ?? 0) === model.comments,
         `slide ${slide.id} has ${slide.comments?.length ?? 0} comments, expected ${model.comments}`);

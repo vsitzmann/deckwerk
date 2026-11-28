@@ -1,3 +1,4 @@
+import { slideWithTemplateFields } from '@shared/templateFields.js';
 import type { Deck, Slide } from '@shared/deck.js';
 import type { PdfBuildMode } from '@shared/ipc.js';
 import { resolveState, stepCount, type SlideState } from '@shared/timeline.js';
@@ -50,7 +51,9 @@ export function buildPrintPages(
   const { deck, mode, includeHidden = false, slideFilter = null, resolveSrc } = options;
   prepareCodeBlocks(deck);
   const pages: PrintPage[] = [];
-  for (const slide of deck.slides) {
+  const date = new Date();
+  for (const source of deck.slides) {
+    const slide = slideWithTemplateFields(deck, source, date);
     if (slide.skipped && !includeHidden) continue;
     if (slideFilter && slide.id !== slideFilter) continue;
     for (const step of pdfSteps(slide, mode)) {

@@ -2105,9 +2105,19 @@ export function measureSlides(doc: Document): MeasuredSlide[] {
       warnings.push(`${where}the slide's CSS background is a layered or gradient paint the deck background `
         + 'cannot hold, so it was kept as an HTML fallback behind the slide\'s objects.');
     }
+    let hiddenLayoutObjects: string[] | undefined;
+    if (root.dataset.hiddenLayoutObjects) {
+      try {
+        const ids: unknown = JSON.parse(root.dataset.hiddenLayoutObjects);
+        if (Array.isArray(ids) && ids.every((id) => typeof id === 'string' && id)) hiddenLayoutObjects = ids;
+      } catch { /* Ignore malformed optional layout metadata. */ }
+    }
     return {
       id: root.dataset.slideId ?? null,
+      hiddenLayoutObjects,
+      exportedCustomLayout: root.dataset.exportedCustomLayout === 'true',
       name: root.dataset.name ?? '',
+      ...(root.dataset.sectionStart !== undefined ? { sectionStart: root.dataset.sectionStart } : {}),
       notes: stateOf(root, 'notes') ?? root.dataset.notes ?? '',
       ...(stateOf(root, 'notes') === undefined && root.dataset.notes === undefined ? { notesAbsent: true } : {}),
       ...(root.dataset.skipped !== undefined

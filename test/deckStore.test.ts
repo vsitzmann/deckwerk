@@ -3,9 +3,11 @@ import { access, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from '
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { defaultLayoutMasters } from '../src/shared/layoutMasters.js';
 import { emptyDeck } from '../src/shared/deck.js';
 import {
   copyDeck,
+  copyDeckTemplate,
   createDeck,
   deckFolderPath,
   importImageBuffer,
@@ -69,6 +71,39 @@ describe('deck folder persistence', () => {
     expect(await readFile(join(target, 'assets', 'figure.svg'), 'utf8')).toBe('<svg/>');
     expect(await readFile(join(target, 'edit', 'work.html'), 'utf8')).toBe('<section></section>');
     expect(await readFile(join(source, 'assets', 'figure.svg'), 'utf8')).toBe('<svg/>');
+  });
+
+  it('saves a template with the design assets and fresh slide content', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'deck-template-'));
+    cleanup.push(root);
+    const source = join(root, 'Source');
+    const target = join(root, 'Template');
+    const deck = await createDeck(source);
+    deck.slides[0].notes = 'Private notes';
+    deck.layoutMasters = defaultLayoutMasters();
+    deck.layoutMasters['design'] = {
+      name: 'Design',
+      background: { color: null, image: 'assets/master.png' },
+      elements: [],
+    };
+    deck.slides[0].layout = 'design';
+    deck.templateVariables = { name: 'Speaker' };
+    await saveDeck(source, deck);
+    await writeFile(join(source, 'assets', 'master.png'), 'layout asset');
+    await writeFile(join(source, 'assets', 'source.png'), 'original content');
+    await writeFile(join(source, 'theme.css'), '.slide { background-image: url("assets/theme art.png") }');
+    await writeFile(join(source, 'assets', 'theme art.png'), 'theme asset');
+
+    const template = await copyDeckTemplate(source, target);
+    expect(await loadDeck(target)).toEqual(template);
+    expect(template.layoutMasters?.design.name).toBe('Design');
+    expect(template.templateVariables).toEqual({ name: 'Speaker' });
+    expect(template.slides).toHaveLength(1);
+    expect(template.slides[0]).toMatchObject({ layout: 'design', notes: '', background: { image: 'assets/master.png' } });
+    await expect(readFile(join(target, 'assets', 'theme art.png'), 'utf8')).resolves.toBe('theme asset');
+    await expect(readFile(join(target, 'assets', 'master.png'), 'utf8')).resolves.toBe('layout asset');
+    await expect(access(join(target, 'assets', 'source.png'))).rejects.toThrow();
+    expect((await loadDeck(source)).slides[0].notes).toBe('Private notes');
   });
 
   it('leaves a collaboration server\'s edit log behind on Save As', async () => {

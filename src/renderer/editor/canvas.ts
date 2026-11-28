@@ -1,3 +1,4 @@
+import { slideWithTemplateFields } from '@shared/templateFields.js';
 import { openContextMenu } from './contextMenuPlacement.js';
 import type { Deck, ShapeEl, Slide, SlideElement, TextEl } from '@shared/deck.js';
 import { NEW_MEDIA_FIT } from '@shared/deck.js';
@@ -1256,7 +1257,7 @@ export class EditorCanvas {
     { label: string; action: () => void } | 'separator'
   >;
 
-  constructor(host: HTMLElement, store: EditorStore) {
+  constructor(host: HTMLElement, store: EditorStore, private readonly editTemplateSource = false) {
     this.host = host;
     this.store = store;
     this.codeEditor = new CodeEditor({
@@ -1341,7 +1342,8 @@ export class EditorCanvas {
     // bookmark, or end the edit: either way the kept highlight is re-derived.
     this.keptSelection.schedule();
     const { deck, slideIndex, selection } = this.store.get();
-    const slide = deck.slides[slideIndex];
+    const sourceSlide = deck.slides[slideIndex];
+    const slide = sourceSlide && !this.editTemplateSource ? slideWithTemplateFields(deck, sourceSlide) : sourceSlide;
     // A drawing belongs to the slide it was begun on, and selecting anything
     // (a click in the rail, a new text box) puts the pen down.
     if (this.pen && (this.pen.slideId !== slide?.id || selection.size > 0)) this.endPen();
@@ -1376,6 +1378,11 @@ export class EditorCanvas {
       slide === this.renderedSlide
       || (this.renderedSlide !== null && sameSlideDrawing(this.renderedSlide, slide))
     ) {
+      // Two field expressions can draw the same text. A live edit still
+      // needs the peer's authored HTML when that expression changed.
+      if (this.editingId && this.store.isApplyingRemote() && sourceSlide !== slide) {
+        this.patchChangedHtml(slide, slide, sourceSlide);
+      }
       this.renderedSlide = slide;
       this.rescale();
       this.drawOverlay(deck, slide.elements, selection);
@@ -1396,7 +1403,7 @@ export class EditorCanvas {
     if (this.renderedSlide && sameStructure(this.renderedSlide, slide, true)) {
       const previous = this.renderedSlide;
       this.renderedSlide = slide;
-      this.patchChangedHtml(slide, previous);
+      this.patchChangedHtml(slide, previous, sourceSlide);
       this.applyGeometry(slide, previous);
       this.rescale();
       this.drawOverlay(deck, slide.elements, selection);
@@ -1460,7 +1467,7 @@ export class EditorCanvas {
       // away the text just typed -- the way a collaborator's structural edit
       // used to swallow a word mid-sentence. The nested pass has done the work.
       const settled = this.store.get();
-      if (settled.deck.slides[settled.slideIndex] !== slide) return;
+      if (settled.deck.slides[settled.slideIndex] !== sourceSlide) return;
     }
 
     // Which videos were playing before the redraw, so playback survives an
@@ -1861,12 +1868,15 @@ export class EditorCanvas {
    * edited locally is left alone: its DOM is the live source of truth, and
    * replacing it would blur the contenteditable and eject the caret.
    */
-  private patchChangedHtml(slide: Slide, previous: Slide): void {
+  private patchChangedHtml(slide: Slide, previous: Slide, source: Slide): void {
     const before = new Map(previous.elements.map((e) => [e.id, e]));
     for (const el of slide.elements) {
       if (el.type !== 'text' && el.type !== 'html') continue;
       if (el.id === this.editingId) {
-        this.adoptRemoteEditedHtml(el, this.store.isApplyingRemote());
+        const authored = source.elements.find((element) => element.id === el.id);
+        if (authored?.type === 'text' || authored?.type === 'html') {
+          this.adoptRemoteEditedHtml(authored, this.store.isApplyingRemote());
+        }
         continue;
       }
       const prev = before.get(el.id);
@@ -6731,7 +6741,11 @@ export class EditorCanvas {
       `[data-element-id="${CSS.escape(el.id)}"]`,
     );
     if (!node) return;
-    const fresh = renderElement(el, { resolveSrc: (src) => window.api.assetUrl(src) });
+    const slide = this.store.slide;
+    const displayed = slide && !this.editTemplateSource
+      ? slideWithTemplateFields(this.store.get().deck, slide).elements.find((element) => element.id === el.id)
+      : el;
+    const fresh = renderElement(displayed ?? el, { resolveSrc: (src) => window.api.assetUrl(src) });
     const rendered = fresh.querySelector<HTMLElement>('.text-content');
     if (!rendered || rendered.innerHTML === body.innerHTML) return;
     node.replaceWith(fresh);

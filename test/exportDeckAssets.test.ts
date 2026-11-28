@@ -62,6 +62,29 @@ describe('web export asset copying', () => {
     expect(existsSync(join(out, 'assets', 'figures', 'plot.png'))).toBe(true);
   });
 
+  it('keeps section and slide number values when an export drops the section divider', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'export-template-fields-'));
+    cleanup.push(root);
+    const dir = join(root, 'Deck');
+    const out = join(root, 'out');
+    const deck = await createDeck(dir);
+    deck.firstSlideNumber = 10;
+    deck.slides[0].skipped = true;
+    deck.slides[0].sectionStart = 'Methods';
+    deck.slides.push({
+      ...emptyDeck().slides[0], id: 'visible', elements: [{
+        id: 'caption', type: 'text', x: 0, y: 0, w: 400, h: 80, rot: 0, z: 0, opacity: 1,
+        class: [], style: {}, align: 'left', valign: 'top',
+        html: '{{slideNumber}} / {{section}} / {{date}}',
+      }],
+    });
+
+    await exportDeck(dir, deck, out, undefined, { dropSkipped: true });
+    const html = await readFile(join(out, 'index.html'), 'utf8');
+    expect(html).toContain('11 / Methods / {{date}}');
+    expect(deck.slides[1].elements[0]).toMatchObject({ html: '{{slideNumber}} / {{section}} / {{date}}' });
+  });
+
   // `slide-agent render` exports a scratch bundle to capture from. It copied
   // every asset the deck references, each through `<name>.<pid>.copy-tmp`: a
   // Keynote import that kept a 248-character media name pushed that past the

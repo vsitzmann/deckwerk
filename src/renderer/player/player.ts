@@ -1,3 +1,4 @@
+import { slideWithTemplateFields } from '@shared/templateFields.js';
 import { videoSpeed, type Deck, type Slide, type SlideElement, type TimelineEntry } from '@shared/deck.js';
 import {
   type Cursor,
@@ -573,7 +574,7 @@ export class Player {
     }
 
     this.keepShownImages();
-    const rendered = renderSlide(slide, { resolveSrc: this.resolveSrc, deferImageSrc: this.deferImageSrc });
+    const rendered = renderSlide(slideWithTemplateFields(this.deck, slide), { resolveSrc: this.resolveSrc, deferImageSrc: this.deferImageSrc });
     this.adoptWarmedImages(rendered);
     const awaited = this.awaitImagesOnTheirWayIntoMemory(rendered);
     revealImagesWhenDecoded(rendered);

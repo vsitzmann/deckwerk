@@ -1,3 +1,4 @@
+import { defaultLayoutMasters } from './layoutDefaults.js';
 import { z } from 'zod';
 import { renameRetiredFields } from './fieldAliases.js';
 import { normalizeHtmlLineHeights, normalizeStyleLineHeight } from './lineHeight.js';
@@ -200,7 +201,7 @@ const TextElement = BaseElement.extend({
   /** Ordered, non-destructive visual effects. Order is significant. */
   effects: z.array(MediaEffectSchema).optional(),
   /** Required semantic slot when this text is a fixed layout placeholder. */
-  layoutPlaceholder: z.enum(['title', 'body']).optional(),
+  layoutPlaceholder: Id.optional(),
   /**
    * CSS properties the author set on the whole box deliberately (bold, a
    * chosen face, a colour). The rest of `style` may be copies the app wrote
@@ -504,6 +505,8 @@ const SlideBackgroundSchema = z.object({
 });
 
 const LayoutMasterSchema = z.object({
+  name: z.string().optional(),
+  startsSection: z.boolean().optional(),
   background: SlideBackgroundSchema.default({ color: null, image: null }),
   elements: z.array(ElementSchema).default([]),
 });
@@ -608,7 +611,10 @@ export const SlideSchema = z.object({
   background: SlideBackgroundSchema.default({ color: null, image: null }),
   notes: z.string().default(''),
   /** Geometry preset; themes may decorate it but never own its positions. */
-  layout: z.enum(['freeform', 'standard', 'title']).optional(),
+  layout: Id.optional(),
+  /** A named section starts here, overriding a section title supplied by the layout. */
+  sectionStart: z.string().optional(),
+  hiddenLayoutObjects: z.array(Id).optional(),
   /** True while the concrete slide background mirrors its selected layout master. */
   layoutBackgroundInherited: z.boolean().optional(),
   /** Animate the transition from the preceding slide, including unpaired fades. */
@@ -667,12 +673,14 @@ export const DeckSchema = z.object({
   themeHistory: z.array(z.string()).default([]),
   /** Deck-local theme presets, offered and applied exactly like the built-ins. */
   customThemes: z.array(CustomThemeSchema).default([]),
-  /** Three fixed, deck-local layout masters. Null preserves legacy hard-coded layouts. */
+  /** Deck-local layouts, including the three built-in presets. */
   layoutMasters: z.object({
-    freeform: LayoutMasterSchema,
-    standard: LayoutMasterSchema,
-    title: LayoutMasterSchema,
-  }).nullable().default(null),
+    freeform: LayoutMasterSchema.default(() => defaultLayoutMasters().freeform),
+    standard: LayoutMasterSchema.default(() => defaultLayoutMasters().standard),
+    title: LayoutMasterSchema.default(() => defaultLayoutMasters().title),
+  }).catchall(LayoutMasterSchema).nullable().default(null),
+  templateVariables: z.record(z.string()).default({}),
+  firstSlideNumber: z.number().int().default(1),
   /** Deck-wide motion curve for Morph transitions. */
   morphEasing: z.enum(['ease-in-out', 'ease-out', 'linear']).default('ease-in-out'),
   slides: z.array(SlideSchema).default([]),

@@ -133,6 +133,11 @@ const HTML_ASSET_PATTERNS = [
   CSS_ASSET_URL,
 ];
 
+/** The deck files its stylesheet refers to with url(assets/…) or url(./assets/…). */
+export function themeReferencedAssets(css: string): Set<string> {
+  return new Set([...css.matchAll(CSS_ASSET_URL)].map((match) => match[1]));
+}
+
 function collectSourceAssets(source: string, into: Set<string>): void {
   for (const pattern of HTML_ASSET_PATTERNS) {
     for (const match of source.matchAll(pattern)) into.add(match[1]);
