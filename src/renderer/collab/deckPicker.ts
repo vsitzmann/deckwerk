@@ -91,7 +91,7 @@ export async function createDeckOnServer(folder = ''): Promise<void> {
  */
 const IMPORT_SOURCES = {
   keynote: { label: 'Keynote…', accept: '.key', route: '/api/import-keynote' },
-  powerpoint: { label: 'PowerPoint…', accept: '.pptx', route: '/api/import-pptx' },
+  powerpoint: { label: 'PowerPoint…', accept: '.pptx,.ppsx,.potx', route: '/api/import-pptx' },
   deck: { label: 'DeckWerk deck folder…', accept: '', route: '/api/import-deck', folder: true },
   deckArchive: { label: 'DeckWerk deck archive (.zip)…', accept: '.zip', route: '/api/import-deck' },
 } as const;

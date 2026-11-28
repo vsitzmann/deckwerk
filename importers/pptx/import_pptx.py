@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import argparse
 import html
+import hashlib
 import io
 import json
 import math
@@ -98,6 +99,7 @@ R_EMBED = f"{{{NS['r']}}}embed"
 R_LINK = f"{{{NS['r']}}}link"
 
 REL_SLIDE = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide"
+REL_CUSTOM_PROPERTIES = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/custom-properties"
 REL_LAYOUT = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout"
 REL_MASTER = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster"
 REL_THEME = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme"
@@ -1484,13 +1486,12 @@ class TextConverter:
     """Turns an `a:txBody` (or table cell) into the editor's HTML and inline style."""
 
     def __init__(self, importer: "Importer", ctx: ColorContext, inheritance: TextInheritance,
-                 theme: Theme, font_scale: float, slide_number: int, style_color: tuple[str, float] | None):
+                 theme: Theme, font_scale: float, style_color: tuple[str, float] | None):
         self.importer = importer
         self.ctx = ctx
         self.inheritance = inheritance
         self.theme = theme
         self.font_scale = font_scale
-        self.slide_number = slide_number
         # `p:style/a:fontRef` colour: the text colour a themed shape gives its label.
         self.style_color = style_color
 
@@ -1525,8 +1526,14 @@ class TextConverter:
             name = local(node)
             if name in ("r", "fld"):
                 text = (child(node, "a:t").text if child(node, "a:t") is not None else "") or ""
-                if name == "fld" and node.get("type") == "slidenum":
-                    text = str(self.slide_number)
+                if name == "fld":
+                    kind = node.get("type", "")
+                    if kind == "slidenum":
+                        text = "{{slideNumber}}"
+                    elif kind == "datetime":
+                        text = "{{date}}"
+                    elif kind == "datetimeFigureOut" or re.fullmatch(r"datetime(?:[1-9]|1[0-3])", kind):
+                        text = "{{date:office" + kind.removeprefix("datetime").replace("FigureOut", "1") + "}}"
                 run = read_run_props(child(node, "a:rPr"), self.ctx)
                 run.fill_from(base_run)
                 pieces.append((text, run))
@@ -1727,6 +1734,8 @@ class Importer:
     _asset_cache: dict[str, str | None] = field(default_factory=dict)
     _theme_cache: dict[str, Theme] = field(default_factory=dict)
     _counter: int = 0
+    layout_ids: dict[str, str] = field(default_factory=dict)
+    layout_masters: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def next_id(self, prefix: str) -> str:
         self._counter += 1
@@ -1922,6 +1931,9 @@ class Importer:
     def slide_context(self, part: str, number: int) -> SlideContext:
         layouts = self.pkg.related(part, REL_LAYOUT)
         layout = layouts[0] if layouts and self.pkg.has(layouts[0]) else None
+        return self.part_context(part, layout, number)
+
+    def part_context(self, part: str, layout: str | None, number: int) -> SlideContext:
         masters = self.pkg.related(layout, REL_MASTER) if layout else []
         master = masters[0] if masters and self.pkg.has(masters[0]) else None
         theme = self.theme_for(master)
@@ -1952,8 +1964,8 @@ class Importer:
         """The layout/master shape a slide placeholder inherits from."""
         if part is None:
             return None
-        ph_type = ph.get("type") or "body"
-        ph_idx = ph.get("idx")
+        ph_type = ph.get("type") or "obj"
+        ph_idx = ph.get("idx", "0")
         tree = child(self.pkg.xml(part), "p:cSld", "p:spTree")
         candidates: list[tuple[ET.Element, ET.Element]] = []
         for sp in self.iter_shapes(tree):
@@ -1974,10 +1986,13 @@ class Importer:
 
         if ph_idx is not None and not prefer_type:
             for sp, cand in candidates:
-                if cand.get("idx") == ph_idx and (cand.get("type") or "body") not in {"dt", "ftr", "sldNum"} - {ph_type}:
+                if cand.get("idx", "0") == ph_idx and (
+                    type_matches(cand.get("type") or "obj")
+                    or (ph.get("type") is None and cand.get("type") not in {"dt", "ftr", "sldNum"})
+                ):
                     return sp
         for sp, cand in candidates:
-            if type_matches(cand.get("type") or "body"):
+            if type_matches(cand.get("type") or "obj"):
                 return sp
         return None
 
@@ -1988,7 +2003,7 @@ class Importer:
             return []
         chain: list[ET.Element] = []
         layout_sp = self.find_placeholder(slide.layout, ph)
-        if layout_sp is not None:
+        if layout_sp is not None and layout_sp is not sp:
             chain.append(layout_sp)
         # The master matches by type only: idx numbers are layout-local.
         master_ph = self.placeholder_of(layout_sp) if layout_sp is not None else None
@@ -2051,6 +2066,17 @@ class Importer:
                 self.report.warn(f"Slide {slide.number}: {name} failed: {exc}")
                 box = self.node_box(node, slide, part, transform) or Box(0, 0, 200, 100)
                 converted = [self._placeholder(box.as_dict(), f"p:{name}", str(exc)[:120])]
+            if part == slide.part and node.tag == q("p:sp"):
+                ph = self.placeholder_of(node)
+                if ph is not None:
+                    kind = ph.get("type", "obj")
+                    matched = self.find_placeholder(slide.layout, ph)
+                    slot = self.layout_slot(self.placeholder_of(matched) if matched is not None else ph)
+                    for element in converted:
+                        if element["type"] == "text" and slot:
+                            element["layoutPlaceholder"] = slot
+                        if kind in ("dt", "ftr", "sldNum"):
+                            element["_footer_type"] = kind
             if inherited:
                 for element in converted:
                     element["class"] = [*element.get("class", []), "pp-layout"]
@@ -2484,9 +2510,13 @@ class Importer:
             if bp is not None and (child(bp, "a:spAutoFit") is not None or child(bp, "a:noAutofit") is not None):
                 break
 
-        converter = TextConverter(self, slide.ctx, inheritance, slide.theme, font_scale, slide.number, font_color)
+        converter = TextConverter(self, slide.ctx, inheritance, slide.theme, font_scale, font_color)
         converted = converter.convert(tx_body, box.w)
         ph_type = placeholder.get("type") if placeholder is not None else None
+        if ph_type is None and placeholder is not None and chain:
+            inherited_ph = self.placeholder_of(chain[0])
+            if inherited_ph is not None:
+                ph_type = inherited_ph.get("type", "obj")
 
         if converted is None:
             if placeholder is None or ph_type in ("dt", "ftr", "sldNum") or has_geometry:
@@ -2708,7 +2738,7 @@ class Importer:
             return None
         sources: list[ET.Element | None] = [self.default_text_style]
         inheritance = TextInheritance(sources, slide.ctx)
-        converter = TextConverter(self, slide.ctx, inheritance, slide.theme, 1.0, slide.number, None)
+        converter = TextConverter(self, slide.ctx, inheritance, slide.theme, 1.0, None)
         base_size: float | None = None
         row_html: list[str] = []
         for row in rows:
@@ -2790,6 +2820,116 @@ class Importer:
             "style": {},
         }
 
+    # --- reusable layouts ---------------------------------------------------
+
+    @staticmethod
+    def layout_slot(ph: ET.Element | None) -> str | None:
+        if ph is None or ph.get("type") in ("dt", "ftr", "sldNum", "hdr"):
+            return None
+        if ph.get("type") in ("title", "ctrTitle"):
+            return "title"
+        return f"pptx-slot-{ph.get('idx', '0')}"
+
+    def layout_decorations(self, slide: SlideContext, layout_id: str) -> list[dict[str, Any]]:
+        result: list[dict[str, Any]] = []
+        layout_root = self.pkg.xml(slide.layout) if slide.layout else None
+        sources = [
+            ("master", slide.master if attr_bool(layout_root, "showMasterSp", True) else None),
+            ("layout", slide.layout),
+        ]
+        for prefix, part in sources:
+            if part is None:
+                continue
+            tree = child(self.pkg.xml(part), "p:cSld", "p:spTree")
+            elements = self.convert_shape_tree(tree, slide, part, [], True, True)
+            for index, element in enumerate(elements):
+                element["layoutMasterId"] = f"{layout_id}-{prefix}-{index}"
+                result.append(element)
+        return result
+
+    def layout_footers(self, slide: SlideContext, layout_id: str) -> list[dict[str, Any]]:
+        result = []
+        for kind in ("dt", "ftr", "sldNum"):
+            # PowerPoint exposes these slots when a header/footer declaration
+            # enables them. The standard master prompt alone is invisible.
+            enabled = False
+            for part in (slide.layout, slide.master):
+                hf = child(self.pkg.xml(part), "p:hf") if part else None
+                if hf is not None:
+                    enabled = attr_bool(hf, kind, True)
+                    break
+            if not enabled:
+                continue
+            for part in (slide.layout, slide.master):
+                if part is None:
+                    continue
+                tree = child(self.pkg.xml(part), "p:cSld", "p:spTree")
+                node = next((shape for shape in self.iter_shapes(tree)
+                             if (ph := self.placeholder_of(shape)) is not None and ph.get("type") == kind), None)
+                if node is None:
+                    continue
+                box = self.node_box(node, slide, part, [])
+                tx_body = child(node, "p:txBody")
+                if box is None or tx_body is None:
+                    continue
+                element = self.convert_text(node, tx_body, slide, box, None, False)
+                if element is None:
+                    continue
+                raw = self.plain_text(tx_body).strip()
+                field = next(tx_body.iter(q("a:fld")), None)
+                if field is None and not raw:
+                    continue
+                if kind == "sldNum" and field is None:
+                    element["html"] = "{{slideNumber}}"
+                element["layoutMasterId"] = f"{layout_id}-footer-{kind}"
+                element["_footer_type"] = kind
+                result.append(element)
+                break
+        return result
+
+    def register_layout(self, part: str) -> None:
+        if part in self.layout_ids:
+            return
+        slide = self.part_context(part, part, 0)
+        identity = hashlib.sha256(part.encode())
+        identity.update(self.pkg.read(part))
+        if slide.master:
+            identity.update(self.pkg.read(slide.master))
+        layout_id = f"pptx-layout-{identity.hexdigest()[:16]}"
+        root = self.pkg.xml(part)
+        common = child(root, "p:cSld")
+        elements = self.layout_decorations(slide, layout_id)
+        elements.extend(self.layout_footers(slide, layout_id))
+        for index, element in enumerate(elements):
+            element["id"] = element.pop("layoutMasterId")
+            element.pop("_footer_type", None)
+            element["z"] = index
+
+        slots = set()
+        for node in self.iter_shapes(child(common, "p:spTree")):
+            slot = self.layout_slot(self.placeholder_of(node))
+            if not slot or slot in slots or node.tag != q("p:sp"):
+                continue
+            for element in self.convert_node(node, slide, part, []):
+                if element["type"] != "text":
+                    continue
+                element["layoutPlaceholder"] = slot
+                element["class"].append("placeholder")
+                element["z"] = len(elements)
+                elements.append(element)
+                slots.add(slot)
+                break
+
+        name = (common.get("name") if common is not None else None) or root.get("matchingName")
+        self.layout_masters[layout_id] = {
+            "name": name or f"PowerPoint layout {len(self.layout_ids) + 1}",
+            "background": self.slide_background(slide),
+            "elements": elements,
+        }
+        if root.get("type") == "secHead":
+            self.layout_masters[layout_id]["startsSection"] = True
+        self.layout_ids[part] = layout_id
+
     # --- slides -------------------------------------------------------------
 
     def slide_background(self, slide: SlideContext) -> dict[str, Any]:
@@ -2838,30 +2978,37 @@ class Importer:
         root = self.pkg.xml(part)
         elements: list[dict[str, Any]] = []
 
+        layout_id = self.layout_ids.get(slide.layout) if slide.layout else None
+        master = self.layout_masters.get(layout_id) if layout_id else None
         background = self.slide_background(slide)
-        if background["image"]:
+        inherited_background = bool(master and master["background"] == background)
+        if background["image"] and not inherited_background:
             width, height = self.canvas
             bg_element = self._base({"x": 0.0, "y": 0.0, "w": width, "h": height, "rot": 0.0}, 0, "image")
             bg_element.update({"src": background["image"], "fit": "fill", "alt": "", "sourceBox": None})
             elements.append(bg_element)
             background = {"color": "#ffffff", "image": None}
 
-        # Decoration PowerPoint paints from the master and layout — logos,
-        # footers' rules, coloured bands — is imported onto every slide as
-        # ordinary objects, tagged `.pp-layout`, so the slide looks the same
-        # and the objects can be removed in one selection if unwanted.
-        show_master = attr_bool(root, "showMasterSp", True)
-        if show_master:
-            layout_root = self.pkg.xml(slide.layout) if slide.layout else None
-            if slide.master and attr_bool(layout_root, "showMasterSp", True):
-                tree = child(self.pkg.xml(slide.master), "p:cSld", "p:spTree")
-                elements.extend(self.convert_shape_tree(tree, slide, slide.master, [], True, True))
-            if slide.layout:
-                tree = child(layout_root, "p:cSld", "p:spTree")
-                elements.extend(self.convert_shape_tree(tree, slide, slide.layout, [], True, True))
-
-        tree = child(root, "p:cSld", "p:spTree")
-        elements.extend(self.convert_shape_tree(tree, slide, part, [], False, False))
+        hidden_layout_objects = []
+        own = self.convert_shape_tree(child(root, "p:cSld", "p:spTree"), slide, part, [], False, False)
+        shown_footers = {element.pop("_footer_type", None) for element in own}
+        if layout_id and master:
+            show_master = attr_bool(root, "showMasterSp", True)
+            inherited = self.layout_decorations(slide, layout_id) if show_master else []
+            for element in self.layout_footers(slide, layout_id):
+                if element.pop("_footer_type") not in shown_footers:
+                    inherited.append(element)
+            visible = {element["layoutMasterId"] for element in inherited}
+            hidden_layout_objects = [element["id"] for element in master["elements"]
+                                     if "layoutPlaceholder" not in element and element["id"] not in visible]
+            for element in inherited:
+                element["class"].append("layout-master-element")
+            elements.extend(inherited)
+        elif attr_bool(root, "showMasterSp", True):
+            for element in self.layout_decorations(slide, ""):
+                element.pop("layoutMasterId", None)
+                elements.append(element)
+        elements.extend(own)
 
         for paint_order, element in enumerate(elements):
             element["z"] = paint_order
@@ -2878,6 +3025,11 @@ class Importer:
             # map onto the step model without guessing. Everything lands visible.
             "timeline": [],
         }
+        if layout_id:
+            out["layout"] = layout_id
+            out["layoutBackgroundInherited"] = inherited_background
+        if hidden_layout_objects:
+            out["hiddenLayoutObjects"] = hidden_layout_objects
         if root.get("show") == "0":
             out["skipped"] = True
         return out
@@ -3091,10 +3243,12 @@ def import_pptx(
 
         rels = pkg.rels(presentation_part)
         slide_parts: list[str] = []
+        slide_ids: list[str] = []
         for sld in children(child(presentation, "p:sldIdLst"), "p:sldId"):
             entry = rels.get(sld.get(R_ID) or "")
             if entry and pkg.has(entry[0]):
                 slide_parts.append(entry[0])
+                slide_ids.append(sld.get("id", ""))
         if not slide_parts:
             report.warn("The presentation lists no slides")
 
@@ -3109,14 +3263,42 @@ def import_pptx(
             progress=progress,
         )
 
-        progress.phase("Reading masters and layouts", LOAD_SPAN[1])
+        progress.phase("Reading masters and layouts", LOAD_SPAN[0])
+        layout_parts = dict.fromkeys(
+            layout
+            for _, (master, relationship, external) in rels.items()
+            if relationship == REL_MASTER and not external and pkg.has(master)
+            for layout in pkg.related(master, REL_LAYOUT)
+            if pkg.has(layout)
+        )
+        for part in slide_parts:
+            layout_parts.update(dict.fromkeys(layout for layout in pkg.related(part, REL_LAYOUT) if pkg.has(layout)))
+        layout_stride = progress.stride(len(layout_parts))
+        for index, part in enumerate(layout_parts):
+            if index % layout_stride == 0:
+                progress.step(f"Reading PowerPoint layout {index + 1} of {len(layout_parts)}", index, len(layout_parts), LOAD_SPAN)
+            try:
+                importer.register_layout(part)
+            except Exception as exc:
+                report.warn(f"Could not import layout {part}: {exc}")
+
+        section_starts = {}
+        for section_list in presentation.iter(q("p14:sectionLst")):
+            for section in children(section_list, "p14:section"):
+                ids = children(child(section, "p14:sldIdLst"), "p14:sldId")
+                if ids and section.get("name") is not None:
+                    section_starts[ids[0].get("id")] = section.get("name")
+
         slides: list[dict[str, Any]] = []
         stride = progress.stride(len(slide_parts))
         for index, part in enumerate(slide_parts):
             if index % stride == 0:
                 progress.step(f"Converting slide {index + 1} of {len(slide_parts)}", index, len(slide_parts), SLIDE_SPAN)
             try:
-                slides.append(importer.convert_slide(part, index))
+                slide = importer.convert_slide(part, index)
+                if slide_ids[index] in section_starts:
+                    slide["sectionStart"] = section_starts[slide_ids[index]]
+                slides.append(slide)
             except Exception as exc:
                 report.warn(f"Slide {index + 1} failed: {exc}")
                 report.unsupported["<slide>"] += 1
@@ -3131,6 +3313,7 @@ def import_pptx(
 
         progress.phase("Classifying text roles", SLIDE_SPAN[1])
         _classify_text_roles(slides)
+        _classify_text_roles(list(importer.layout_masters.values()))
 
         report.slides = len(slides)
         report.elements = sum(len(s["elements"]) for s in slides)
@@ -3140,8 +3323,31 @@ def import_pptx(
             "title": path.stem,
             "canvas": {"w": canvas[0], "h": canvas[1]},
             "theme": "theme.css",
-            "slides": slides,
+            "slides": slides or [{
+                "id": "slide-1",
+                "name": "Slide 1",
+                "background": {"color": None, "image": None},
+                "notes": "",
+                "elements": [],
+                "timeline": [],
+            }],
         }
+
+        if importer.layout_ids:
+            deck["layoutMasters"] = importer.layout_masters
+        first_slide_number = attr_int(presentation, "firstSlideNum", 1)
+        if first_slide_number != 1:
+            deck["firstSlideNumber"] = first_slide_number
+        custom = next((part for part, kind, external in pkg.rels("").values()
+                       if kind == REL_CUSTOM_PROPERTIES and not external and pkg.has(part)), None)
+        if custom:
+            variables = {
+                prop.get("name"): prop[0].text or ""
+                for prop in pkg.xml(custom)
+                if len(prop) == 1 and re.fullmatch(r"[A-Za-z][\w.-]*", prop.get("name", ""), re.ASCII)
+            }
+            if variables:
+                deck["templateVariables"] = variables
 
         if write:
             progress.phase(f"Writing {out_dir.name}/deck.json", 0.97)

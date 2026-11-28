@@ -4,7 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseDeck, type Deck, type SlideElement } from '../src/shared/deck.js';
+import { parseDeck, type Deck, type Slide, type SlideElement } from '../src/shared/deck.js';
+import { slideWithTemplateFields } from '../src/shared/templateFields.js';
+import { syncSlideWithLayoutMaster } from '../src/shared/layoutMasters.js';
 import { importPowerPoint } from '../src/main/pptxImport.js';
 import { loadDeck, loadTheme } from '../src/main/deckStore.js';
 
@@ -148,6 +150,86 @@ describe('powerpoint importer', () => {
 
     const subtitle = shape(deck, 0, (el) => el.type === 'text' && el.html.startsWith('Known geometry'));
     expect(subtitle.class).toContain('role-body');
+  });
+
+  it('imports reusable layouts, section names, custom properties and live PowerPoint fields', async () => {
+    const out = await mkdtemp(join(tmpdir(), 'pptx-template-fields-'));
+    try {
+      const fixture = join(out, 'template.potx');
+      execFileSync(PYTHON, ['-c', String.raw`
+from copy import deepcopy
+from zipfile import ZipFile
+from xml.etree import ElementTree as ET
+from importers.pptx.import_pptx import q, child, children, REL_CUSTOM_PROPERTIES
+import sys
+
+with ZipFile(sys.argv[1]) as source:
+    parts = {name: source.read(name) for name in source.namelist()}
+
+presentation = ET.fromstring(parts["ppt/presentation.xml"])
+presentation.set("firstSlideNum", "10")
+slide_id = children(child(presentation, "p:sldIdLst"), "p:sldId")[0].get("id")
+section_list = ET.SubElement(presentation, q("p14:sectionLst"))
+section = ET.SubElement(section_list, q("p14:section"), {"name": "Imported section"})
+ET.SubElement(ET.SubElement(section, q("p14:sldIdLst")), q("p14:sldId"), {"id": slide_id})
+parts["ppt/presentation.xml"] = ET.tostring(presentation)
+
+rels = ET.fromstring(parts["_rels/.rels"])
+ET.SubElement(rels, q("rel:Relationship"), {
+    "Id": "rId-custom", "Type": REL_CUSTOM_PROPERTIES, "Target": "docProps/custom.xml",
+})
+parts["_rels/.rels"] = ET.tostring(rels)
+parts["docProps/custom.xml"] = b'<Properties><property name="speaker"><value>Ada</value></property></Properties>'
+
+layout = ET.fromstring(parts["ppt/slideLayouts/slideLayout1.xml"])
+tree = child(layout, "p:cSld", "p:spTree")
+slide = ET.fromstring(parts["ppt/slides/slide2.xml"])
+shape = next(node for node in child(slide, "p:cSld", "p:spTree").iter(q("p:sp"))
+             if child(node, "p:txBody") is not None and "Hello " in "".join(node.itertext()))
+footer = deepcopy(shape)
+body = child(footer, "p:txBody", "a:p")
+for run in list(body):
+    body.remove(run)
+for kind in ("slidenum", "datetime1"):
+    fld = ET.SubElement(body, q("a:fld"), {"type": kind})
+    ET.SubElement(fld, q("a:t")).text = "Old cached value"
+    ET.SubElement(ET.SubElement(body, q("a:r")), q("a:t")).text = " / "
+ET.SubElement(ET.SubElement(body, q("a:r")), q("a:t")).text = "{{var:speaker}}"
+tree.append(footer)
+parts["ppt/slideLayouts/slideLayout1.xml"] = ET.tostring(layout)
+
+with ZipFile(sys.argv[2], "w") as target:
+    for name, data in parts.items():
+        target.writestr(name, data)
+`, REFERENCE, fixture], { cwd: process.cwd() });
+      const { deck, report } = analyse(fixture);
+      expect(report.warnings).toEqual([]);
+      expect(deck.templateVariables).toEqual({ speaker: 'Ada' });
+      expect(deck.firstSlideNumber).toBe(10);
+      const first = deck.slides[0];
+      const master = deck.layoutMasters![first.layout!];
+      expect(master.name).toBe('Title Slide');
+      expect(first.sectionStart).toBe('Imported section');
+      expect(master.elements.filter((el) => el.type === 'text' && el.layoutPlaceholder)).toHaveLength(2);
+      expect(Object.values(deck.layoutMasters!).some((layout) => layout.name === 'Section Header' && layout.startsSection)).toBe(true);
+      const caption = first.elements.find((el) => el.type === 'text' && el.layoutMasterId);
+      if (caption?.type !== 'text') throw new Error('missing imported footer');
+      expect(caption.html).toContain('{{slideNumber}}');
+      expect(caption.html).toContain('{{date:office1}}');
+      const display = (slide = first) => slideWithTemplateFields(deck, slide, new Date(2026, 10, 28)).elements
+        .find((element) => element.type === 'text' && element.layoutMasterId);
+      expect(display()).toMatchObject({ html: '10 / 11/28/2026 / Ada' });
+      deck.slides.push(deck.slides.shift()!);
+      expect(display()).toMatchObject({ html: '14 / 11/28/2026 / Ada' });
+
+      const reused: Slide = { ...first, id: 'newly-applied', elements: [], timeline: [] };
+      syncSlideWithLayoutMaster(reused, first.layout!, master);
+      expect(reused.elements).toHaveLength(3);
+      expect(reused.elements.find((el) => el.type === 'text' && el.layoutPlaceholder === 'title')?.style['font-size'])
+        .toBe('88px');
+    } finally {
+      await rm(out, { recursive: true, force: true });
+    }
   });
 
   it('imports pictures with crops expressed as a source box', () => {
