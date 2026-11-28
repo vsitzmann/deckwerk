@@ -76,6 +76,8 @@ import { PLAYER_TYPE_CSS } from '../shared/playerTypeCss.js';
 import { authoringPageHtml, type TextOverflow } from '../shared/htmlMeasure.js';
 import { deckRevision } from '../main/agentRuntime.js';
 import { assetChecker } from '../main/agentDeck.js';
+import { loadBibliography, saveBibliography } from '../main/bibliographyStore.js';
+import { BibliographyLookupError, lookupBibliography } from '../main/bibliographyLookup.js';
 import {
   AGENT_HOST_TOKEN_HEADER,
   newAgentHostToken,
@@ -4305,6 +4307,46 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
         pngUrl: `/api/render-slide.png?deck=${encodeURIComponent(deckParam)}&slideId=${encodeURIComponent(slideId)}`,
       });
       return;
+    }
+
+    if (path === '/api/bibliography/lookup') {
+      if (!deckParam) return respondJson(response, 400, { error: 'missing deck' });
+      if (request.method !== 'POST') return respondJson(response, 405, { error: 'method not allowed' });
+      try {
+        const data = JSON.parse((await readBody(request, 4096)).toString('utf8'));
+        if (typeof data?.id !== 'string') return respondJson(response, 400, { error: 'Expected a DOI or arXiv ID.' });
+        return respondJson(response, 200, await lookupBibliography(data.id));
+      } catch (error) {
+        if (error instanceof BibliographyLookupError) return respondJson(response, 422, { error: error.message });
+        if (error instanceof SyntaxError) return respondJson(response, 400, { error: 'Invalid JSON.' });
+        throw error;
+      }
+    }
+
+    if (path === '/api/bibliography') {
+      if (!deckParam) return respondJson(response, 400, { error: 'missing deck' });
+      if (!(await deckWritable(identity, deckParam))) {
+        return respondJson(response, 403, { error: 'bibliography is available to deck editors' });
+      }
+      const room = await getRoom(deckParam);
+      if (request.method === 'GET') {
+        const text = await loadBibliography(room.session.dir);
+        response.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+        response.end(text);
+        return;
+      }
+      if (request.method !== 'PUT') return respondJson(response, 405, { error: 'method not allowed' });
+      try {
+        const data = JSON.parse((await readBody(request, 32 * 1024 * 1024)).toString('utf8'));
+        if (typeof data?.base !== 'string' || typeof data?.text !== 'string') {
+          return respondJson(response, 400, { error: 'expected BibTeX text' });
+        }
+        const saved = await saveBibliography(room.session.dir, data.base, data.text);
+        return respondJson(response, saved ? 200 : 409, { saved });
+      } catch (error) {
+        if (error instanceof SyntaxError) return respondJson(response, 400, { error: 'invalid JSON' });
+        throw error;
+      }
     }
 
     if (path === '/api/theme') {

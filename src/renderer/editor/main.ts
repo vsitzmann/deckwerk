@@ -34,6 +34,8 @@ import { ObjectList } from './objectList.js';
 import { MediaPanel, installMediaDrop } from './mediaPanel.js';
 import { authoredHtmlSync, fileName } from './htmlCompile.js';
 import { createPenButton, createShapeInsertPicker, createTableInsertPicker, insertText } from './elementCreation.js';
+import { editSlideCitation } from './citationDialog.js';
+import { confirmCitationExport } from './citationChecks.js';
 import { insertCode } from './codeInspector.js';
 import { createToolbarPicker, createToolbarSplitButton } from './exportPicker.js';
 import { showPdfExportDialog } from './pdfExportDialog.js';
@@ -644,6 +646,8 @@ function buildToolbar(): void {
       textBox: () => addText(),
       // A starter listing, selected, so typing replaces it.
       codeBlock: () => { canvas.beginCodeEdit(insertCode(store).id, 'all'); },
+      citationTarget: () => canvas.citationTextTarget(),
+      citation: (target) => void editSlideCitation(store, setStatusMessage, target, (boxAt) => canvas.pickCitationPosition(boxAt)),
     }),
     createShapeInsertPicker(store),
     createPenButton(canvas),
@@ -716,6 +720,7 @@ async function startPresentation(speakerView = false): Promise<void> {
 }
 
 async function exportWeb(): Promise<void> {
+  if (!await runOperation('Checking citations…', () => confirmCitationExport(store.get().deck))) return;
   const choice = await showWebExportDialog();
   if (!choice) return;
   try {
@@ -733,6 +738,7 @@ async function exportWeb(): Promise<void> {
 }
 
 async function exportPdf(): Promise<void> {
+  if (!await runOperation('Checking citations…', () => confirmCitationExport(store.get().deck))) return;
   const choice = await showPdfExportDialog();
   if (!choice) return;
   try {

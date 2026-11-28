@@ -90,9 +90,18 @@ export async function withDeckLock<T>(
   fn: () => Promise<T>,
   opts: { timeoutMs?: number; staleMs?: number } = {},
 ): Promise<T> {
+  return withFileLock(join(agentRuntimePaths(deckDir).root, 'deck.lock'), fn, opts);
+}
+
+export class FileLockTimeout extends Error {}
+
+export async function withFileLock<T>(
+  path: string,
+  fn: () => Promise<T>,
+  opts: { timeoutMs?: number; staleMs?: number } = {},
+): Promise<T> {
   const timeoutMs = opts.timeoutMs ?? 10_000;
   const staleMs = opts.staleMs ?? 30_000;
-  const path = join(agentRuntimePaths(deckDir).root, 'deck.lock');
   await mkdir(join(path, '..'), { recursive: true });
 
   const started = Date.now();
@@ -107,8 +116,8 @@ export async function withDeckLock<T>(
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
       if (await reclaimStaleLock(path, staleMs)) continue;
-      if (Date.now() - started > timeoutMs) {
-        throw new Error(`Timed out waiting for the deck lock at ${path}`);
+      if (Date.now() - started >= timeoutMs) {
+        throw new FileLockTimeout(`Timed out waiting for the deck lock at ${path}`);
       }
       await new Promise((wait) => setTimeout(wait, 25));
     }

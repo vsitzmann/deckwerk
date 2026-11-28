@@ -137,6 +137,20 @@ describe('mirrors', () => {
     expect(existsSync(join(dir, 'assets', 'pixel.png'))).toBe(true);
   });
 
+  it('copies the bibliography on first open and keeps divergent local BibTeX edits', async () => {
+    const remote = join(rootDir, 'lab', 'talk', 'references.bib');
+    await writeFile(remote, '@book{remote, title={Server source}}');
+    const client = new RemoteClient(origin);
+    const { dir } = await prepareMirror(client, mirrorsRoot, 'lab/talk');
+    const local = join(dir, 'references.bib');
+    expect(await readFile(local, 'utf8')).toBe(await readFile(remote, 'utf8'));
+    await writeFile(local, '@book{local, title={Offline source}}');
+    const synced = await syncMirrorFiles(client, dir, 'lab/talk');
+    expect(synced.conflicts).toContain('references.bib');
+    expect(await readFile(local, 'utf8')).toContain('Offline source');
+    expect(await readFile(remote, 'utf8')).toContain('Server source');
+  });
+
   it('lists the copies already on this computer, and opens one without asking the server', async () => {
     const client = new RemoteClient(origin);
     const { dir } = await prepareMirror(client, mirrorsRoot, 'lab/talk');
@@ -296,13 +310,15 @@ describe('uploading a local deck', () => {
   it('puts the deck, its stylesheet and its files on the server, and makes the folder the mirror', async () => {
     const client = new RemoteClient(origin);
     const steps: Array<[string, number | undefined]> = [];
+    await writeFile(join(localDir, 'references.bib'), '@book{paper, title={A paper}}');
     const result = await uploadDeck(client, localDir, { name: '2611_CORL', folder: 'lab', linked }, (m, f) => steps.push([m, f]));
     expect(result).toEqual({ deckId: 'lab/2611_CORL', uploaded: 3, problem: null });
 
-    // On the server: the deck as it was here, and every file under assets/, nothing else.
+    // The bibliography travels with the deck and the files under assets/.
     const there = join(rootDir, 'lab', '2611_CORL');
     expect(parseDeck(JSON.parse(await readFile(join(there, 'deck.json'), 'utf8')))).toEqual(localTalk());
     expect(await readFile(join(there, 'theme.css'), 'utf8')).toBe('.role-title { color: crimson; }');
+    expect(await readFile(join(there, 'references.bib'), 'utf8')).toContain('@book{paper');
     expect(await readFile(join(there, 'assets', 'pixel.png'))).toEqual(PNG);
     expect((await readFile(join(there, 'assets', 'clip.mp4'))).equals(CLIP)).toBe(true);
     expect(await readFile(join(there, 'assets', 'web', 'page.html'), 'utf8')).toBe('<p>nested</p>');

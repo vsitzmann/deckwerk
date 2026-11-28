@@ -967,9 +967,80 @@ slide-agent asset import ~/talks/millivid ~/Downloads/teaser.mov
 It returns deck-relative `src` paths ready to drop into an element. One
 unsupported file does not lose the rest of a batch — check `failures`.
 
-Research, figure extraction and citation lookup are yours, not the editor's. A
-reference is an ordinary text element ("SIREN, Sitzmann et al."); there is no
-bibliography system to learn.
+Use **Text → Citation…** in the editor. The **Sources** tab adds, edits, or
+removes individual records and fields. In the **BibTeX** tab you can paste
+a record copied from a paper or edit the full file. **Import bibliography…**
+adds records from an existing `.bib` or CSL JSON library. The editor saves
+the result as `references.bib` in the deck folder.
+For a new source, **Look up** fills the form from a DOI or arXiv ID. Review
+the returned fields and choose **Save source**. Lookup sends just the identifier
+to the relevant external provider, from the desktop process or collaboration
+server. It runs on request. Opening, editing, exporting and presenting a deck
+use the stored bibliography and citation text. Reuse existing entries before
+looking them up again. Each provider accepts one DeckWerk request at a time
+per local account, with brief spacing and backoff after throttling responses.
+
+In **Cite**, choose a source, a style and an optional locator. Select a
+citation box and reopen the dialog to edit it. **Numbered footnote** and
+**Insert references** use the order in which each source first appears
+in the deck and share the same numbering. Use **Update references** after
+moving or removing citations, or **Refresh citations** if the deck has no
+generated list. The generated text and links travel with the
+slides for offline presentation.
+Enable **Show slide numbers in references** to list the positions of citing
+slides as shown in the editor's slide rail. Select a number to jump to the
+slide in the editor or web player. **Reference list format** has its own
+template and sorting. Alphabetical order keeps citation numbers from first use.
+
+Open **Citation…** while editing a text box to insert at the cursor. Select
+an image, video, web or HTML region, or native table to attach a source caption
+that moves with the object. Choose below, above, or a small corner label for
+full-bleed media. Open **Citation…** on that object again to edit or remove its
+caption. A standalone citation starts at the bottom of the slide. Use
+**Place on slide…** in the citation dialog to choose its position with a click.
+In the editor, drag directly on the citation or open its source link with
+Ctrl-click (Command-click on macOS). **Add another source** groups keys while
+allowing a different locator for each one.
+
+**Custom template** sets the field order, punctuation, optional text,
+superscript, and source link. For example, `[{number}][[ {locator}]] {title}`
+leaves out the locator and its leading space when it is empty. **Apply style
+to deck** changes existing citations in one undoable step. **Check
+bibliography** suggests fields based on the BibTeX entry types. PDF and web
+export report missing keys by slide and outdated reference slides, with an
+option to export the deck as it stands.
+
+If you work with the HTML authoring pipeline, edit `references.bib` beside
+`deck.json`. For example:
+
+```bibtex
+@misc{city-archive,
+  title = {City Archive Interview},
+  author = {{City Archive}},
+  year = {2024},
+  url = {https://example.org/archive/interview}
+}
+```
+
+```bash
+slide-agent cite --deck ~/talk
+slide-agent cite city-archive --deck ~/talk --style footnote --locator '1:23–1:56'
+slide-agent cite --bibliography --deck ~/talk
+slide-agent cite --bibliography --slide-numbers --deck ~/talk
+slide-agent cite --bibliography --reference-order alphabetical --reference-template '[{number}] {authors}. {title}'
+slide-agent cite --check --deck ~/talk
+slide-agent cite city-archive --template '[{number}][[ {locator}]] {title}' --superscript
+slide-agent cite --lookup 'arXiv:2303.08774'
+```
+
+Run inside the deck folder to omit `--deck`. Pass a library filename
+before the key to cite from a separate file. Put the resulting `html`
+inside a text box in the authoring page. Keep the citation marker so the
+editor and CLI can identify used sources. The formatter validates the
+fields it uses and links to the URL or DOI when available. It can check
+that a key exists. The author verifies that the locator fits the source.
+The browser editor saves to the server's deck folder. A desktop mirror
+keeps its working copy of the bibliography when it differs from the server.
 
 ### A whole task, end to end
 

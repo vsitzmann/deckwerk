@@ -1,5 +1,5 @@
-import type { ShapeEl, TextEl } from '@shared/deck.js';
-import { makeId } from '@shared/geometry.js';
+import type { Deck, ShapeEl, TextEl } from '@shared/deck.js';
+import { makeId, type Rect } from '@shared/geometry.js';
 import { DEFAULT_BRACE_DEPTH } from '@shared/brace.js';
 import { presetPath, type PolygonPreset } from '@shared/polygonShape.js';
 import { pathGeometry, type SubPath } from '@shared/pathNodes.js';
@@ -14,19 +14,26 @@ function nextZ(store: EditorStore): number {
 }
 
 /** Insert a text box and select it. Exported so creation has direct tests. */
-export function insertText(store: EditorStore): TextEl {
+export function insertText(store: EditorStore, content?: {
+  html: string; label: string; classes?: string[]; box?: Rect; onInsert?: (deck: Deck) => void;
+}): TextEl {
   const { deck } = store.get();
   const created: TextEl = {
     type: 'text', id: makeId('text'),
     x: Math.round(deck.canvas.w * 0.1), y: Math.round(deck.canvas.h * 0.4),
     w: 400, h: 80, rot: 0, z: nextZ(store),
-    opacity: 1, class: ['placeholder'], style: {}, html: 'New text', align: 'center', valign: 'top',
+    ...content?.box,
+    opacity: 1, class: content ? content.classes ?? ['role-body'] : ['placeholder'], style: {},
+    html: content?.html ?? 'New text', align: content?.box ? 'left' : 'center', valign: 'top',
     // A box from the toolbar is usually a label — slides already come with a
     // body box for prose — so it hugs its text and the canvas measures it to
     // size. Dragging a handle turns it into an ordinary wrapping box.
-    autoSize: true,
+    ...(content?.box ? { autoFit: true } : { autoSize: true }),
   };
-  store.commit((d) => d.slides[store.get().slideIndex].elements.push(created));
+  store.commit((deck) => {
+    deck.slides[store.get().slideIndex].elements.push(created);
+    content?.onInsert?.(deck);
+  }, content ? { label: content.label } : undefined);
   store.select([created.id]);
   return created;
 }

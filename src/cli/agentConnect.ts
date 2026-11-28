@@ -27,6 +27,7 @@ import {
 import { applyOpsLenient } from '@shared/collabApply.js';
 import { parseDeck, type Deck, type Slide } from '@shared/deck.js';
 import { diffDecks } from '@shared/deckDiff.js';
+import { BIBLIOGRAPHY_FILE } from '@shared/citations.js';
 import { renameRetiredFields } from '@shared/fieldAliases.js';
 import { adoptAuthoredIds, describeHtmlSync, insertionAnchor, stampPage, type PageStamp } from '@shared/htmlSlides.js';
 import { SPEAKER_NOTES_FILE, applySpeakerNotes, serializeSpeakerNotes } from '@shared/speakerNotes.js';
@@ -337,9 +338,15 @@ export function connectAgentBridge(options: ConnectOptions): AgentBridge {
     let fetched = 0;
     for (const file of files) {
       const local = join(dir, file.path);
-      if (existsSync(local) && (await sha256File(local)) === file.sha256) {
-        rememberAsset(file.path);
-        continue;
+      if (existsSync(local)) {
+        if ((await sha256File(local)) === file.sha256) {
+          rememberAsset(file.path);
+          continue;
+        }
+        if (file.path === BIBLIOGRAPHY_FILE) {
+          log(`kept the local ${BIBLIOGRAPHY_FILE}; it differs from the server`);
+          continue;
+        }
       }
       await downloadFile(file.path);
       fetched += 1;

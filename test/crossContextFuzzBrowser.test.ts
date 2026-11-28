@@ -1,5 +1,8 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { electronBinary, wait } from './support/browserSession.js';
+import { electronBinary, eventually, wait } from './support/browserSession.js';
 import {
   FAR,
   IMAGE,
@@ -159,7 +162,7 @@ type OpName =
   | 'rail hop' | 'undo' | 'redo' | 'undo round-trip' | 'delete selection'
   | 'cmd+a' | 'click with stray hover' | 'rail multi-delete' | 'stack key' | 'spelling fix'
   | 'size from sidebar' | 'flip from sidebar' | 'viewport gesture' | 'pen abandoned' | 'pen line undone'
-  | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete';
+  | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'cancel citation';
 
 interface Violation { seed: number; step: number; op: OpName; oracle: string; detail: string }
 
@@ -370,6 +373,269 @@ describe.skipIf(!electronBinary)('directed repro: stale slide identity across a 
   });
 });
 
+describe.skipIf(!electronBinary)('citation editing', () => {
+  it('stores imported BibTeX, edits sources and citations, and generates a reference slide', async () => {
+    await session.reset();
+    const dir = await mkdtemp(join(tmpdir(), 'deckwerk-citations-'));
+    try {
+      const bibliography = join(dir, 'references.bib');
+      await writeFile(bibliography, '@book{birds, title={City Archive Interview}, author={Meier, Eva}, year={2024},'
+        + ' url={https://example.org/interview}}');
+      await openCitation();
+      const { root } = await session.cdp.call('DOM.getDocument');
+      const { nodeId } = await session.cdp.call('DOM.querySelector', {
+        nodeId: root.nodeId, selector: '.citation-dialog input[type=file]',
+      });
+      await session.cdp.call('DOM.setFileInputFiles', { nodeId, files: [bibliography] });
+      await eventually(() => session.cdp.evaluate<boolean>(
+        'Boolean(document.querySelector(".citation-dialog option[value=birds]"))'), 'BibTeX source becomes available');
+
+      await session.cdp.click('.citation-dialog select');
+      await session.key('ArrowDown', 40);
+      await session.key('Enter', 13);
+      await session.cdp.click('.citation-dialog input[type=text]');
+      await session.cdp.call('Input.insertText', { text: 'p. 2' });
+      await session.cdp.click('.citation-dialog button[type=submit]');
+      const mark = '.slide-layer [data-citation-key=birds]';
+      const rendered = () => session.cdp.evaluate<string | null>(
+        `document.querySelector(${JSON.stringify(mark)})?.textContent ?? null`);
+      await eventually(async () => await rendered() === '(Meier, 2024, p. 2)', 'citation appears on canvas');
+      expect(await session.cdp.evaluate(`(() => {
+        const box = window.store.slide.elements.find(item => item.class.includes('citation-box'));
+        const { w, h } = window.store.get().deck.canvas;
+        return box.x > 0 && box.x + box.w <= w && box.y > h * 0.8 && box.y + box.h < h;
+      })()`)).toBe(true);
+      expect(await session.cdp.evaluate(`document.querySelector('${mark} a')?.href`))
+        .toBe('https://example.org/interview');
+      expect(await session.cdp.evaluate(`(() => {
+        const link = document.querySelector('${mark} a');
+        return getComputedStyle(link).color === getComputedStyle(link.parentElement).color;
+      })()`)).toBe(true);
+      expect(await session.cdp.evaluate('window.api.loadBibliography()')).toContain('@book{birds');
+
+      await openCitation();
+      expect(await session.cdp.evaluate('document.querySelector(".citation-dialog h2")?.textContent')).toBe('Edit citation');
+      expect(await session.cdp.evaluate('document.querySelector(".citation-dialog input[type=text]")?.value')).toBe('p. 2');
+      await session.cdp.click('.citation-dialog input[type=text]');
+      await session.chord('a', 'KeyA', 65, MOD);
+      await session.cdp.call('Input.insertText', { text: '1:23–1:56' });
+      await session.cdp.click('.citation-dialog button[type=submit]');
+      await eventually(async () => await rendered() === '(Meier, 2024, 1:23–1:56)', 'citation locator updates');
+      expect(await session.cdp.evaluate(`document.querySelectorAll('${mark}').length`)).toBe(1);
+      await session.chord('z', 'KeyZ', 90, MOD);
+      await eventually(async () => await rendered() === '(Meier, 2024, p. 2)', 'undo restores the original locator');
+
+      await openCitation();
+      await eventually(() => session.cdp.evaluate<boolean>(
+        '[...document.querySelectorAll(".citation-dialog button")].some(b => b.textContent === "Place on slide…" && !b.disabled)'),
+      'the existing citation can be repositioned');
+      await session.cdp.clickByText('.citation-dialog button', 'Place on slide…');
+      await eventually(() => session.cdp.evaluate<boolean>(
+        'Boolean(document.querySelector(".citation-position-picker"))'), 'the canvas is ready for placement');
+      await session.cdp.click('.citation-position-picker');
+      await eventually(() => session.cdp.evaluate<boolean>(`(() => {
+        const box = window.store.slide.elements.find(item => item.class.includes('citation-box'));
+        const { w, h } = window.store.get().deck.canvas;
+        return box.x > w * 0.4 && Math.abs(box.y - h / 2) < 3;
+      })()`), 'clicking the slide repositions the same citation');
+      await session.clickEmpty();
+      await session.cdp.click(`${mark} a`);
+      await eventually(() => session.cdp.evaluate<boolean>(`window.store.slide.elements.some(item =>
+        item.class.includes('citation-box') && window.store.get().selection.has(item.id))`),
+      'the citation link itself is a direct selection target');
+
+      await openCitation();
+      await eventually(() => session.cdp.evaluate<boolean>(
+        '[...document.querySelectorAll(".citation-tabs button")].some(b => b.textContent === "Sources" && !b.disabled)'),
+      'source form can be opened after loading');
+      await session.cdp.clickByText('.citation-tabs button', 'Sources');
+      const sourceTitle = '.bibliography-form textarea[aria-label="title"]';
+      await eventually(() => session.cdp.evaluate<boolean>(
+        `document.querySelector(${JSON.stringify(sourceTitle)})?.value === 'City Archive Interview'`),
+      'source form has the selected record');
+      await session.cdp.click(sourceTitle);
+      await session.chord('a', 'KeyA', 65, MOD);
+      await session.cdp.call('Input.insertText', { text: 'The City Archive' });
+      await session.cdp.clickByText('.bibliography-form button', 'Add field');
+      await session.cdp.click('.bibliography-field-row:last-child input');
+      await session.cdp.call('Input.insertText', { text: 'note' });
+      await session.cdp.click('.bibliography-field-row:last-child textarea');
+      await session.cdp.call('Input.insertText', { text: 'Digitised in 2025' });
+      await session.cdp.clickByText('.bibliography-form button', 'Save source');
+      await eventually(async () => String(await session.cdp.evaluate('window.api.loadBibliography()'))
+        .includes('note = {Digitised in 2025}'), 'source fields are saved to the deck');
+      expect(await session.cdp.evaluate('window.api.loadBibliography()')).toContain('title = {The City Archive}');
+      await eventually(() => session.cdp.evaluate<boolean>(
+        '[...document.querySelectorAll(".citation-tabs button")].some(b => b.textContent === "Cite" && !b.disabled)'),
+      'citation tab can reopen after saving');
+      await session.cdp.clickByText('.citation-tabs button', 'Cite');
+      await session.cdp.click('.citation-fields label:nth-child(3) select');
+      await session.key('End', 35);
+      await session.key('ArrowUp', 38);
+      await session.key('Enter', 13);
+      await session.cdp.click('.citation-dialog button[type=submit]');
+      await eventually(async () => await rendered() === '[1, p. 2]', 'numbered footnote appears');
+
+      await openCitation();
+      await eventually(() => session.cdp.evaluate<boolean>(
+        '[...document.querySelectorAll(".citation-dialog button")].some(b => b.textContent === "Insert references" && !b.disabled)'),
+      'references can be generated after opening the bibliography');
+      await session.cdp.click('.citation-fields > .field-check input');
+      await session.cdp.clickByText('.citation-dialog .workflow-actions button', 'Insert references');
+      const entry = '.slide-layer [data-bibliography-key=birds]';
+      await eventually(() => session.cdp.evaluate<boolean>(
+        `document.querySelector('${entry}')?.textContent.includes('The City Archive') ?? false`),
+      'generated references include the edited title');
+      expect(await session.cdp.evaluate(`document.querySelector('${entry}')?.textContent.startsWith('[1]')`)).toBe(true);
+      expect(await session.cdp.evaluate(`document.querySelector('${entry}')?.textContent`)).toContain('Slide 1');
+      await openCitation();
+      await eventually(() => session.cdp.evaluate<boolean>(
+        '[...document.querySelectorAll(".citation-dialog button")].some(b => b.textContent === "Update references" && !b.disabled)'),
+      'reference slide can be updated');
+      expect(await session.cdp.evaluate('document.querySelector(".citation-fields > .field-check input")?.checked')).toBe(true);
+      await session.cdp.clickByText('.citation-dialog .workflow-actions button', 'Update references');
+      expect(await session.cdp.evaluate(
+        'window.store.get().deck.slides.filter(slide => slide.name === "References").length')).toBe(1);
+
+      // Keep browser tests independent of the public metadata services.
+      await session.cdp.evaluate(`window.lookupRequests = 0; window.api.lookupBibliography = async (id) => {
+        window.lookupRequests++;
+        return { type: 'article', label: 'paper2025', properties: {
+          title: 'A paper from DOI', author: 'Meier, Eva', year: '2025', doi: id,
+        } };
+      }`);
+      await openCitation();
+      await openCitationSources();
+      await session.cdp.click('.bibliography-lookup input');
+      await session.cdp.call('Input.insertText', { text: '10.1234/paper' });
+      await session.cdp.clickByText('.bibliography-lookup button', 'Look up');
+      await eventually(() => session.cdp.evaluate<boolean>(
+        `document.querySelector(${JSON.stringify(sourceTitle)})?.value === 'A paper from DOI'`),
+      'lookup fills editable source fields');
+      expect(await session.cdp.evaluate('window.api.loadBibliography()')).not.toContain('paper2025');
+      await session.cdp.clickByText('.bibliography-form button', 'Save source');
+      await eventually(async () => String(await session.cdp.evaluate('window.api.loadBibliography()'))
+        .includes('doi = {10.1234/paper}'), 'reviewed DOI metadata can be saved');
+      await eventually(() => session.cdp.evaluate<boolean>(
+        'document.querySelector(".bibliography-form select")?.value === "paper2025"'),
+      'the saved entry becomes the active source');
+      await session.cdp.click('.bibliography-form select');
+      await session.key('Home', 36);
+      await session.key('Enter', 13);
+      await session.cdp.clickByText('.bibliography-lookup button', 'Look up');
+      await eventually(() => session.cdp.evaluate<boolean>(
+        'document.querySelector(".citation-dialog > .citation-library-status")?.textContent.includes("already in your bibliography") ?? false'),
+      'lookup finds the existing source directly in the deck');
+      expect(await session.cdp.evaluate('window.lookupRequests')).toBe(1);
+      await session.cdp.clickByText('.citation-dialog button', 'Check bibliography');
+      await eventually(() => session.cdp.evaluate<boolean>(
+        'document.querySelector(".confirm-dialog")?.textContent.includes("journaltitle") ?? false'),
+      'optional sanity check explains the missing journal field');
+      await session.cdp.clickByText('.confirm-dialog button', 'Done');
+
+      await session.cdp.clickByText('.citation-tabs button', 'Cite');
+      await session.cdp.click('.citation-fields label:nth-child(3) select');
+      await session.key('End', 35);
+      await session.key('Enter', 13);
+      await session.cdp.click('.citation-custom-style input[type=text]');
+      await session.chord('a', 'KeyA', 65, MOD);
+      await session.cdp.call('Input.insertText', { text: '[{number}] {title}[[ · {locator}]]' });
+      await session.cdp.click('.citation-custom-style input[type=checkbox]');
+      await session.cdp.clickByText('.citation-dialog button', 'Apply style to deck');
+      await eventually(() => session.cdp.evaluate<boolean>(`window.store.get().deck.slides.some(
+        slide => slide.elements.some(element => element.html?.includes('[1] The City Archive · p. 2')
+          && element.html.includes('data-citation-superscript="true"')))`),
+      'custom deck-wide style keeps the cited title, number, locator and superscript');
+
+      expect(await session.cdp.evaluate<boolean>(`window.api.loadBibliography().then(
+        text => window.api.saveBibliography(text, text.replace('The City Archive', 'Updated Archive')))`)).toBe(true);
+      const exportMenu = await session.cdp.evaluate<string>(`[...document.querySelectorAll('#toolbar .shape-menu-trigger')]
+        .find(button => button.getBoundingClientRect().width && ['Save As…', 'File'].includes(button.textContent?.trim() ?? ''))
+        ?.textContent.trim() ?? ''`);
+      await session.cdp.clickByText('#toolbar .shape-menu-trigger', exportMenu);
+      await session.cdp.clickByText('#toolbar .shape-menu-item', exportMenu === 'File' ? 'Export PDF…' : 'PDF…');
+      await eventually(() => session.cdp.evaluate<boolean>(
+        'document.querySelector(".confirm-dialog")?.textContent.includes("reference slides are out of date") ?? false'),
+      'PDF export offers a local warning before the actual export dialog');
+      await session.cdp.clickByText('.confirm-dialog button', 'Back to deck');
+
+      await session.clickRail(0);
+      await session.doubleClick(PARA);
+      const textContent = `${elementSelector(PARA)} .text-content`;
+      await session.cdp.clickTextAtOffset(textContent, 6);
+      await openCitation();
+      expect(await session.cdp.evaluate('document.querySelector(".citation-dialog h2")?.textContent'))
+        .toBe('Insert inline citation');
+      await eventually(() => session.cdp.evaluate<boolean>(
+        'Boolean(document.querySelector(".citation-fields > label:first-child option[value=birds]"))'),
+      'the inline dialog has loaded its sources');
+      await session.cdp.chooseByKeys('.citation-fields > label:first-child select', 'birds');
+      await session.cdp.clickByText('.citation-fields > button', 'Add another source');
+      await session.cdp.chooseByKeys('.citation-group-row select', 'paper2025');
+      await session.cdp.click('.citation-group-row input');
+      await session.cdp.call('Input.insertText', { text: 'fig. 4' });
+      await session.cdp.click('.citation-dialog button[type=submit]');
+      await eventually(() => session.cdp.evaluate<boolean>(`(() => {
+        const box = document.querySelector(${JSON.stringify(textContent)});
+        const group = box?.querySelector('[data-citation-group]');
+        return !!group && group.parentElement.tagName === 'P'
+          && group.parentElement.textContent.startsWith('plain ')
+          && group.parentElement.textContent.endsWith('one')
+          && group.querySelectorAll('[data-citation-key]').length === 2
+          && group.querySelector('[data-citation-key=paper2025]')?.dataset.citationLocator === 'fig. 4';
+      })()`), 'the group is inserted between the words at the caret');
+
+      await session.click(IMAGE);
+      await openCitation();
+      expect(await session.cdp.evaluate('document.querySelector(".citation-dialog h2")?.textContent'))
+        .toBe('Add source caption');
+      await eventually(() => session.cdp.evaluate<boolean>(
+        'Boolean(document.querySelector(".citation-fields > label:first-child option[value=paper2025]"))'),
+      'the caption dialog has loaded its sources');
+      await session.cdp.chooseByKeys('.citation-fields > label:first-child select', 'paper2025');
+      await session.cdp.clickByText('.citation-dialog button', 'Save source caption');
+      await eventually(() => session.cdp.evaluate<boolean>(`Boolean(document.querySelector(
+        ${JSON.stringify(elementSelector(IMAGE) + ' > .citation-caption a')})
+      ) && window.store.slide.elements.some(e => e.id === ${JSON.stringify(IMAGE)} && e.citationCaption?.includes('paper2025'))`),
+      'the source line is part of the image object');
+      const captionSelector = elementSelector(IMAGE) + ' > .citation-caption';
+      const captionSide = (above: boolean) => session.cdp.evaluate<boolean>(`(() => {
+        const caption = document.querySelector(${JSON.stringify(captionSelector)});
+        const object = caption?.parentElement?.getBoundingClientRect();
+        const line = caption?.getBoundingClientRect();
+        return !!line && !!object && ${above ? 'line.bottom < object.top' : 'line.top > object.bottom'};
+      })()`);
+      expect(await captionSide(false)).toBe(true);
+      await session.click(IMAGE);
+      await openCitation();
+      await session.cdp.chooseByKeys('.citation-fields select:has(option[value=above])', 'above');
+      await eventually(() => session.cdp.evaluate<boolean>(
+        '[...document.querySelectorAll(".citation-dialog button")].some(b => b.textContent === "Save source caption" && !b.disabled)'),
+      'the existing caption can be updated');
+      await session.cdp.clickByText('.citation-dialog button', 'Save source caption');
+      await eventually(() => captionSide(true), 'the caption moves above its image');
+
+      await session.clickEmpty();
+      await openCitation();
+      await eventually(() => session.cdp.evaluate<boolean>(
+        '[...document.querySelectorAll(".citation-dialog button")].some(b => b.textContent === "Update references" && !b.disabled)'),
+      'the reference list can be reformatted');
+      await session.cdp.clickByText('.citation-reference-options summary', 'Reference list format');
+      await session.cdp.chooseByKeys('.citation-reference-options select', 'alphabetical');
+      await session.cdp.click('.citation-reference-options input');
+      await session.cdp.call('Input.insertText', { text: '{number}. {title}' });
+      await session.cdp.clickByText('.citation-dialog button', 'Update references');
+      await eventually(() => session.cdp.evaluate<boolean>(`document.querySelector(
+        '.slide-layer [data-bibliography-list] p'
+      )?.textContent.startsWith('2. A paper from DOI') ?? false`), 'alphabetical custom references retain citation numbers');
+      await session.cdp.click('.slide-layer [data-bibliography-list] a[aria-label="Slide 1"]');
+      await eventually(async () => (await session.state()).slideIndex === 0, 'a reference link switches the editor slide');
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
+});
+
 describe.skipIf(electronBinary)('cross-context fuzz (skipped)', () => {
   it('needs Electron', () => expect(electronBinary).toBe(''));
 });
@@ -388,6 +654,18 @@ async function insertFromShapeMenu(label: string): Promise<void> {
     .find((node) => node.getBoundingClientRect().width > 0 && node.textContent?.trim() === 'Shape')?.click()`);
   await session.cdp.clickByText('.shape-menu-item', label, `Shape → ${label}`);
   await wait(80);
+}
+
+async function openCitation(): Promise<void> {
+  await session.cdp.click('.text-insert-trigger');
+  await session.cdp.clickByText('.shape-menu-item', 'Citation…', 'Text → Citation');
+}
+
+async function openCitationSources(): Promise<void> {
+  await eventually(() => session.cdp.evaluate<boolean>(
+    '[...document.querySelectorAll(".citation-tabs button")].some(b => b.textContent === "Sources" && !b.disabled)'),
+  'source form can be opened after loading');
+  await session.cdp.clickByText('.citation-tabs button', 'Sources');
 }
 
 const pencilIsOut = () => session.cdp.evaluate<boolean>(
@@ -444,6 +722,7 @@ function chooseOp(next: () => number, pre: CrossState): OpName {
   add('rail multi-delete', 1);
   add('stack key', 1);
   add('viewport gesture', 2);
+  add('cancel citation', 1);
   if (pre.editing === null) {
     add('pen abandoned', 1);
     add('pen line undone', 1);
@@ -468,6 +747,32 @@ async function performOp(
 ): Promise<'same' | 'resync' | string[]> {
   const targets = targetsOn(pre);
   switch (op) {
+    case 'cancel citation': {
+      await openCitation();
+      const interaction = next();
+      if (interaction < 0.33) {
+        await openCitationSources();
+        await eventually(() => session.cdp.evaluate<boolean>(
+          'Boolean(document.querySelector(".bibliography-lookup input")?.getBoundingClientRect().width)'),
+        'lookup field is visible');
+        await session.cdp.click('.bibliography-lookup input');
+        await session.cdp.call('Input.insertText', { text: '2303.08774' });
+      } else if (interaction < 0.67) {
+        await session.cdp.click('.citation-fields label:nth-child(3) select');
+        await session.key('End', 35);
+        await session.key('Enter', 13);
+        await session.cdp.click('.citation-custom-style input[type=text]');
+        await session.cdp.call('Input.insertText', { text: '[[, {locator}]]' });
+      } else {
+        await session.cdp.click('.citation-dialog input[type=text]');
+        await session.cdp.call('Input.insertText', { text: 'frame 156' });
+      }
+      await session.key('Escape', 27);
+      if (await session.cdp.evaluate('Boolean(document.querySelector(".citation-dialog"))')) {
+        flag('routing', 'Escape left the citation dialog open');
+      }
+      return 'same';
+    }
     case 'click':
       await session.click(pick(next, targets));
       return 'same';

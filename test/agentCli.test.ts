@@ -3,6 +3,7 @@ import { copyFile, mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
+import { JSDOM } from 'jsdom';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { AgentContext, AgentTransaction, ComputedSlideScene } from '../src/shared/agent.js';
 import { type Deck, type Slide, emptyDeck, parseDeck } from '../src/shared/deck.js';
@@ -136,6 +137,104 @@ describe('slide-agent CLI', { timeout: 60_000 }, () => {
     await editor;
     expect(applied.code).toBe(EXIT_OK);
     expect(await readFile(file, 'utf8')).toContain('<section data-slide-id="slide-new" class="slide">');
+  });
+
+  it('formats two citations from the same source and preserves their links on a slide', async () => {
+    await writeFile(join(dir, 'references.json'), JSON.stringify([{
+      id: 'archive',
+      title: 'Birds < Reptiles',
+      author: [{ family: 'Meier' }, { literal: 'City Archive' }],
+      issued: { 'date-parts': [[2024]] },
+      URL: 'https://example.org/archive?x=1&y=2',
+    }]));
+    const list = await parsed('cite', 'references.json');
+    expect(list.code).toBe(EXIT_OK);
+    expect(list.json.sources).toEqual([{ id: 'archive', title: 'Birds < Reptiles' }]);
+    const page = await parsed('cite', 'references.json', 'archive', '--locator', 'p. 2');
+    const clip = await parsed('cite', 'references.json', 'archive', '--style', 'title', '--locator', '1:23–1:56');
+    expect(page.json.text).toBe('(Meier & City Archive, 2024, p. 2)');
+    expect(clip.json.text).toBe('(Birds < Reptiles, 1:23–1:56)');
+    expect(clip.json.html).toContain('Birds &lt; Reptiles');
+    const file = join(dir, 'edit', 'citations.html');
+    await writeFile(file, '<!doctype html><html><body><section class="slide">'
+      + `<p>${page.json.html} ${clip.json.html}</p></section></body></html>`);
+
+    const applied = await cli('apply', '--html', file);
+    expect(applied.code, applied.stderr).toBe(EXIT_OK);
+    const cite = (await onDisk()).slides.at(-1)?.elements.find((element) => element.type === 'text');
+    const links = JSDOM.fragment(cite?.html ?? '').querySelectorAll('a');
+    expect([...links].map((link) => [link.getAttribute('href'), link.textContent])).toEqual([
+      ['https://example.org/archive?x=1&y=2', '(Meier & City Archive, 2024, p. 2)'],
+      ['https://example.org/archive?x=1&y=2', '(Birds < Reptiles, 1:23–1:56)'],
+    ]);
+    expect([...links].map((link) => link.parentElement?.dataset.citationKey)).toEqual(['archive', 'archive']);
+  });
+
+  it('reports invalid source fields, duplicate keys and unknown citations', async () => {
+    const file = 'references.json';
+    const writeLibrary = (items: unknown[]) => writeFile(join(dir, file), JSON.stringify(items));
+    const source = { id: 'archive', title: 'Birds', DOI: '10.1000/182' };
+    await writeLibrary([source, { ...source, id: 'unsafe', URL: 'javascript:alert(1)' }]);
+    const invalid = await cli('cite', file);
+    expect(invalid.code).toBe(EXIT_ERROR);
+    expect(invalid.stdout).toBe('');
+    expect(invalid.stderr).toContain('references.json: 1.URL: Expected an HTTP or HTTPS URL');
+
+    await writeLibrary([source, source]);
+    expect((await cli('cite', file)).stderr).toContain('Duplicate citation key: archive');
+
+    await writeLibrary([source]);
+    const missing = await cli('cite', file, 'missing');
+    expect(missing.code).toBe(EXIT_ERROR);
+    expect(missing.stderr).toContain('Unknown citation key "missing"');
+    const doi = await parsed('cite', file, 'archive', '--locator', 'frame 156');
+    expect(doi.json.html).toContain('<a href="https://doi.org/10.1000/182">(Birds, frame 156)</a>');
+  });
+
+  it('reads actual BibTeX citation keys and reports malformed .bib files', async () => {
+    const file = 'references.bib';
+    await writeFile(join(dir, file), [
+      '@string{first = "Archive"}',
+      '@book{city:2024, title = first # " Interview",',
+      String.raw`  author = {M{\"u}ller, Eva}, year = 2024, doi = {10.1000/182}}`,
+    ].join('\n'));
+    const cite = await parsed('cite', file, 'city:2024', '--locator', 'p. 2');
+    expect(cite.code).toBe(EXIT_OK);
+    expect(cite.json.text).toBe('(Müller, 2024, p. 2)');
+    const list = await parsed('cite', file);
+    expect(list.json.sources).toEqual([{ id: 'city:2024', title: 'Archive Interview' }]);
+
+    await writeFile(join(dir, file), '@book{broken, title = {Incomplete}');
+    const malformed = await cli('cite', file);
+    expect(malformed.code).toBe(EXIT_ERROR);
+    expect(malformed.stderr).toMatch(/references\.bib:.*line 1/);
+  });
+
+  it('uses the deck bibliography by default and matches footnote numbers to reference order', async () => {
+    await writeFile(join(dir, 'references.bib'), [
+      '@book{first, title={First}}',
+      '@book{second, title={Second}, doi={10.1000/182}}',
+    ].join('\n'));
+    const initial = await onDisk();
+    initial.slides[0].elements = [text('citation-1',
+      '<span data-citation-key="second">[1]</span> <span data-citation-key="first">[2]</span>')];
+    initial.slides[1].elements = [text('citation-2', '<span data-citation-key="second">[1]</span>')];
+    await writeDeck(initial);
+    const citation = await parsed('cite', 'first', '--style', 'footnote', '--locator', 'p. 2');
+    expect(citation.code).toBe(EXIT_OK);
+    expect(citation.json.text).toBe('[2, p. 2]');
+    const bibliography = await parsed('cite', '--bibliography');
+    expect(bibliography.json.keys).toEqual(['second', 'first']);
+    expect(bibliography.json.html).toContain('[1] <a href="https://doi.org/10.1000/182"><em>Second</em>');
+    expect(bibliography.json.html).toContain('[2] <em>First</em>');
+    const withSlides = await parsed('cite', '--bibliography', '--slide-numbers');
+    const refs = JSDOM.fragment(withSlides.json.html);
+    expect(refs.textContent).toContain('Slides 1, 2');
+    expect(refs.querySelector('[data-bibliography-key=first] a')?.getAttribute('href')).toBe('#deckwerk-slide=slide-1');
+    const custom = await parsed('cite', 'first', '--template', '[{number}] {title}[[ · {locator}]]');
+    expect(custom.json.text).toBe('[2] First');
+    const check = await parsed('cite', '--check');
+    expect(check.json.issues).toContain('first (@book) · Consider adding author or editor or organization, year or date, publisher.');
   });
 
   it('reports the deck revision and offline status with no editor running', async () => {

@@ -206,7 +206,12 @@ export function agentFixtureDeck(): Deck {
           text('details-math', 'Energy $E = mc^2$ costs \\$5\nand then $$\\int_0^1 x\\,dx$$ done ', { x: 120, y: 80, w: 1680, h: 300 }, { autoFit: false }),
           // A theme class with a margin, and one that frames the picture.
           text('details-nudged', 'Nudged by its class', { x: 120, y: 420, w: 800, h: 80 }, { class: ['role-body', 'nudged'] }),
-          { id: 'details-framed', type: 'image', x: 1000, y: 420, w: 400, h: 300, src: 'assets/pic.png', fit: 'cover', class: ['framed'], sourceBox: null },
+          {
+            id: 'details-framed', type: 'image', x: 1000, y: 420, w: 400, h: 300,
+            src: 'assets/pic.png', fit: 'cover', class: ['framed'], sourceBox: null,
+            citationCaption: '<span data-citation-key="archive">City Archive</span>',
+            citationCaptionSide: 'above',
+          },
           { id: 'details-clip', type: 'video', x: 1450, y: 420, w: 400, h: 225, src: 'assets/clip.mp4', loop: false, muted: false, autoplay: false, playbackRate: 0.5 },
           { id: 'details-curve', type: 'shape', shape: 'line', x: 120, y: 800, w: 600, h: 4, control: null, stroke: '#333333' },
           // A rotated brace pointing to its own −y: its depth rides on a data attribute.

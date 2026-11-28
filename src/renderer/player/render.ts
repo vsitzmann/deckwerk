@@ -9,6 +9,7 @@ import { gateVideoLoad } from './mediaLoadGate.js';
 import { videoMemory } from './videoMemory.js';
 import { previewPosterProvider } from './previewPosterProvider.js';
 import { prepareSlideLinks } from './links.js';
+import { syncCitationCaption } from './citationCaption.js';
 import { quadraticPath, shapeSvg } from '@shared/shapeSvg.js';
 import { isMediaBorderPaint, typedPropertyOwnsCss } from '@shared/nativeCss.js';
 import { applyTableColumnWidths } from '@shared/paragraphs.js';
@@ -117,6 +118,7 @@ export function renderSlide(slide: Slide, opts: RenderOptions): HTMLElement {
 export function elementBody(node: HTMLElement): HTMLElement | SVGElement | null {
   for (const child of node.children) {
     if (child.classList.contains('media-border-overlay')) continue;
+    if (child.classList.contains('citation-caption')) continue;
     // Effect definitions are inert <svg><filter> holders, never the content.
     if (child.tagName.toLowerCase() === 'svg' && child.querySelector('filter')) continue;
     return child as HTMLElement | SVGElement;
@@ -318,6 +320,7 @@ export function renderElement(
 
   node.appendChild(body);
   prepareSlideLinks(node);
+  if (el.citationCaption) syncCitationCaption(node, el.citationCaption, el.citationCaptionSide);
   if (el.type === 'image' || el.type === 'video') syncMediaFrame(node, el, body);
   applyTextRenderState(node, el);
   return node;

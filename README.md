@@ -169,6 +169,14 @@ A talk does not need to be uploaded to a service before it can be edited, presen
 
 DeckWerk can also export a presentation for playback in a web browser, providing a portable fallback when presenting from another machine.
 
+For talks that cite papers and other sources, **Text → Citation…** edits the
+deck’s bibliography as a form or as BibTeX. Citations support per-use locators,
+numbered footnotes, and generated reference slides. DeckWerk keeps the
+bibliography in `references.bib` alongside the deck.
+**Look up** is an optional online request for a single DOI or arXiv ID. It
+sends the identifier to the metadata provider after someone requests it.
+Imported sources and citations work offline.
+
 ## Project status
 
 DeckWerk is in *alpha, under active development*. I already use it to author and deliver real presentations, but its interfaces and file format may continue to evolve.
