@@ -18,6 +18,11 @@ html, body { width: 100%; height: 100%; overflow: hidden; }
 .overview-open .speaker-layout { grid-column: 2; }
 .preview-panel { display: grid; grid-template-rows: 30px minmax(0, 1fr); min-width: 0; min-height: 0; }
 .panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
+/* The current slide, then its tools (the laser pointer) under it; with none, the row takes no room. */
+.current-panel { grid-template-rows: 30px minmax(0, 1fr) auto; }
+.speaker-current-tools { display: flex; justify-content: center; gap: 10px; padding-top: 12px; }
+/* While the laser is on, the dot replaces the cursor over the slide. */
+.laser-on .speaker-current { cursor: none; }
 
 /* Next slide, its drag bar, the timers at their own height, then the notes:
    the next slide and the notes divide what is left between them. */
@@ -46,6 +51,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; }
 .speaker-swap { margin-left: auto; }
 .speaker-slides[aria-expanded="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .speaker-grid[aria-expanded="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.speaker-laser[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .speaker-overview { grid-area: 1 / 1; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; min-height: 0; padding: 10px; border: 1px solid var(--line); background: var(--panel); }
 .overview-grid .speaker-overview { z-index: 1; grid-column: 1 / -1; gap: 12px; padding: 16px; background: var(--bg); box-shadow: 0 8px 30px rgb(0 0 0 / 40%); }
 .speaker-overview[hidden] { display: none; }

@@ -279,6 +279,38 @@ it('keeps offline export windows in sync over builds, slides, blanking and reope
     expect(grown.preview.w).toBeGreaterThan(short.preview.w);
     await speaker.click('.speaker-slide-timer-toggle', 'Show slide timer');
 
+    // The laser pointer: the real pointer resting on the current slide's
+    // preview, then L, puts a dot on the same spot of the presentation's slide.
+    const audienceDot = () => audience.evaluate<{ x: number; y: number } | null>(`(() => {
+      const dot = document.querySelector('.laser-pointer');
+      if (!dot || dot.hidden) return null;
+      const d = dot.getBoundingClientRect();
+      const s = document.querySelector('#root > .stage').getBoundingClientRect();
+      return { x: (d.left + d.width / 2 - s.left) / s.width, y: (d.top + d.height / 2 - s.top) / s.height };
+    })()`);
+    const at = (x: number, y: number) => (dot: { x: number; y: number } | null) =>
+      dot !== null && Math.abs(dot.x - x) < 0.01 && Math.abs(dot.y - y) < 0.01;
+    const gone = (dot: { x: number; y: number } | null) => dot === null;
+    await speaker.hoverWithin('.speaker-current .stage', 0.25, 0.4, 'the current slide');
+    await speaker.key('l', 76);
+    expect(await speaker.evaluate('document.querySelector(".speaker-laser").getAttribute("aria-pressed")')).toBe('true');
+    await eventually(audienceDot, 'the laser did not appear where the pointer rested', at(0.25, 0.4));
+    await speaker.hoverWithin('.speaker-current .stage', 0.8, 0.7, 'the current slide');
+    await eventually(audienceDot, 'the laser did not follow the pointer', at(0.8, 0.7));
+    // Off the slide it goes; Blank hides it; turning it off takes it away.
+    await speaker.hoverWithin('.speaker-notes', 0.5, 0.5, 'the notes');
+    await eventually(audienceDot, 'the laser stayed after the pointer left the slide', gone);
+    await speaker.hoverWithin('.speaker-current .stage', 0.5, 0.5, 'the current slide');
+    await eventually(audienceDot, 'the laser did not come back', at(0.5, 0.5));
+    await speaker.key('b', 66);
+    await eventually(audienceDot, 'Blank left the laser on the presentation', gone);
+    await speaker.key('b', 66);
+    await speaker.hoverWithin('.speaker-current .stage', 0.4, 0.5, 'the current slide');
+    await eventually(audienceDot, 'the laser did not return after Blank', at(0.4, 0.5));
+    await speaker.click('.speaker-laser', 'Laser pointer off');
+    await eventually(audienceDot, 'turning the laser off left its dot', gone);
+    await assertState();
+
     // Reset restarts both clocks. Speaker View never restarts its own: the
     // 00:00 is the new start the presentation sends back.
     const clocks = () => speaker.evaluate<{ talk: string; slide: string }>(`({
@@ -361,6 +393,54 @@ it('plays the opening builds of a slide Speaker View jumps to, as the other pres
     // Its timed build plays as it would arriving any other way: not yet, then on time.
     expect(await lateVisibility(), 'the delayed build was applied at once instead of played').toBe('hidden');
     await eventually(lateVisibility, 'the delayed build never played', (visibility) => visibility === 'visible');
+  } finally {
+    for (const page of connections) page.close();
+    await stopBrowser(browser?.process ?? null);
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 90_000);
+
+it('takes the laser off the presentation when Speaker View closes while pointing', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'export-speaker-laser-'));
+  const output = join(dir, 'show');
+  const url = pathToFileURL(join(output, 'index.html')).href;
+  const connections: Cdp[] = [];
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  try {
+    await mkdir(join(dir, 'deck'));
+    const deck = parseDeck({ version: 1, title: 'Laser on close', slides: [{ id: 'only' }] });
+    await exportDeck(join(dir, 'deck'), deck, output, undefined, { dropSkipped: true, speakerView: true });
+    browser = await launchBrowser(url, join(dir, 'profile'));
+    const { debugPort, log } = browser;
+    const connect = async (filter: (targetUrl: string) => boolean): Promise<Cdp> => {
+      const target = await findTarget(debugPort, ({ url: targetUrl }) => filter(targetUrl), log);
+      const page = await Cdp.connect(target.webSocketDebuggerUrl!);
+      connections.push(page);
+      return page;
+    };
+    const audience = await connect((targetUrl) => targetUrl === url);
+    await eventually(() => audience.evaluate<boolean>('Boolean(window.__SLIDE_PLAYER__)'), 'the player starts');
+    await audience.key('s', 83);
+    const speaker = await connect((targetUrl) => targetUrl.startsWith(`${url}#speaker=`));
+    await eventually(() => speaker.evaluate<boolean>(`Boolean(document.querySelector('.speaker-current .stage'))`),
+      'Speaker View pairs with the presentation');
+    const dotShown = () => audience.evaluate<boolean>(
+      `(() => { const dot = document.querySelector('.laser-pointer'); return Boolean(dot && !dot.hidden); })()`,
+    );
+    await speaker.hoverWithin('.speaker-current .stage', 0.5, 0.5, 'the current slide');
+    await speaker.key('l', 76);
+    await eventually(dotShown, 'the laser did not reach the presentation');
+
+    // Escape closes Speaker View with the pointer still on the slide. Key-down
+    // alone: the window is gone before a key-up could reach it.
+    await speaker.call('Input.dispatchKeyEvent', {
+      type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27, nativeVirtualKeyCode: 27,
+    }).catch(() => undefined);
+    await eventually(async () => {
+      const targets = await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json() as Array<{ url: string }>;
+      return targets.every((target) => !target.url.startsWith(`${url}#speaker=`));
+    }, 'Escape did not close Speaker View');
+    await eventually(async () => !(await dotShown()), 'closing Speaker View left the laser on the presentation');
   } finally {
     for (const page of connections) page.close();
     await stopBrowser(browser?.process ?? null);

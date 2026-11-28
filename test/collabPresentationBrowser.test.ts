@@ -236,6 +236,22 @@ describe.skipIf(!electronBinary)('browser presentation pair', () => {
       (value) => value.presentation === '00:00',
     );
 
+    // The laser pointer crosses the presentation bus: the real pointer over
+    // Speaker View's preview is a dot on the same spot of the audience's slide.
+    const audienceDot = () => audience!.evaluate<{ x: number; y: number } | null>(`(() => {
+      const dot = document.querySelector('.laser-pointer');
+      if (!dot || dot.hidden) return null;
+      const d = dot.getBoundingClientRect();
+      const s = document.querySelector('#stage > .stage').getBoundingClientRect();
+      return { x: (d.left + d.width / 2 - s.left) / s.width, y: (d.top + d.height / 2 - s.top) / s.height };
+    })()`);
+    await speaker.click('.speaker-laser', 'Laser pointer on');
+    await speaker.hoverWithin('.speaker-current .stage', 0.3, 0.6, 'the current slide');
+    await eventually(audienceDot, 'the laser did not reach the audience window',
+      (at) => at !== null && Math.abs(at.x - 0.3) < 0.01 && Math.abs(at.y - 0.6) < 0.01);
+    await speaker.click('.speaker-laser', 'Laser pointer off');
+    await eventually(audienceDot, 'turning the laser off left its dot on the audience window', (at) => at === null);
+
     // Previous, twice, from the first slide of the range: the second must not
     // walk out of the range into the rest of the deck.
     await speaker.click('.speaker-prev', 'Speaker View previous');

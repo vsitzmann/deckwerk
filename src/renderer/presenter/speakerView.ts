@@ -1,5 +1,5 @@
 import type { Deck } from '@shared/deck.js';
-import type { PresentationCommand, PresentationState } from '@shared/ipc.js';
+import type { LaserPoint, PresentationCommand, PresentationState } from '@shared/ipc.js';
 import { resolveState } from '@shared/timeline.js';
 import { revealImagesWhenDecoded } from '../player/imageDecode.js';
 import { freezePreviewVideos, releasePreviewVideos } from '../player/previewPoster.js';
@@ -8,6 +8,7 @@ import { prepareCodeBlocks } from '../player/codeRender.js';
 import { applyStaticSlideState } from '../player/staticState.js';
 import { formatElapsed, formatWallClock, presentationLabel } from './model.js';
 import { videoRateChangeForKey } from '../player/videoRate.js';
+import { createLaserPointer, laserPointAt } from '../player/laserPointer.js';
 
 /**
  * Speaker View: current and next slide, speaker notes, build position, presentation and slide
@@ -40,6 +41,12 @@ export interface SpeakerViewOptions {
   endLabel?: string;
   /** Further buttons for the footer, placed before End show (the browser's Remote…). */
   extraActions?: HTMLElement[];
+  /**
+   * Whether to offer the laser pointer. A shell whose commands cannot carry
+   * it (the phone remote, relayed through the server) passes false and the
+   * control is absent rather than inert.
+   */
+  laser?: boolean;
   /** Injectable clock, so timer formatting is testable without waiting. */
   now?: () => number;
 }
@@ -57,6 +64,9 @@ export interface SpeakerView {
   closeOverview(): boolean;
   isOverviewOpen(): boolean;
   isGridOpen(): boolean;
+  /** Turn the laser pointer on or off (L); a no-op where it is not offered. */
+  toggleLaser(): void;
+  isLaserOn(): boolean;
   destroy(): void;
 }
 
@@ -65,6 +75,9 @@ const MARKUP = `
     <div class="preview-panel current-panel">
       <div class="panel-heading"><h2>Current slide</h2><div class="speaker-position">Slide 1</div></div>
       <div class="speaker-current preview"></div>
+      <div class="speaker-current-tools">
+        <button class="speaker-laser" aria-pressed="false" aria-keyshortcuts="L" title="Point at the current slide for the audience (L)">Laser pointer</button>
+      </div>
     </div>
     <div class="speaker-bar speaker-splitter" role="separator" aria-orientation="vertical" aria-label="Resize the current slide and the notes side" title="Drag to resize · double-click to reset"></div>
     <aside class="speaker-sidebar">
@@ -586,6 +599,53 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
   });
   applySlideTimerHidden();
 
+  // The laser pointer: while it is on, the pointer over the current slide's
+  // preview is a red dot on the audience's slide, at the same spot of it.
+  // A position goes out only when it changes; browsers already deliver
+  // pointer moves at most once a frame.
+  const laserOffered = options.laser !== false;
+  const laserButton = pick<HTMLButtonElement>('.speaker-laser');
+  const laser = createLaserPointer(() => currentHost.querySelector<HTMLElement>('.stage'));
+  let laserOn = false;
+  let laserSent: LaserPoint | null = null;
+  /**
+   * Where the pointer last was over the current slide's preview, laser on or
+   * not: turning it on (L, with the pointer already there) hides the cursor,
+   * and the dot must take its place at once rather than on the next move.
+   */
+  let pointerOverSlide: { clientX: number; clientY: number } | null = null;
+  const sendLaser = (at: LaserPoint | null): void => {
+    laser.show(at);
+    if (at?.x === laserSent?.x && at?.y === laserSent?.y) return;
+    laserSent = at;
+    onCommand({ type: 'laser', at });
+  };
+  const aimLaser = (): void => {
+    const stage = currentHost.querySelector<HTMLElement>('.stage');
+    sendLaser(laserOn && pointerOverSlide && stage
+      ? laserPointAt(stage.getBoundingClientRect(), pointerOverSlide.clientX, pointerOverSlide.clientY)
+      : null);
+  };
+  const toggleLaser = (): void => {
+    if (!laserOffered) return;
+    laserOn = !laserOn;
+    laserButton.setAttribute('aria-pressed', String(laserOn));
+    host.classList.toggle('laser-on', laserOn);
+    aimLaser();
+  };
+  if (!laserOffered) pick('.speaker-current-tools').remove();
+  else {
+    laserButton.addEventListener('click', toggleLaser);
+    currentHost.addEventListener('pointermove', (event) => {
+      pointerOverSlide = { clientX: event.clientX, clientY: event.clientY };
+      if (laserOn) aimLaser();
+    });
+    currentHost.addEventListener('pointerleave', () => {
+      pointerOverSlide = null;
+      if (laserOn) aimLaser();
+    });
+  }
+
   slidesButton.addEventListener('click', toggleOverview);
   gridButton.addEventListener('click', toggleGrid);
   pick('.speaker-overview-close').addEventListener('click', closeOverview);
@@ -630,9 +690,14 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
     closeOverview,
     isOverviewOpen: () => overviewMode !== 'closed',
     isGridOpen: () => overviewMode === 'grid',
+    toggleLaser,
+    isLaserOn: () => laserOn,
     destroy() {
       commitNotes();
       clearInterval(clock);
+      // A view going away (the show ending, or a role swap) takes its dot off the audience's slide.
+      sendLaser(null);
+      laser.destroy();
       previewResizes?.disconnect();
       if (rescaleFrame) cancelAnimationFrame(rescaleFrame);
       clearOverview();
@@ -657,10 +722,11 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
 export function bindSpeakerKeys(
   target: Window | HTMLElement,
   onCommand: (command: PresentationCommand) => void,
-  overview?: Pick<SpeakerView, 'toggleOverview' | 'toggleGrid' | 'closeOverview' | 'isOverviewOpen' | 'isGridOpen'>,
+  overview?: Pick<SpeakerView, 'toggleOverview' | 'toggleGrid' | 'closeOverview' | 'isOverviewOpen' | 'isGridOpen'>
+    & Partial<Pick<SpeakerView, 'toggleLaser'>>,
 ): () => void {
   const onKey = (event: Event) => {
-    const key = (event as KeyboardEvent).key;
+    const { key, ctrlKey, metaKey, altKey } = event as KeyboardEvent;
     if (overview?.isGridOpen() && !['Escape', 'o', 'O', 'g', 'G'].includes(key)) return;
     const onControl = (event.target as HTMLElement | null)?.closest?.('button, input, select, textarea, [contenteditable]');
     if (onControl && (key === 'Enter' || key === ' ')) return;
@@ -674,6 +740,9 @@ export function bindSpeakerKeys(
       overview?.toggleOverview();
     } else if (key === 'g' || key === 'G') {
       overview?.toggleGrid();
+    } else if ((key === 'l' || key === 'L') && !ctrlKey && !metaKey && !altKey) {
+      // Not Ctrl/Cmd+L: that is the browser's address bar.
+      overview?.toggleLaser?.();
     } else if (key === 'Escape') {
       // Escape ends the show even with the rail open, as it does without it;
       // only the full-screen grid, a dialog over everything, closes first.

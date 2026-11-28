@@ -411,6 +411,121 @@ describe('speaker view', () => {
     }
   });
 
+  describe('the laser pointer', () => {
+    const lasers = () => commands.filter((command) => command.type === 'laser')
+      .map((command) => (command as Extract<PresentationCommand, { type: 'laser' }>).at);
+    /** A view on slide 1 whose current preview's slide is 800×450 at (100, 50). */
+    const pointingView = (over: Partial<SpeakerViewOptions> = {}) => {
+      const view = open(over);
+      view.setDeck(deckOf(['Intro', 'Method']));
+      const stage = host.querySelector('.speaker-current .stage')!;
+      placeAt(stage, { left: 100, top: 50, width: 800, height: 450 });
+      return { view, current: host.querySelector<HTMLElement>('.speaker-current')! };
+    };
+    const dot = () => document.querySelector<HTMLElement>('.laser-pointer');
+
+    it('is toggled by its button under the current slide and by L, but not Ctrl/Cmd+L', () => {
+      const { view } = pointingView();
+      const unbind = bindSpeakerKeys(window, (command) => commands.push(command), view);
+      const button = host.querySelector<HTMLButtonElement>('.current-panel .speaker-current-tools .speaker-laser')!;
+      expect(button.getAttribute('aria-pressed')).toBe('false');
+
+      button.click();
+      expect(view.isLaserOn()).toBe(true);
+      expect(button.getAttribute('aria-pressed')).toBe('true');
+      expect(host.classList.contains('laser-on')).toBe(true);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+      expect(view.isLaserOn()).toBe(false);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', bubbles: true }));
+      expect(view.isLaserOn()).toBe(true);
+      for (const modifier of ['ctrlKey', 'metaKey', 'altKey'] as const) {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', [modifier]: true, bubbles: true }));
+      }
+      expect(view.isLaserOn()).toBe(true);
+      // Toggling is the speaker's own: nothing goes to the audience until it points.
+      expect(commands).toEqual([]);
+      unbind();
+      view.destroy();
+    });
+
+    it('sends where the pointer is on the slide, as fractions of it, and shows the same dot locally', () => {
+      const { view, current } = pointingView();
+      // Off: moving over the slide points at nothing.
+      pointer(current, 'pointermove', { x: 500, y: 275 });
+      expect(lasers()).toEqual([]);
+
+      view.toggleLaser();
+      pointer(current, 'pointermove', { x: 500, y: 275 });
+      pointer(current, 'pointermove', { x: 300, y: 140 });
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }, { x: 0.25, y: 0.2 }]);
+      // The speaker sees it too, centred on the pointer.
+      const local = dot()!;
+      expect(local.hidden).toBe(false);
+      const size = Number.parseFloat(local.style.width);
+      expect(Number.parseFloat(local.style.left) + size / 2).toBeCloseTo(300, 6);
+      expect(Number.parseFloat(local.style.top) + size / 2).toBeCloseTo(140, 6);
+
+      // The same point again is not sent again.
+      pointer(current, 'pointermove', { x: 300, y: 140 });
+      expect(lasers()).toHaveLength(2);
+      // Off the slide (the letterbox around it) and out of the preview both take it away, once.
+      pointer(current, 'pointermove', { x: 50, y: 140 });
+      pointer(current, 'pointerleave');
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }, { x: 0.25, y: 0.2 }, null]);
+      expect(local.hidden).toBe(true);
+      view.destroy();
+    });
+
+    it('shows the dot at once when turned on with the pointer already over the slide', () => {
+      const { view, current } = pointingView();
+      // Resting on the slide with the laser off: the cursor is the pointer.
+      pointer(current, 'pointermove', { x: 500, y: 275 });
+      expect(lasers()).toEqual([]);
+      // L hides the cursor; the dot must appear where it was, before any move.
+      view.toggleLaser();
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }]);
+      expect(dot()!.hidden).toBe(false);
+      view.toggleLaser();
+
+      // With the pointer gone from the slide, turning it on shows nothing.
+      pointer(current, 'pointerleave');
+      view.toggleLaser();
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }, null]);
+      expect(dot()!.hidden).toBe(true);
+      view.destroy();
+    });
+
+    it('takes the dot off the audience when it is turned off, or the view goes away', () => {
+      const { view, current } = pointingView();
+      view.toggleLaser();
+      pointer(current, 'pointermove', { x: 500, y: 275 });
+      view.toggleLaser();
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }, null]);
+      expect(dot()!.hidden).toBe(true);
+
+      // Back on with the pointer still over the slide: the dot is back where it rests.
+      view.toggleLaser();
+      pointer(current, 'pointermove', { x: 700, y: 275 });
+      view.destroy();
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }, null, { x: 0.5, y: 0.5 }, { x: 0.75, y: 0.5 }, null]);
+      // Its dot goes with it.
+      expect(dot()).toBeNull();
+    });
+
+    it('is absent where the shell cannot carry it', () => {
+      const { view, current } = pointingView({ laser: false });
+      expect(host.querySelector('.speaker-laser')).toBeNull();
+      expect(host.querySelector('.speaker-current-tools')).toBeNull();
+      const unbind = bindSpeakerKeys(window, (command) => commands.push(command), view);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+      expect(view.isLaserOn()).toBe(false);
+      pointer(current, 'pointermove', { x: 500, y: 275 });
+      expect(commands).toEqual([]);
+      unbind();
+      view.destroy();
+    });
+  });
+
   it('hides and shows the time on the current slide, and remembers the choice', () => {
     const stored = memoryStorage();
     let now = 1_000_000;

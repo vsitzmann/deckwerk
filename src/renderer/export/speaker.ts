@@ -2,6 +2,7 @@ import type { Deck } from '@shared/deck.js';
 import { fitScale } from '@shared/geometry.js';
 import type { PresentationCommand, PresentationState } from '@shared/ipc.js';
 import type { Player } from '../player/player.js';
+import { createLaserPointer } from '../player/laserPointer.js';
 import { bindSpeakerKeys, createSpeakerView } from '../presenter/speakerView.js';
 import chromeCss from '../appChrome.css?inline';
 import speakerCss from '../presenter/presenter.css?inline';
@@ -73,10 +74,12 @@ export function mountExportSpeakerWindow(root: HTMLElement, deck: Deck): boolean
   window.addEventListener('resize', refresh);
   port1.onmessage = (event: MessageEvent<PresentationState>) => speaker.setState(event.data);
   window.addEventListener('pagehide', () => {
-    port1.close();
     unbind();
     window.removeEventListener('resize', refresh);
+    // Before the port closes: the view's teardown takes the laser's dot off
+    // the presentation, which keeps running when this window goes.
     speaker.destroy();
+    port1.close();
   }, { once: true });
   audience.postMessage({ type: OPEN_SPEAKER, token }, location.protocol === 'file:' ? '*' : location.origin, [port2]);
   return true;
@@ -96,6 +99,14 @@ export function exportSpeakerControls(root: HTMLElement, canvas: Deck['canvas'])
     cursor: { slide: 0, step: 0 }, steps: 1, startedAt: openedAt, slideStartedAt: openedAt,
   };
   const publish = (): void => port?.postMessage(state);
+  /** Speaker View's laser pointer, over this window's slide. */
+  const laser = createLaserPointer(() => root.querySelector<HTMLElement>(':scope > .stage'));
+  const setBlanked = (blanked: boolean): void => {
+    state = { ...state, blanked };
+    // A blanked screen shows nothing, the laser included.
+    if (blanked) laser.show(null);
+    publish();
+  };
 
   return {
     onCursor(cursor, steps) {
@@ -105,10 +116,7 @@ export function exportSpeakerControls(root: HTMLElement, canvas: Deck['canvas'])
       };
       publish();
     },
-    onBlank(blanked) {
-      state = { ...state, blanked };
-      publish();
-    },
+    onBlank: setBlanked,
     mount(player) {
       const host = document.createElement('div');
       host.dataset.exportControls = '';
@@ -285,6 +293,8 @@ export function exportSpeakerControls(root: HTMLElement, canvas: Deck['canvas'])
           || token === null || event.data?.type !== OPEN_SPEAKER || event.data.token !== token
           || event.ports.length !== 1) return;
         port?.close();
+        // A new Speaker View starts with its laser off, whatever the last one left.
+        laser.show(null);
         port = event.ports[0];
         port.onmessage = (message: MessageEvent<PresentationCommand>) => {
           switch (message.data?.type) {
@@ -296,8 +306,11 @@ export function exportSpeakerControls(root: HTMLElement, canvas: Deck['canvas'])
               if (Number.isInteger(message.data.slide)) player.goToSlide(message.data.slide, { play: true });
               break;
             case 'toggleBlank':
-              state = { ...state, blanked: player.toggleBlank() };
-              publish();
+              setBlanked(player.toggleBlank());
+              break;
+            case 'laser':
+              // Checked by the pointer itself: anything but a point on the slide hides it.
+              laser.show(player.isBlanked() ? null : message.data.at);
               break;
             case 'videoRate':
               if (['faster', 'slower', 'normal'].includes(message.data.change)) player.changeVideoRate(message.data.change);
