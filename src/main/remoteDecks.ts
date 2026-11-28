@@ -9,6 +9,7 @@ import { pipeline } from 'node:stream/promises';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { WebSocket, WebSocketServer, type RawData } from 'ws';
 import { parseDeck, type Deck } from '../shared/deck.js';
+import { BIBLIOGRAPHY_FILE } from '../shared/citations.js';
 import { renameRetiredFields } from '../shared/fieldAliases.js';
 import { deckReferencedAssets } from '../shared/mediaIndex.js';
 import type { RemoteDeckBinding, RemoteDeckListing, RemoteServerInfo } from '../shared/ipc.js';
@@ -589,9 +590,18 @@ export async function syncMirrorFiles(
   const remote = await client.files(deckId);
   const remotePaths = new Set(remote.map((file) => file.path));
   const wanted: MirrorFile[] = [];
+  const bibliographyConflicts: string[] = [];
   for (const file of remote) {
     const local = join(dir, file.path);
-    if (existsSync(local) && (await cachedSha(local)) === file.sha256) continue;
+    if (existsSync(local)) {
+      if ((await cachedSha(local)) === file.sha256) continue;
+      if (file.path === BIBLIOGRAPHY_FILE) {
+        // A bibliography is editable in both locations. Generic file sync has
+        // no base version for a merge, so let the local copy stand.
+        bibliographyConflicts.push(file.path);
+        continue;
+      }
+    }
     wanted.push(file);
   }
   // Several at once: over a long route one TCP stream is held to a fraction
@@ -637,7 +647,7 @@ export async function syncMirrorFiles(
   if (wanted.length > 0) report(true);
   const mine = (await localAssetFiles(dir)).filter((path) => !remotePaths.has(path));
   const { uploaded, conflicts } = await uploadAssets(client, dir, deckId, mine, progress);
-  return { downloaded, uploaded, conflicts };
+  return { downloaded, uploaded, conflicts: [...bibliographyConflicts, ...conflicts] };
 }
 
 /**
@@ -807,6 +817,7 @@ export async function uploadDeck(
  */
 async function deckArchive(dir: string, deck: Deck): Promise<Uint8Array<ArrayBuffer>> {
   const names = new Set<string>(['deck.json']);
+  if (existsSync(join(dir, BIBLIOGRAPHY_FILE))) names.add(BIBLIOGRAPHY_FILE);
   const themeFile = join(dir, deck.theme);
   const themeCss = existsSync(themeFile) ? await readFile(themeFile, 'utf8') : '';
   const pointedAt = [

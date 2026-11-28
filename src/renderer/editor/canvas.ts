@@ -60,7 +60,8 @@ import {
 import { decodeImage } from '../player/imageDecode.js';
 import { DecodedVideoPool, releaseDecodedVideo } from '../player/decodedVideoPool.js';
 import { ungateVideoLoad } from '../player/mediaLoadGate.js';
-import { openSlideLinkInNewTab, slideLinkFromEvent } from '../player/links.js';
+import { followInternalSlideLink, openSlideLinkInNewTab, slideLinkFromEvent } from '../player/links.js';
+import { syncCitationCaption } from '../player/citationCaption.js';
 import { expandTimeline, unitClicks } from '@shared/timeline.js';
 import { mergeTextHtml } from '@shared/textMerge.js';
 import {
@@ -1288,7 +1289,17 @@ export class EditorCanvas {
     // Text edit mode restores raw authored markup, so its anchors may not carry
     // the renderer-injected target yet. Intercept activation at the canvas edge
     // and open it explicitly; this also keeps the authored HTML unmodified.
-    this.host.addEventListener('click', (event) => openSlideLinkInNewTab(event));
+    this.host.addEventListener('click', (event) => {
+      if (followInternalSlideLink(event, (id) => {
+        const index = this.store.get().deck.slides.findIndex((slide) => slide.id === id);
+        if (index >= 0) this.store.selectSlide(index);
+      })) return;
+      if (isCitationLink(event) && event.detail !== 0 && !commandModifier(event)) {
+        event.preventDefault();
+      } else {
+        openSlideLinkInNewTab(event);
+      }
+    });
     // The host clips (overflow: hidden) but can still be scrolled by
     // `focus()` or `scrollIntoView` on something inside it — the speaker notes
     // drawer, a text box being edited near the edge. The slide is placed by
@@ -1984,6 +1995,9 @@ export class EditorCanvas {
       const before = previous?.elements.find((e) => e.id === el.id);
       applyElementBoxStyles(node, el, before, resolve.resolveSrc);
       applyTextRenderState(node, el, before);
+      if (el.citationCaption !== before?.citationCaption || el.citationCaptionSide !== before?.citationCaptionSide) {
+        syncCitationCaption(node, el.citationCaption, el.citationCaptionSide);
+      }
       if (el.type === 'image' || el.type === 'video') {
         syncMediaFrame(node, el);
         applyMediaFitStyles(node, el);
@@ -2937,6 +2951,55 @@ export class EditorCanvas {
     return { x: (ev.clientX - r.left) / this.scale, y: (ev.clientY - r.top) / this.scale };
   }
 
+  /** Collect one position without starting a drag or activating a slide link. */
+  pickCitationPosition(boxAt: (point: XY) => Rect): Promise<Rect | null> {
+    const slideId = this.store.slide?.id;
+    const dir = this.store.get().dir;
+    const picker = document.createElement('div');
+    picker.className = 'citation-position-picker';
+    const outline = document.createElement('div');
+    outline.hidden = true;
+    picker.append(outline);
+    this.stage.append(picker);
+    const events = new AbortController();
+    const options = { signal: events.signal, capture: true };
+    return new Promise((resolve) => {
+      const finish = (box: Rect | null) => {
+        events.abort();
+        unsubscribe();
+        picker.remove();
+        resolve(box);
+      };
+      const unsubscribe = this.store.subscribe(() => {
+        if (this.store.slide?.id !== slideId || this.store.get().dir !== dir) finish(null);
+      });
+      picker.addEventListener('pointerdown', (event) => event.stopPropagation(), options);
+      picker.addEventListener('pointerup', (event) => event.stopPropagation(), options);
+      picker.addEventListener('pointermove', (event) => {
+        const box = boxAt(this.toCanvas(event));
+        outline.style.left = `${box.x}px`;
+        outline.style.top = `${box.y}px`;
+        outline.style.width = `${box.w}px`;
+        outline.style.height = `${box.h}px`;
+        outline.hidden = false;
+      }, options);
+      picker.addEventListener('pointerleave', () => { outline.hidden = true; }, options);
+      picker.addEventListener('click', (event) => {
+        event.stopPropagation();
+        finish(boxAt(this.toCanvas(event)));
+      }, options);
+      window.addEventListener('pointerdown', (event) => {
+        if (event.target !== picker) finish(null);
+      }, options);
+      window.addEventListener('keydown', (event) => {
+        if (event.key !== 'Escape') return;
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        finish(null);
+      }, options);
+    });
+  }
+
   private bindPointer(): void {
     this.host.addEventListener('pointerdown', (ev) => {
       if (this.beginViewportPan(ev)) return;
@@ -3024,7 +3087,7 @@ export class EditorCanvas {
     // Authored links are interactive slide content. Let Chromium activate the
     // prepared target=_blank link instead of turning the gesture into canvas
     // selection (whose preventDefault would suppress navigation entirely).
-    if (slideLinkFromEvent(ev)) return;
+    if (slideLinkFromEvent(ev) && (!isCitationLink(ev) || commandModifier(ev))) return;
     const target = ev.target as HTMLElement;
     // The no-deck welcome screen lives inside the canvas host, but its buttons
     // are ordinary application controls. Capturing their pointer on the canvas
@@ -3267,7 +3330,9 @@ export class EditorCanvas {
     }
 
     // Topmost element under the cursor wins, matching what you see.
-    const hit = this.hitTest(point);
+    const captionOwner = target.closest('.citation-caption')?.parentElement?.dataset.elementId;
+    const hit = (captionOwner ? slide.elements.find((element) => element.id === captionOwner) : null)
+      ?? this.hitTest(point);
     // A selected code block's gutter picks lines rather than moving the
     // block: a click takes one line, Shift-click stretches to it.
     if (hit?.type === 'code' && !ev.altKey && !commandModifier(ev)) {
@@ -4655,6 +4720,31 @@ export class EditorCanvas {
     const range = this.activeTextRange(body);
     if (!range) return null;
     return this.textOffsetsForRange(body, range);
+  }
+
+  /** Capture the insertion point before the citation dialog takes focus. */
+  citationTextTarget(): { elementId: string; insert: (html: string, citation: string) => string } | null {
+    const elementId = this.editingId;
+    const bookmark = this.editingSelectionBookmark();
+    if (!elementId || !bookmark) return null;
+    return {
+      elementId,
+      insert(html, citation) {
+        const body = document.createElement('div');
+        const authored = document.createElement('template');
+        authored.innerHTML = html;
+        body.append(authored.content);
+        const range = rangeForBookmark(body, TEXT_BLOCKS, bookmark);
+        range.collapse(false);
+        const at = range.startContainer;
+        const parent = at instanceof Element ? at : at.parentElement;
+        const enclosing = parent?.closest('a, [data-citation-group], [data-citation-key]');
+        if (enclosing && body.contains(enclosing)) range.setStartAfter(enclosing);
+        authored.innerHTML = citation;
+        range.insertNode(authored.content);
+        return body.innerHTML;
+      },
+    };
   }
 
   /** The active text selection by block (caretPath.ts), for a session a rebuild ends and reopens. */
@@ -9074,6 +9164,12 @@ export function measureTextToSize(
  */
 export function isHoverMove(ev: PointerEvent): boolean {
   return ev.buttons === 0 && (ev.pointerType === 'mouse' || ev.pointerType === 'pen');
+}
+
+/** On the editor canvas these links also serve as grab targets for citations. */
+function isCitationLink(event: Event): boolean {
+  const link = slideLinkFromEvent(event);
+  return !!link?.closest('.citation-caption, .element.role-caption [data-citation-key]');
 }
 
 /** Whether a point is inside the visible crop window of a media element. */

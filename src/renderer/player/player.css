@@ -48,6 +48,40 @@
   display: block;
 }
 
+.citation-caption {
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(100% + .3em);
+  width: max-content;
+  max-width: 100%;
+  box-sizing: border-box;
+  z-index: 1;
+  color: inherit;
+  text-align: start;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}
+.citation-caption a {
+  color: inherit;
+  text-decoration-thickness: .06em;
+  text-underline-offset: .16em;
+  pointer-events: auto;
+}
+.citation-caption[data-side="above"] {
+  top: auto;
+  bottom: calc(100% + .3em);
+}
+.citation-caption[data-side="overlay"] {
+  top: auto;
+  bottom: .3em;
+  inset-inline: auto .3em;
+  max-width: calc(100% - .6em);
+  padding: .2em .45em;
+  border-radius: .2em;
+  color: white;
+  background: rgb(0 0 0 / 76%);
+}
+
 /* Chromium prints a video surface as black when decoding fails. Give the
    on-screen Player the same stable fallback instead of exposing the slide
    background through a transparent, unplayable media box -- but only then:

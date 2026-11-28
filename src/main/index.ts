@@ -84,6 +84,8 @@ import { AGENT_GUIDE_FILE, defaultLauncherPath, writeAgentGuide } from './agentG
 import { findShippedTutorial, installTutorial, loadShippedTutorial } from './tutorial.js';
 import { askAgentPrompt, parseTutorialLink, TUTORIAL_LINK_SCHEME } from '@shared/tutorial.js';
 import { replaceFileAtomically } from './agentRuntime.js';
+import { loadBibliography, saveBibliography } from './bibliographyStore.js';
+import { lookupBibliography } from './bibliographyLookup.js';
 import {
   attachWindow,
   deckKeyFor,
@@ -1018,6 +1020,17 @@ function registerHandlers(): void {
     const s = requireSession(event);
     state.themeCss = css;
     await saveTheme(s.dir, s.deck.theme, css);
+  });
+
+  ipcMain.handle(IPC.bibliographyLoad, (event) => loadBibliography(requireSession(event).dir));
+  ipcMain.handle(IPC.bibliographyLookup, (event, id: unknown) => {
+    requireSession(event);
+    if (typeof id !== 'string') throw new Error('Expected a DOI or arXiv ID.');
+    return lookupBibliography(id);
+  });
+  ipcMain.handle(IPC.bibliographySave, (event, base: unknown, text: unknown) => {
+    if (typeof base !== 'string' || typeof text !== 'string') throw new Error('Expected BibTeX text.');
+    return saveBibliography(requireSession(event).dir, base, text);
   });
 
   ipcMain.handle(IPC.speakerNotesOpen, async (event): Promise<string> => {

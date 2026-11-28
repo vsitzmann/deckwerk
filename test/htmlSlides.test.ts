@@ -44,6 +44,17 @@ function node(over: Partial<MeasuredNode> = {}): MeasuredNode {
 }
 
 describe('measured nodes become deck objects', () => {
+  it('round-trips an attached citation through an HTML authoring attribute', () => {
+    const caption = '<span data-citation-key="paper">[1]</span>';
+    const element = elementFromNode(node({
+      tag: 'img', attrs: { src: 'assets/figure.png' },
+      dataset: { citationCaption: encodeURIComponent(caption), citationCaptionSide: 'above' },
+    }), 'figure', 1);
+    expect(element).toMatchObject({ type: 'image', citationCaption: caption, citationCaptionSide: 'above' });
+    const source = parseDeck({ version: 1, slides: [{ id: 'figure-slide', elements: [element] }] });
+    expect(slidesToHtml(source.slides, source.canvas)).toContain(`data-citation-caption="${encodeURIComponent(caption)}"`);
+    expect(slidesToHtml(source.slides, source.canvas)).toContain('data-citation-caption-side="above"');
+  });
   it('maps explicitly authored tables to native resizable table text', () => {
     const element = elementFromNode(node({
       tag: 'table',

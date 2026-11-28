@@ -32,6 +32,8 @@ import {
   insertText,
 } from '../editor/elementCreation.js';
 import { insertCode } from '../editor/codeInspector.js';
+import { editSlideCitation } from '../editor/citationDialog.js';
+import { confirmCitationExport } from '../editor/citationChecks.js';
 import { Inspector } from '../editor/inspector.js';
 import {
   barButton,
@@ -972,6 +974,7 @@ async function copyText(text: string): Promise<void> {
  * collaborator currently sees — there is nothing local to flush first.
  */
 async function exportPdf(): Promise<void> {
+  if (!await runOperation('Checking citations…', () => confirmCitationExport(store.get().deck))) return;
   const choice = await showPdfExportDialog();
   if (!choice) return;
   const query = new URLSearchParams({
@@ -1034,6 +1037,7 @@ function startPresentation(speakerView = false): void {
  * export player) is settled before any bytes move.
  */
 async function exportWeb(): Promise<void> {
+  if (!await runOperation('Checking citations…', () => confirmCitationExport(store.get().deck))) return;
   const query = `deck=${encodeURIComponent(deckId!)}`;
   const refusal = await runOperation('Checking the web export…', async () => {
     const probe = await fetch(`/api/export/web?${query}&probe=1`);
@@ -1260,6 +1264,8 @@ function buildToolbar(): void {
       textBox: () => canvas.beginTextEdit(insertText(store).id),
       // A starter listing, selected, so typing replaces it.
       codeBlock: () => { canvas.beginCodeEdit(insertCode(store).id, 'all'); },
+      citationTarget: () => canvas.citationTextTarget(),
+      citation: (target) => void editSlideCitation(store, setStatusMessage, target, (boxAt) => canvas.pickCitationPosition(boxAt)),
     }),
     createShapeInsertPicker(store),
     createPenButton(canvas),

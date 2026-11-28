@@ -121,6 +121,11 @@ const api = {
 
   loadTheme: (): Promise<string> => ipcRenderer.invoke(IPC.deckLoadTheme),
   saveTheme: (css: string): Promise<void> => ipcRenderer.invoke(IPC.deckSaveTheme, css),
+  loadBibliography: (): Promise<string> => ipcRenderer.invoke(IPC.bibliographyLoad),
+  lookupBibliography: (id: string): Promise<import('@shared/citationLibrary.js').BibEntry> =>
+    ipcRenderer.invoke(IPC.bibliographyLookup, id),
+  saveBibliography: (base: string, text: string): Promise<boolean> =>
+    ipcRenderer.invoke(IPC.bibliographySave, base, text),
 
   /**
    * The element/slide clipboard rides the OS pasteboard under a private

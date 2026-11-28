@@ -251,6 +251,30 @@ export function installNetApi(options: NetApiOptions): void {
     saveTheme: async (css: string): Promise<void> => {
       options.saveTheme(css);
     },
+    loadBibliography: async (): Promise<string> => {
+      const response = await fetch(`/api/bibliography?deck=${deck}`, { cache: 'no-store' });
+      if (!response.ok) throw new Error(`Could not open bibliography (HTTP ${response.status}).`);
+      return await response.text();
+    },
+    lookupBibliography: async (id: string): Promise<import('@shared/citationLibrary.js').BibEntry> => {
+      const response = await fetch(`/api/bibliography/lookup?deck=${deck}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ id }),
+      });
+      if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error ?? `HTTP ${response.status}`);
+      return await response.json();
+    },
+    saveBibliography: async (base: string, text: string): Promise<boolean> => {
+      const response = await fetch(`/api/bibliography?deck=${deck}`, {
+        method: 'PUT',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ base, text }),
+      });
+      if (response.status === 409) return false;
+      if (!response.ok) throw new Error(`Could not save bibliography (HTTP ${response.status}).`);
+      return true;
+    },
 
     // Persistence belongs to the server; edits reach it as transactions.
     saveDeck: async (): Promise<void> => {},

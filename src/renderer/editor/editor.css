@@ -833,6 +833,19 @@ body.panel-resizing iframe { pointer-events: none; }
 /* The overlay must never intercept pointer events meant for the slide;
    only the handles opt back in. */
 .overlay-layer { pointer-events: none; }
+.citation-position-picker {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  cursor: crosshair;
+  touch-action: none;
+}
+.citation-position-picker > div {
+  position: absolute;
+  box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px var(--canvas-ground);
+  pointer-events: none;
+}
+.canvas-host .citation-caption { pointer-events: auto; }
 
 /* The element being typed into: a tinted ground so the edit region is obvious
    even when the text is short or the slide background matches it. */
@@ -3863,6 +3876,50 @@ button.morph-object-hit.selected-source:hover:not(:disabled) {
 .paste-theme-dialog { width: min(620px, calc(100vw - 48px)); }
 .confirm-dialog { width: min(440px, calc(100vw - 48px)); }
 .confirm-dialog-description { margin: 0; color: var(--text); line-height: 1.5; }
+.citation-dialog { max-height: calc(100dvh - 40px); overflow: auto; }
+.citation-dialog > button { align-self: flex-start; }
+.citation-dialog .field { margin-bottom: 0; }
+.citation-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.citation-tabs button[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.citation-tabs button:last-of-type { margin-inline-start: auto; }
+.citation-fields, .bibliography-form, .bibliography-raw, .bibliography-fields {
+  display: grid;
+  gap: 9px;
+}
+.citation-custom-style { display: grid; gap: 8px; }
+.citation-group-fields { display: grid; gap: 6px; }
+.citation-group-fields:empty { display: none; }
+.citation-group-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1.5fr) minmax(90px, 1fr) auto;
+  gap: 6px;
+  align-items: end;
+}
+.citation-fields > button { justify-self: start; }
+.citation-reference-options > * { margin-bottom: 6px; }
+.citation-style-toggles { display: flex; flex-wrap: wrap; gap: 12px; }
+.citation-style-toggles label { display: flex; gap: 5px; align-items: center; }
+.citation-dialog .workflow-actions { flex-wrap: wrap; }
+.citation-dialog [hidden] { display: none; }
+.bibliography-identity { grid-template-columns: 1fr 1fr; }
+.bibliography-lookup { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: end; }
+.bibliography-lookup > .citation-library-status { grid-column: 1 / -1; }
+.bibliography-lookup > .citation-library-status:empty { display: none; }
+.bibliography-field-row { display: grid; grid-template-columns: minmax(90px, 1fr) minmax(130px, 3fr) auto; }
+.bibliography-field-row textarea { min-width: 0; }
+@media (max-width: 480px) {
+  .bibliography-field-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .bibliography-field-row > textarea { grid-column: 1 / -1; grid-row: 2; }
+}
+.bibliography-raw > button { justify-self: end; }
+.citation-dialog .bibliography-code { font-family: var(--mono); }
+.citation-dialog .citation-library-status {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.citation-dialog output { overflow-wrap: anywhere; }
+.citation-dialog output:empty { display: none; }
 /* Update available: the release notes scroll inside the dialog, so a long
    changelog never pushes the Download button off screen. */
 .confirm-dialog.update-dialog { width: min(560px, calc(100vw - 48px)); }

@@ -1785,6 +1785,10 @@ function elementFromMeasured(
 ): SlideElement | null {
   if (node.rect.w <= 0 || node.rect.h <= 0) return null;
   const contentStyle = contentStyleFrom(node.dataset.contentStyle);
+  let citationCaption: string | undefined;
+  try {
+    if (node.dataset.citationCaption) citationCaption = decodeURIComponent(node.dataset.citationCaption);
+  } catch { /* An invalid encoded caption is ignored. */ }
 
   const base = {
     id,
@@ -1804,6 +1808,9 @@ function elementFromMeasured(
     // A master decoration's copy keeps its link, or the next layout change
     // added a fresh copy beside it under the same id.
     ...(node.dataset.layoutMasterId ? { layoutMasterId: node.dataset.layoutMasterId } : {}),
+    ...(citationCaption ? { citationCaption } : {}),
+    ...(citationCaption && (node.dataset.citationCaptionSide === 'above' || node.dataset.citationCaptionSide === 'overlay')
+      ? { citationCaptionSide: node.dataset.citationCaptionSide } as const : {}),
   };
   const mediaBase = { ...base, style: { ...base.style } };
   // The player wrapper clips native media for crops and rounded corners. That
@@ -2250,6 +2257,9 @@ function elementToHtml(
     element.lineageId !== undefined
       ? `data-lineage-id="${escape(element.lineageId ?? '')}"` : '',
     element.layoutMasterId ? `data-layout-master-id="${escape(element.layoutMasterId)}"` : '',
+    element.citationCaption ? `data-citation-caption="${escape(encodeURIComponent(element.citationCaption))}"` : '',
+    element.citationCaption && element.citationCaptionSide
+      ? `data-citation-caption-side="${element.citationCaptionSide}"` : '',
     base ? `data-base="${escape(base)}"` : '',
     build ? `data-build="${build.trigger.on}${build.trigger.delay ? `+${build.trigger.delay}` : ''}"` : '',
     build?.trigger.ref ? `data-build-ref="${escape(build.trigger.ref)}"` : '',

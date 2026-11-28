@@ -231,10 +231,12 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     expect(validateDeckIntegrity(deck)).toEqual([]);
   });
 
-  it('keeps maths as TeX, line breaks, video flags, regions, line caps and strokes, and theme-placed objects when the agent edits beside them', async () => {
+  it('keeps authored maths, captions, media flags, regions and styles when the agent edits beside them', async () => {
     const workspace = await open(kind);
     const before = slideById(await workspace.deck(), 'details');
-    await workspace.write('work.html', (await exportPage(workspace, 'details')).replace('Nudged by its class', 'Nudged, then revised'));
+    const page = await exportPage(workspace, 'details');
+    expect(page).toContain('data-citation-caption-side="above"');
+    await workspace.write('work.html', page.replace('Nudged by its class', 'Nudged, then revised'));
     const result = landed(await apply(workspace, 'work.html'), workspace);
     expect(result.changes.replaced).toEqual(['details']);
     const after = slideById(await workspace.deck(), 'details');

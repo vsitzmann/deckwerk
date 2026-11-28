@@ -1,9 +1,15 @@
+import { slideIdFromHref } from '@shared/slideLink.js';
+
 /**
  * Links are authored slide content, so they must never replace the editor or
  * presentation document that happens to be rendering them.
  */
 export function prepareSlideLinks(root: ParentNode): void {
   for (const anchor of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    if (slideIdFromHref(anchor.getAttribute('href') ?? '')) {
+      anchor.removeAttribute('target');
+      continue;
+    }
     anchor.target = '_blank';
     const rel = new Set(anchor.rel.split(/\s+/).filter(Boolean));
     rel.add('noopener');
@@ -15,6 +21,15 @@ export function prepareSlideLinks(root: ParentNode): void {
   for (const element of root.querySelectorAll<HTMLElement>('*')) {
     if (element.shadowRoot) prepareSlideLinks(element.shadowRoot);
   }
+}
+
+export function followInternalSlideLink(event: Event, goToSlide: (id: string) => void): boolean {
+  const anchor = slideLinkFromEvent(event);
+  const id = slideIdFromHref(anchor?.getAttribute('href') ?? '');
+  if (!id) return false;
+  event.preventDefault();
+  goToSlide(id);
+  return true;
 }
 
 /** Find an authored link even when the event crossed an HTML element's shadow root. */

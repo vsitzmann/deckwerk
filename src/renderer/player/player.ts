@@ -1,4 +1,5 @@
 import { videoSpeed, type Deck, type Slide, type SlideElement, type TimelineEntry } from '@shared/deck.js';
+import { followInternalSlideLink } from './links.js';
 import {
   type Cursor,
   type SlideState,
@@ -289,6 +290,7 @@ export class Player {
     this.stage = document.createElement('div');
     this.stage.className = 'stage';
     this.container.replaceChildren(this.stage);
+    this.container.addEventListener('click', this.onInternalSlideLink);
 
     this.resizeObserver = new ResizeObserver(() => this.rescale());
     this.resizeObserver.observe(this.container);
@@ -312,6 +314,13 @@ export class Player {
       window.addEventListener('message', this.onWebBridgeMessage);
     }
   }
+
+  private readonly onInternalSlideLink = (event: MouseEvent): void => {
+    followInternalSlideLink(event, (id) => {
+      const index = this.deck.slides.findIndex((slide) => slide.id === id && !slide.skipped);
+      if (index >= 0) this.goToSlide(index);
+    });
+  };
 
   /** The last deck → page event, replayed to a frame that finishes loading after it was sent. */
   private lastWebEvent: WebBridgeEvent | null = null;
@@ -377,6 +386,7 @@ export class Player {
   }
 
   destroy(): void {
+    this.container.removeEventListener('click', this.onInternalSlideLink);
     this.clearPending();
     if (this.rateBadgeTimer) clearTimeout(this.rateBadgeTimer);
     this.rateBadge?.remove();

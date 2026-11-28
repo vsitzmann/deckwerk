@@ -21,6 +21,9 @@ export const IPC = {
   deckHistorySave: 'deckHistory:save',
   deckLoadTheme: 'deck:loadTheme',
   deckSaveTheme: 'deck:saveTheme',
+  bibliographyLoad: 'bibliography:load',
+  bibliographySave: 'bibliography:save',
+  bibliographyLookup: 'bibliography:lookup',
   deckState: 'deck:state',
   /** Open (and first install or update) the person's copy of the tutorial. */
   tutorialOpen: 'tutorial:open',

@@ -119,6 +119,9 @@ const BaseElement = z.object({
   lineageId: z.string().nullable().optional(),
   /** Source object in a fixed layout master; synchronized copies are read-only on slides. */
   layoutMasterId: z.string().optional(),
+  /** An attached source line. The player renders the citation's safe inline subset. */
+  citationCaption: z.string().optional(),
+  citationCaptionSide: z.enum(['above', 'overlay']).optional(),
   /** Discussion attached to this element; absent when there is none. */
   comments: z.array(CommentSchema).optional(),
 });

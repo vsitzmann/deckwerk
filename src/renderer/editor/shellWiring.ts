@@ -676,19 +676,37 @@ export const TEXT_ICON =
   '<path d="M3 3.5V2.5h10v1M8 2.5v11M6 13.5h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
 
 /**
- * Text ▾ on the Insert bar: a text box, or a code block. Built on the
+ * Text ▾ on the Insert bar. Built on the
  * toolbar picker, so it opens and reads exactly like Shape ▾ beside it. Both
  * editors' toolbars use this one, so they cannot drift apart.
  */
-export function createTextInsertPicker(insert: { textBox: () => void; codeBlock: () => void }): HTMLElement {
+export function createTextInsertPicker(insert: {
+  textBox: () => void; codeBlock: () => void;
+  citationTarget: () => ReturnType<EditorCanvas['citationTextTarget']>;
+  citation: (target: ReturnType<EditorCanvas['citationTextTarget']>) => void;
+}): HTMLElement {
   const trigger = document.createElement('button');
   trigger.className = 'shape-menu-trigger text-insert-trigger';
   trigger.innerHTML = `${TEXT_ICON}<span>Text</span>`
     + '<svg class="shape-menu-chevron" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true">'
     + '<path d="M2 3.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" '
     + 'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  let target: ReturnType<EditorCanvas['citationTextTarget']> = null;
+  // The toolbar takes focus. Capture the caret before Chromium dispatches
+  // blur and the canvas commits the current editing session.
+  trigger.addEventListener('pointerdown', () => { target = insert.citationTarget(); });
+  trigger.addEventListener('keydown', (event) => {
+    if (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowDown') {
+      target = insert.citationTarget();
+    }
+  });
   return createToolbarPicker('Text', [
     { label: 'Text box', action: insert.textBox },
     { label: 'Code block', action: insert.codeBlock },
+    { label: 'Citation…', action: () => {
+      const captured = target;
+      target = null;
+      insert.citation(captured);
+    } },
   ], { trigger });
 }

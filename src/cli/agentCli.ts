@@ -57,6 +57,13 @@ import { exportDeck } from '../main/exportDeck.js';
 import { spawn } from 'node:child_process';
 import { htmlEditTransaction } from '../main/htmlAuthoring.js';
 import { termBuildProblems } from '@shared/equationTerms.js';
+import {
+  BIBLIOGRAPHY_FILE, bibliographyEntries, citationSlideLocations, citationStyle, deckCitationKeys, formatCitation, type CitationLibrary,
+} from '@shared/citations.js';
+import { editBibEntry, parseCitationLibrary, readBibEntries } from '@shared/citationLibrary.js';
+import { checkBibliographyFields, missingCitationSources } from '@shared/bibliographyCheck.js';
+import { citationTemplateError, DEFAULT_CITATION_TEMPLATE } from '@shared/citationTemplate.js';
+import { lookupBibliography } from '../main/bibliographyLookup.js';
 import { unclosedMath } from '@shared/mathDelimiters.js';
 import { findHostingServer, hostedContext, hostedLiveDeck, hostedRequest, type HostedDeck } from './hostedDeck.js';
 import { checkWebPage, renderSlidesToPng } from './renderSlides.js';
@@ -137,6 +144,15 @@ Everything else:
                                           schema, ids, references, assets, canvas
                                           overflows and unclosed maths (scoped
                                           to your slides)
+  cite [library.bib|.json] [key] [--deck <folder>] [--style author-year|title|footnote|custom] [--locator <text>]
+                                          list or cite sources from references.bib
+          [--template <text>] [--superscript] [--no-link]
+                                          customize an inline citation
+  cite --bibliography [--deck <folder>] [--slide-numbers]
+                                          HTML for the sources cited in a deck
+          [--reference-order citation|alphabetical] [--reference-template <text>]
+  cite --check [--deck <folder>]          check fields and cited keys locally
+  cite --lookup <DOI-or-arXiv-ID>          retrieve an editable BibTeX record
   asset import <deck> <paths...>          copy media into assets/, probed
   web import <deck> <page.html> [--after <slideId>] [--title <text>] [--no-poster]
                                           add one slide showing a complete HTML
@@ -259,6 +275,8 @@ export async function runAgentCli(argv: string[], io: CliIo): Promise<number> {
         return await previewCommand(rest, io);
       case 'validate':
         return await validateCommand(rest, io);
+      case 'cite':
+        return await citeCommand(rest, io);
       case 'asset':
         return await assetCommand(rest, io);
       case 'web':
@@ -320,6 +338,101 @@ async function docsCommand(argv: string[], io: CliIo): Promise<number> {
 }
 
 /* --- commands --- */
+
+async function citeCommand(argv: string[], io: CliIo): Promise<number> {
+  const { flags, options, positional } = parseFlags(argv, [
+    'style', 'locator', 'deck', 'lookup', 'template', 'reference-order', 'reference-template',
+  ]);
+  ensureKnownFlags('cite', flags, ['bibliography', 'check', 'superscript', 'no-link', 'slide-numbers']);
+  ensurePositionals('cite', positional, 2);
+  const identifier = options.get('lookup');
+  if (identifier !== undefined) {
+    if (flags.size || options.size > 1 || positional.length) throw new UsageError('--lookup takes only a DOI or arXiv ID.');
+    const entry = await lookupBibliography(identifier);
+    io.out(json({ key: entry.label, bibtex: editBibEntry('', null, entry) }));
+    return EXIT_OK;
+  }
+  const explicitFile = positional.length === 2 || /\.(bib|json)$/i.test(positional[0] ?? '') ? positional[0] : undefined;
+  const key = explicitFile ? positional[1] : positional[0];
+  const wantsTemplate = options.has('template') || flags.has('superscript') || flags.has('no-link');
+  if (!key && (options.has('style') || options.has('locator') || wantsTemplate)) {
+    throw new UsageError('Citation formatting options require a citation key.');
+  }
+  const wantsBibliography = flags.has('bibliography');
+  const wantsCheck = flags.has('check');
+  const referenceOrder = options.get('reference-order') ?? 'citation';
+  const referenceTemplate = options.get('reference-template');
+  if ((flags.has('slide-numbers') || options.has('reference-order') || referenceTemplate !== undefined) && !wantsBibliography) {
+    throw new UsageError('Reference list options require --bibliography.');
+  }
+  if (referenceOrder !== 'citation' && referenceOrder !== 'alphabetical') {
+    throw new UsageError('--reference-order must be citation or alphabetical.');
+  }
+  const referenceProblem = referenceTemplate ? citationTemplateError(referenceTemplate) : null;
+  if (referenceProblem) throw new UsageError(referenceProblem);
+  if (wantsBibliography && key) throw new UsageError('--bibliography uses the deck’s citation keys.');
+  if (wantsCheck && (wantsBibliography || key)) throw new UsageError('--check lists issues for the whole bibliography.');
+  const style = citationStyle.safeParse(options.get('style') ?? (wantsTemplate ? 'custom' : 'author-year'));
+  if (!style.success) throw new UsageError('--style must be author-year, title, footnote, or custom.');
+  if (wantsTemplate && style.data !== 'custom') throw new UsageError('A template and its options require the custom style.');
+  const template = options.get('template') ?? DEFAULT_CITATION_TEMPLATE;
+  const templateProblem = style.data === 'custom' ? citationTemplateError(template) : null;
+  if (templateProblem) throw new UsageError(templateProblem);
+
+  const deckDir = wantsBibliography || options.has('deck') ? resolveDeckDir(options.get('deck'), io) : io.cwd;
+  const file = explicitFile ?? BIBLIOGRAPHY_FILE;
+  const path = explicitFile ? resolve(io.cwd, explicitFile) : join(deckDir, file);
+  const contents = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+    if (!explicitFile && error.code === 'ENOENT') return '';
+    throw error;
+  });
+  if (wantsCheck) {
+    if (!/\.bib$/i.test(path)) throw new UsageError('The field check takes a BibTeX library.');
+    const entries = await readBibEntries(contents);
+    const issues = checkBibliographyFields(entries);
+    if (existsSync(join(deckDir, DECK_FILE))) {
+      issues.push(...missingCitationSources(await loadDeck(deckDir), new Set(entries.map((entry) => entry.label))));
+    }
+    io.out(json({ issues }));
+    return EXIT_OK;
+  }
+  let library: CitationLibrary;
+  try {
+    library = await parseCitationLibrary(contents, path);
+  } catch (error) {
+    const message = error instanceof z.ZodError
+      ? error.issues.map((issue) => `${issue.path.join('.') || 'library'}: ${issue.message}`).join('\n')
+      : failureMessage(error);
+    throw new Error(`${file}: ${message}`);
+  }
+  const usesDeck = wantsBibliography || options.has('deck') || style.data === 'footnote' || style.data === 'custom';
+  const deck = usesDeck && existsSync(join(deckDir, DECK_FILE)) ? await loadDeck(deckDir) : null;
+  const keys = deck ? deckCitationKeys(deck) : [];
+  if (wantsBibliography) {
+    const missing = keys.filter((used) => !library.has(used));
+    if (missing.length) throw new Error(`Missing sources in ${file}: ${missing.join(', ')}`);
+    const slides = deck && flags.has('slide-numbers') ? citationSlideLocations(deck) : undefined;
+    io.out(json({ keys, html: bibliographyEntries(keys, library, slides, {
+      order: referenceOrder, template: referenceTemplate,
+    }).join('\n') }));
+    return EXIT_OK;
+  }
+  if (!key) {
+    const missing = options.has('deck') ? keys.filter((used) => !library.has(used)) : [];
+    if (missing.length) throw new Error(`Missing sources in ${file}: ${missing.join(', ')}`);
+    io.out(json({ sources: [...library.values()].map(({ id, title }) => ({ id, title })) }));
+    return EXIT_OK;
+  }
+
+  const source = library.get(key);
+  if (!source) throw new Error(`Unknown citation key "${key}" in ${file}. Run cite without a key to list available sources.`);
+  const index = keys.indexOf(key);
+  io.out(json({ key, ...formatCitation(source, {
+    key, style: style.data, locator: options.get('locator') ?? '', number: index < 0 ? keys.length + 1 : index + 1,
+    template, superscript: flags.has('superscript'), link: !flags.has('no-link'),
+  }) }));
+  return EXIT_OK;
+}
 
 /**
  * Join a hosted session with your own agent: mirror the deck root here and run
