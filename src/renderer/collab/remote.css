@@ -85,6 +85,11 @@
   .remote-view .current-panel .panel-heading h2 { display: none; }
   .remote-view .panel-heading { justify-content: flex-start; }
   .remote-view .notes-panel .panel-heading { justify-content: space-between; }
+  /* The phone layouts keep the next slide beside the clocks: no drag bars, and the preview fills its width. */
+  .remote-view .speaker-bar { display: none; }
+  .remote-view .speaker-next-frame { container-type: normal; }
+  .remote-view .speaker-next-frame .preview { width: 100%; }
+  .remote-view .timers { margin-bottom: 0; }
 }
 
 /* A phone upright: the slide, then the next one beside the clocks, then the notes. */

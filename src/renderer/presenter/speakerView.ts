@@ -66,11 +66,13 @@ const MARKUP = `
       <div class="panel-heading"><h2>Current slide</h2><div class="speaker-position">Slide 1</div></div>
       <div class="speaker-current preview"></div>
     </div>
+    <div class="speaker-bar speaker-splitter" role="separator" aria-orientation="vertical" aria-label="Resize the current slide and the notes side" title="Drag to resize · double-click to reset"></div>
     <aside class="speaker-sidebar">
       <div class="preview-panel next-panel">
         <h2>Next slide</h2>
-        <div class="speaker-next preview"></div>
+        <div class="speaker-next-frame"><div class="speaker-next preview"></div></div>
       </div>
+      <div class="speaker-bar speaker-next-splitter" role="separator" aria-orientation="horizontal" aria-label="Resize the next slide and the notes" title="Drag to resize · double-click to reset"></div>
       <section class="timers" aria-label="Presentation timing">
         <div class="presenter-clock presentation-clock">
           <div class="presenter-clock-heading"><span>Presentation elapsed</span><button class="speaker-reset-timer" title="Restart the presentation and slide timers from 00:00">Reset</button></div>
@@ -109,33 +111,16 @@ const MARKUP = `
   </footer>
 `;
 
-/**
- * Sizes the notes text steps through, as multiples of its default. The choice
- * is the presenter's eyesight and screen, not the deck's, so it is kept per
- * machine (like the UI theme) and shared by every Speaker View shell.
+/*
+ * The presenter's own layout choices — notes size, how wide the notes side
+ * is, whether the slide timer shows — belong to their eyesight and screen,
+ * not to the deck, so they are kept per machine (like the UI theme) and
+ * shared by every Speaker View shell.
  */
+
+/** Sizes the notes text steps through, as multiples of its default. */
 export const NOTES_SCALES = [0.5, 0.6, 0.75, 0.9, 1, 1.15, 1.35, 1.6, 1.9, 2.25] as const;
 export const NOTES_SCALE_KEY = 'deckwerk.speakerNotesScale';
-
-function storedNotesScale(): number {
-  try {
-    const value = Number(localStorage.getItem(NOTES_SCALE_KEY));
-    return (NOTES_SCALES as readonly number[]).includes(value) ? value : 1;
-  } catch {
-    return 1;
-  }
-}
-
-function storeNotesScale(scale: number): void {
-  try {
-    if (scale === 1) localStorage.removeItem(NOTES_SCALE_KEY);
-    else localStorage.setItem(NOTES_SCALE_KEY, String(scale));
-  } catch {
-    // A locked-down profile (or a file:// export) still sizes this window.
-  }
-}
-
-/** Whether the time on the current slide is hidden: a per-machine choice, like the notes size. */
 export const SLIDE_TIMER_HIDDEN_KEY = 'deckwerk.speakerSlideTimerHidden';
 
 function readPreference(key: string): string | null {
@@ -154,6 +139,99 @@ function writePreference(key: string, value: string | null): void {
   } catch {
     // A locked-down profile (or a file:// export) still applies it to this window.
   }
+}
+
+function storedNotesScale(): number {
+  const value = Number(readPreference(NOTES_SCALE_KEY));
+  return (NOTES_SCALES as readonly number[]).includes(value) ? value : 1;
+}
+
+/** Where a drag bar's choice is kept, where it starts, and how far it may go. */
+export interface SplitLimits {
+  key: string;
+  defaultShare: number;
+  min: number;
+  max: number;
+}
+
+/** The notes side's share of the width beside the current slide; the default is the original 1.8fr / 0.8fr. */
+export const SIDEBAR_SPLIT: SplitLimits = {
+  key: 'deckwerk.speakerSidebarShare', defaultShare: 0.8 / 2.6, min: 0.2, max: 0.75,
+};
+/**
+ * In the notes side, the next slide's share of the height it and the notes
+ * divide between them. The timers between the two keep their own height, so
+ * a large next slide can squeeze the notes but never run over the clocks.
+ * The share includes the "Next slide" heading, so the minimum leaves a
+ * preview worth looking at.
+ */
+export const NEXT_SPLIT: SplitLimits = {
+  key: 'deckwerk.speakerNextShare', defaultShare: 0.5, min: 0.25, max: 0.85,
+};
+
+/** Not a number (nothing stored, or garbled) is the default. */
+function clampShare(share: number, limits: SplitLimits): number {
+  if (!Number.isFinite(share)) return limits.defaultShare;
+  return Math.min(limits.max, Math.max(limits.min, share));
+}
+
+const storedShare = (limits: SplitLimits): number =>
+  clampShare(Number.parseFloat(readPreference(limits.key) ?? ''), limits);
+
+/**
+ * A drag bar between two panes: pointer drags, double-click for the default,
+ * and the result kept per machine. `share` is the fraction of the space the
+ * bar divides that goes to one of its two panes.
+ */
+function bindSplitter(options: {
+  element: HTMLElement;
+  host: HTMLElement;
+  limits: SplitLimits;
+  /** The share the pointer is asking for; NaN when there is no layout to read it from. */
+  shareAt: (event: PointerEvent) => number;
+  /** Paint a share; it is already clamped. */
+  apply: (share: number) => void;
+}): void {
+  const { element, host, limits } = options;
+  let share = storedShare(limits);
+  const set = (next: number, persist: boolean): void => {
+    share = clampShare(next, limits);
+    options.apply(share);
+    if (persist) {
+      writePreference(limits.key,
+        Math.abs(share - limits.defaultShare) < 0.001 ? null : share.toFixed(4));
+    }
+  };
+  let dragging: number | null = null;
+  element.addEventListener('pointerdown', (event) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    dragging = event.pointerId;
+    element.setPointerCapture?.(event.pointerId);
+    // The view stops selecting text; the bar itself shows that it is the one moving.
+    host.classList.add('resizing-split');
+    element.classList.add('dragging');
+  });
+  element.addEventListener('pointermove', (event) => {
+    if (dragging !== event.pointerId) return;
+    const next = options.shareAt(event);
+    // Nothing laid out to measure against: leave the bar where it is.
+    if (Number.isFinite(next)) set(next, false);
+  });
+  const endDrag = (event: PointerEvent): void => {
+    if (dragging !== event.pointerId) return;
+    dragging = null;
+    host.classList.remove('resizing-split');
+    element.classList.remove('dragging');
+    set(share, true);
+  };
+  // However the drag ends — released, cancelled, or the capture taken away
+  // by the browser — the bar lets go; repeats are ignored.
+  element.addEventListener('pointerup', endDrag);
+  element.addEventListener('pointercancel', endDrag);
+  element.addEventListener('lostpointercapture', endDrag);
+  element.addEventListener('dblclick', () => set(limits.defaultShare, true));
+  set(share, false);
 }
 
 export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
@@ -417,12 +495,76 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
     const next = NOTES_SCALES[Math.min(NOTES_SCALES.length - 1, Math.max(0, index + by))];
     if (next === notesScale) return;
     notesScale = next;
-    storeNotesScale(next);
+    writePreference(NOTES_SCALE_KEY, next === 1 ? null : String(next));
     applyNotesScale();
   };
   smaller.addEventListener('click', () => stepNotesScale(-1));
   larger.addEventListener('click', () => stepNotesScale(1));
   applyNotesScale();
+
+  // Whatever resizes a preview box — a drag bar, the timers changing height
+  // when the slide timer is hidden, a late font — the slide inside it is
+  // rescaled, not rebuilt: rebuilding on every pointer move would re-decode
+  // its videos dozens of times a second.
+  const splitter = pick('.speaker-splitter');
+  const nextSplitter = pick('.speaker-next-splitter');
+  const nextPanel = pick('.next-panel');
+  const notesPanel = pick('.notes-panel');
+  let rescaleFrame = 0;
+  const rescalePreviews = (): void => {
+    rescaleFrame = 0;
+    if (!deck) return;
+    for (const target of [currentHost, nextHost]) {
+      const stage = target.querySelector<HTMLElement>('.stage');
+      if (!stage) continue;
+      const bounds = target.getBoundingClientRect();
+      applyStageScale(stage, deck, { w: bounds.width, h: bounds.height });
+    }
+  };
+  const scheduleRescale = (): void => {
+    if (!rescaleFrame && typeof requestAnimationFrame === 'function') {
+      rescaleFrame = requestAnimationFrame(rescalePreviews);
+    }
+  };
+  const previewResizes = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleRescale) : null;
+  for (const target of [currentHost, nextHost]) previewResizes?.observe(target);
+
+  // Left/right: the share is the notes side's part of the width beside the
+  // bar (the `fr` tracks divide what the fixed bar column leaves), and the
+  // bar's centre follows the pointer, so a drag starts without a jump.
+  bindSplitter({
+    element: splitter,
+    host,
+    limits: SIDEBAR_SPLIT,
+    shareAt: (event) => {
+      const bounds = layout.getBoundingClientRect();
+      const bar = splitter.getBoundingClientRect().width;
+      const divided = bounds.width - bar;
+      return divided > 0 ? (bounds.right - event.clientX - bar / 2) / divided : Number.NaN;
+    },
+    apply: (share) => {
+      host.style.setProperty('--speaker-main-track', `${1 - share}fr`);
+      host.style.setProperty('--speaker-side-track', `${share}fr`);
+    },
+  });
+
+  // Up/down: the share is the next slide's part of the height it divides
+  // with the notes; the bar's center follows the pointer.
+  bindSplitter({
+    element: nextSplitter,
+    host,
+    limits: NEXT_SPLIT,
+    shareAt: (event) => {
+      const next = nextPanel.getBoundingClientRect();
+      const divided = next.height + notesPanel.getBoundingClientRect().height;
+      const half = nextSplitter.getBoundingClientRect().height / 2;
+      return divided > 0 ? (event.clientY - half - next.top) / divided : Number.NaN;
+    },
+    apply: (share) => {
+      host.style.setProperty('--speaker-next-track', `${share}fr`);
+      host.style.setProperty('--speaker-notes-track', `${1 - share}fr`);
+    },
+  });
 
   // The time on the current slide can be hidden: some speakers find a
   // counting clock per slide more distracting than useful.
@@ -443,7 +585,7 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
     applySlideTimerHidden();
   });
   applySlideTimerHidden();
-  
+
   slidesButton.addEventListener('click', toggleOverview);
   gridButton.addEventListener('click', toggleGrid);
   pick('.speaker-overview-close').addEventListener('click', closeOverview);
@@ -491,12 +633,19 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
     destroy() {
       commitNotes();
       clearInterval(clock);
+      previewResizes?.disconnect();
+      if (rescaleFrame) cancelAnimationFrame(rescaleFrame);
       clearOverview();
       theme?.remove();
       theme = null;
       host.replaceChildren();
-      host.classList.remove('speaker-view', 'overview-open', 'overview-grid');
-      host.style.removeProperty('--speaker-notes-scale');
+      host.classList.remove('speaker-view', 'overview-open', 'overview-grid', 'resizing-split');
+      for (const name of [
+        '--speaker-notes-scale', '--speaker-main-track', '--speaker-side-track',
+        '--speaker-next-track', '--speaker-notes-track',
+      ]) {
+        host.style.removeProperty(name);
+      }
     },
   };
 }

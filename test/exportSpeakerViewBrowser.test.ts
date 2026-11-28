@@ -187,6 +187,98 @@ it('keeps offline export windows in sync over builds, slides, blanking and reope
     await speaker.click('.speaker-slide-timer-toggle', 'Show slide timer');
     expect(await display('.speaker-slide-timer')).not.toBe('none');
 
+    // The drag bars need a next slide to measure: start from the first.
+    await speaker.click('.speaker-grid', 'All slides');
+    await speaker.click('.speaker-overview-slide[data-slide="0"]', 'slide 1 in the grid');
+    position = 0;
+    await assertState();
+
+    // Dragging the gutter between the slide and the notes side resizes both,
+    // and the current slide's preview rescales to the narrower panel.
+    const widths = () => speaker.evaluate<{ current: number; side: number; stage: number; bar: { x: number; y: number } }>(`(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const bar = box('.speaker-splitter');
+      return {
+        current: box('.speaker-current').width,
+        side: box('.speaker-sidebar').width,
+        stage: box('.speaker-current .stage').width,
+        bar: { x: bar.left + bar.width / 2, y: bar.top + bar.height / 2 },
+      };
+    })()`);
+    const wide = await widths();
+    const drag = await speaker.beginDrag(wide.bar.x, wide.bar.y);
+    await drag.moveTo(wide.bar.x - 150, wide.bar.y);
+    await drag.moveTo(wide.bar.x - 300, wide.bar.y);
+    await drag.drop();
+    const narrow = await eventually(widths, 'the drag did not move the split', (w) => w.current < wide.current - 250);
+    expect(narrow.side).toBeGreaterThan(wide.side + 250);
+    await eventually(widths, 'the current slide did not rescale to its panel', (w) => Math.abs(w.stage - w.current) <= 2);
+
+    // With the notes side that wide, the next slide used to grow past the
+    // timers. The side stacks without overlap, and the bar between the next
+    // slide and the timers trades height between it and the notes.
+    const stack = () => speaker.evaluate<{
+      nextBottom: number; timersTop: number; timersBottom: number; notesTop: number; notesHeight: number;
+      notesBottom: number; sideBottom: number;
+      preview: { w: number; h: number; cx: number }; frame: { w: number; h: number; cx: number }; stage: { w: number; h: number };
+      bar: { x: number; y: number };
+    }>(`(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const size = (rect) => ({ w: rect.width, h: rect.height, cx: rect.left + rect.width / 2 });
+      const bar = box('.speaker-next-splitter');
+      return {
+        nextBottom: box('.next-panel').bottom,
+        timersTop: box('.timers').top,
+        timersBottom: box('.timers').bottom,
+        notesTop: box('.notes-panel').top,
+        notesHeight: box('.speaker-notes').height,
+        notesBottom: box('.notes-panel').bottom,
+        sideBottom: box('.speaker-sidebar').bottom,
+        preview: size(box('.speaker-next')),
+        frame: size(box('.speaker-next-frame')),
+        stage: size(box('.speaker-next .stage')),
+        bar: { x: bar.left + bar.width / 2, y: bar.top + bar.height / 2 },
+      };
+    })()`);
+    type Stack = Awaited<ReturnType<typeof stack>>;
+    const inOrder = (s: Stack) =>
+      s.nextBottom <= s.timersTop + 0.5 && s.timersBottom <= s.notesTop + 0.5 && s.notesBottom <= s.sideBottom + 0.5;
+    // The next slide stays 16:9 inside the height its row leaves it, centred, with the slide fitted to it.
+    const fitted = (s: Stack) =>
+      Math.abs(s.preview.w / s.preview.h - 16 / 9) < 0.02
+      && s.preview.h <= s.frame.h + 0.5 && s.preview.w <= s.frame.w + 0.5
+      && Math.abs(s.stage.w - s.preview.w) <= 2
+      && Math.abs(s.preview.cx - s.frame.cx) <= 1;
+    const settled = await eventually(stack, 'the notes side did not stack without overlap', (s) => inOrder(s) && fitted(s));
+    // The old layout squeezed the notes to a sliver at this width.
+    expect(settled.notesHeight).toBeGreaterThan(100);
+
+    const down = await speaker.beginDrag(settled.bar.x, settled.bar.y);
+    await down.moveTo(settled.bar.x, settled.bar.y + 120);
+    await down.moveTo(settled.bar.x, settled.bar.y + 600);
+    await down.drop();
+    const tall = await eventually(stack, 'dragging the bar down did not grow the next slide',
+      (s) => s.preview.h > settled.preview.h + 20 && inOrder(s) && fitted(s));
+    expect(tall.notesHeight).toBeLessThan(settled.notesHeight);
+
+    const up = await speaker.beginDrag(tall.bar.x, tall.bar.y);
+    await up.moveTo(tall.bar.x, tall.bar.y - 120);
+    await up.moveTo(tall.bar.x, tall.bar.y - 900);
+    await up.drop();
+    const short = await eventually(stack, 'dragging the bar up did not give the notes the room',
+      (s) => s.notesHeight > tall.notesHeight + 100 && inOrder(s) && fitted(s));
+    expect(short.preview.h).toBeLessThan(tall.preview.h);
+    // Short enough that the height limits it, so the centring checked above is real.
+    expect(short.preview.w).toBeLessThan(short.frame.w - 50);
+
+    // Hiding the slide timer shortens the timers and gives the next slide more
+    // height; the slide inside its box follows rather than keeping its old scale.
+    await speaker.click('.speaker-slide-timer-toggle', 'Hide slide timer');
+    const grown = await eventually(stack, 'the next slide did not follow its box when the timers shrank',
+      (s) => s.preview.h > short.preview.h + 5 && inOrder(s) && fitted(s));
+    expect(grown.preview.w).toBeGreaterThan(short.preview.w);
+    await speaker.click('.speaker-slide-timer-toggle', 'Show slide timer');
+
     // Reset restarts both clocks. Speaker View never restarts its own: the
     // 00:00 is the new start the presentation sends back.
     const clocks = () => speaker.evaluate<{ talk: string; slide: string }>(`({
@@ -206,6 +298,19 @@ it('keeps offline export windows in sync over builds, slides, blanking and reope
     await audience.key('s', 83);
     speaker = await connectSpeaker();
     await assertState();
+
+    // A narrow Speaker View window (a phone, a small tablet) has its own
+    // arrangement, which places every pane itself: no bars, nothing outside it.
+    await speaker.call('Emulation.setDeviceMetricsOverride', { width: 500, height: 800, deviceScaleFactor: 1, mobile: false });
+    await eventually(() => speaker.evaluate<boolean>(`(() => {
+      const bars = [...document.querySelectorAll('.speaker-bar')];
+      const side = document.querySelector('.speaker-sidebar').getBoundingClientRect();
+      const inside = ['.next-panel', '.timers', '.notes-panel'].every((selector) => {
+        const box = document.querySelector(selector).getBoundingClientRect();
+        return box.height > 0 && box.top >= side.top - 0.5 && box.bottom <= side.bottom + 0.5;
+      });
+      return innerWidth === 500 && bars.length === 2 && bars.every((bar) => getComputedStyle(bar).display === 'none') && inside;
+    })()`), 'the narrow Speaker View kept its drag bars or spilled a pane');
   } finally {
     for (const page of connections) page.close();
     await stopBrowser(browser?.process ?? null);

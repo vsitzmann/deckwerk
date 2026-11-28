@@ -44,7 +44,9 @@ export function mountExportSpeakerWindow(root: HTMLElement, deck: Deck): boolean
       .speaker-sidebar { grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); gap: 8px; }
       .next-panel { grid-area: 2 / 1; }
       .notes-panel { grid-area: 2 / 2; }
-      .timers { grid-area: 1 / 1 / 2 / 3; flex-direction: row; gap: 12px; }
+      .timers { grid-area: 1 / 1 / 2 / 3; flex-direction: row; gap: 12px; margin-bottom: 0; }
+      /* This arrangement places every pane itself: no drag bars. */
+      .speaker-bar { display: none; }
       .presenter-clock strong { font-size: clamp(18px, 4vw, 28px); }
     }
   `));
