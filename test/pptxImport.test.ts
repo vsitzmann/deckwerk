@@ -4,7 +4,9 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { parseDeck, type Deck, type SlideElement } from '../src/shared/deck.js';
+import { parseDeck, type Deck, type Slide, type SlideElement } from '../src/shared/deck.js';
+import { hasTemplateFields, slideWithTemplateFields } from '../src/shared/templateFields.js';
+import { syncSlideWithLayoutMaster } from '../src/shared/layoutMasters.js';
 import { importPowerPoint } from '../src/main/pptxImport.js';
 import { loadDeck, loadTheme } from '../src/main/deckStore.js';
 
@@ -150,6 +152,125 @@ describe('powerpoint importer', () => {
     expect(subtitle.class).toContain('role-body');
   });
 
+  it('imports reusable layouts, section names, custom properties and live PowerPoint fields', async () => {
+    const out = await mkdtemp(join(tmpdir(), 'pptx-template-fields-'));
+    try {
+      const fixture = join(out, 'template.potx');
+      execFileSync(PYTHON, ['-c', String.raw`
+from copy import deepcopy
+from zipfile import ZipFile
+from xml.etree import ElementTree as ET
+from importers.pptx.import_pptx import q, child, children, REL_CUSTOM_PROPERTIES
+import sys
+
+with ZipFile(sys.argv[1]) as source:
+    parts = {name: source.read(name) for name in source.namelist()}
+
+presentation = ET.fromstring(parts["ppt/presentation.xml"])
+presentation.set("firstSlideNum", "10")
+slide_id = children(child(presentation, "p:sldIdLst"), "p:sldId")[0].get("id")
+section_list = ET.SubElement(presentation, q("p14:sectionLst"))
+section = ET.SubElement(section_list, q("p14:section"), {"name": "Imported section"})
+ET.SubElement(ET.SubElement(section, q("p14:sldIdLst")), q("p14:sldId"), {"id": slide_id})
+parts["ppt/presentation.xml"] = ET.tostring(presentation)
+
+rels = ET.fromstring(parts["_rels/.rels"])
+ET.SubElement(rels, q("rel:Relationship"), {
+    "Id": "rId-custom", "Type": REL_CUSTOM_PROPERTIES, "Target": "docProps/custom.xml",
+})
+parts["_rels/.rels"] = ET.tostring(rels)
+parts["docProps/custom.xml"] = b'''<Properties>
+    <property name="speaker"><value>Ada</value></property>
+    <property name="Project Name"><value>Optics</value></property>
+</Properties>'''
+
+layout = ET.fromstring(parts["ppt/slideLayouts/slideLayout1.xml"])
+tree = child(layout, "p:cSld", "p:spTree")
+slide = ET.fromstring(parts["ppt/slides/slide2.xml"])
+shape = next(node for node in child(slide, "p:cSld", "p:spTree").iter(q("p:sp"))
+             if child(node, "p:txBody") is not None and "Hello " in "".join(node.itertext()))
+footer = deepcopy(shape)
+body = child(footer, "p:txBody", "a:p")
+for run in list(body):
+    body.remove(run)
+for kind in ("slidenum", "datetime1"):
+    fld = ET.SubElement(body, q("a:fld"), {"type": kind})
+    ET.SubElement(fld, q("a:t")).text = "Old cached value"
+    ET.SubElement(ET.SubElement(body, q("a:r")), q("a:t")).text = " / "
+ET.SubElement(ET.SubElement(body, q("a:r")), q("a:t")).text = "{{var:speaker}}"
+tree.append(footer)
+
+# Mirror the ordinary text prompts used by the ICG title layout, with the
+# name broken into runs as happens when part of a prompt was formatted.
+def set_prompts(root):
+    tree = child(root, "p:cSld", "p:spTree")
+    for node in tree.iter(q("p:sp")):
+        ph = child(node, "p:nvSpPr", "p:nvPr", "p:ph")
+        if ph is None or ph.get("type") != "subTitle":
+            continue
+        text_body = child(node, "p:txBody")
+        for paragraph in children(text_body, "a:p"):
+            text_body.remove(paragraph)
+        paragraph = ET.SubElement(text_body, q("a:p"))
+        for piece in ("<YOUR ", "NAME>", " | <DATE> | [Project Name] | <literal>"):
+            run = ET.SubElement(paragraph, q("a:r"))
+            ET.SubElement(run, q("a:rPr"), {"b": "1" if piece == "<YOUR " else "0"})
+            ET.SubElement(run, q("a:t")).text = piece
+        break
+
+set_prompts(layout)
+parts["ppt/slideLayouts/slideLayout1.xml"] = ET.tostring(layout)
+first_slide = ET.fromstring(parts["ppt/slides/slide1.xml"])
+set_prompts(first_slide)
+parts["ppt/slides/slide1.xml"] = ET.tostring(first_slide)
+
+with ZipFile(sys.argv[2], "w") as target:
+    for name, data in parts.items():
+        target.writestr(name, data)
+`, REFERENCE, fixture], { cwd: process.cwd() });
+      const { deck, report } = analyse(fixture);
+      expect(report.warnings).toEqual([]);
+      expect(deck.templateVariables).toEqual({ speaker: 'Ada', 'Project-Name': 'Optics', author: '' });
+      expect(deck.firstSlideNumber).toBe(10);
+      const first = deck.slides[0];
+      const master = deck.layoutMasters![first.layout!];
+      expect(master.name).toBe('Title Slide');
+      expect(first.sectionStart).toBe('Imported section');
+      expect(master.elements.filter((el) => el.type === 'text' && el.layoutPlaceholder)).toHaveLength(2);
+      expect(Object.values(deck.layoutMasters!).some((layout) => layout.name === 'Section Header' && layout.startsSection)).toBe(true);
+      const caption = first.elements.find((el) => el.type === 'text' && el.layoutMasterId);
+      if (caption?.type !== 'text') throw new Error('missing imported footer');
+      expect(caption.html).toContain('{{slideNumber}}');
+      expect(caption.html).toContain('{{date:office1}}');
+      expect(hasTemplateFields({ ...deck, slides: [] })).toBe(true);
+      expect(hasTemplateFields({ ...deck, slides: [], layoutMasters: null })).toBe(false);
+      const display = (slide = first) => slideWithTemplateFields(deck, slide, new Date(2026, 10, 28)).elements
+        .find((element) => element.type === 'text' && element.layoutMasterId);
+      expect(display()).toMatchObject({ html: '10 / 11/28/2026 / Ada' });
+      deck.slides.push(deck.slides.shift()!);
+      expect(display()).toMatchObject({ html: '14 / 11/28/2026 / Ada' });
+
+      const reused: Slide = { ...first, id: 'newly-applied', elements: [], timeline: [] };
+      syncSlideWithLayoutMaster(reused, first.layout!, master);
+      expect(reused.elements).toHaveLength(3);
+      expect(reused.elements.find((el) => el.type === 'text' && el.layoutPlaceholder === 'title')?.style['font-size'])
+        .toBe('88px');
+      deck.templateVariables.author = 'Grace & Ada';
+      for (const slide of [first, reused]) {
+        const source = slide.elements.find((el) => el.type === 'text' && el.html.includes('{{var:author}}'));
+        expect(source).toBeDefined();
+        const display = slideWithTemplateFields(deck, slide, new Date(2026, 10, 28)).elements
+          .find((el) => el.id === source!.id);
+        expect(display?.class).not.toContain('placeholder');
+        expect(display).toMatchObject({
+          html: expect.stringMatching(/Grace &amp; Ada<\/span> \| 2026-11-28 \| Optics \| &lt;literal&gt;/),
+        });
+      }
+    } finally {
+      await rm(out, { recursive: true, force: true });
+    }
+  });
+
   it('imports pictures with crops expressed as a source box', () => {
     const { deck } = reference();
     const images = deck.slides[2].elements.filter((el) => el.type === 'image');
@@ -162,6 +283,49 @@ describe('powerpoint importer', () => {
     // whole picture is twice as wide and starts a quarter of it to the left.
     expect([cropped.x, cropped.y, cropped.w, cropped.h]).toEqual([6 * IN, IN, 2 * IN, 2 * IN]);
     expect(cropped.sourceBox).toEqual({ x: -IN, y: -0, w: 4 * IN, h: 2 * IN });
+  });
+
+  it('renders a vector metafile with no external converter on PATH', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'pptx-metafile-'));
+    try {
+      const output = execFileSync(PYTHON, ['-c', String.raw`
+import json
+import struct
+import sys
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image
+from importers.pptx.import_pptx import Importer, Package, Report
+
+# A one-inch metafile drawing a red rectangle with transparent margins.
+records = [
+    struct.pack("<6I", 39, 24, 1, 0, 254, 0),
+    struct.pack("<3I", 37, 12, 1),
+    struct.pack("<2I4i", 43, 24, 10, 10, 90, 90),
+    struct.pack("<5I", 14, 20, 0, 0, 20),
+]
+header = struct.pack("<2I8i4I2H3I4i",
+    1, 88, 0, 0, 100, 100, 0, 0, 2540, 2540, 0x464D4520, 0x10000,
+    88 + sum(map(len, records)), 1 + len(records), 2, 0, 0, 0, 0, 100, 100, 25, 25)
+out = Path(sys.argv[2])
+assets = out / "assets"
+assets.mkdir()
+pkg = Package(Path(sys.argv[1]))
+try:
+    importer = Importer(pkg, out, Report(), 1, (1920, 1080), None)
+    with patch("shutil.which", return_value=None):
+        asset = importer._rasterise_metafile(header + b"".join(records), "mark.emf", assets)
+    assert asset is not None
+    with Image.open(out / asset) as img:
+        img = img.convert("RGBA")
+        print(json.dumps([asset, img.getpixel((144, 144)), img.getpixel((0, 0))]))
+finally:
+    pkg.close()
+`, REFERENCE, dir], { encoding: 'utf8' });
+      expect(JSON.parse(output)).toEqual(['assets/mark.png', [254, 0, 0, 255], [0, 0, 0, 0]]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 
   it('flattens groups through their child coordinate space', () => {

@@ -572,6 +572,7 @@ function buildToolbar(): void {
   };
   const saveEntries = [
     { label: 'Deck…', action: () => void saveAsPresentation() },
+    { label: 'Deck template…', action: () => void saveAsPresentation(true) },
     uploadEntry,
     {
       label: 'Lossy export',
@@ -606,6 +607,7 @@ function buildToolbar(): void {
       label: 'Save and export',
       options: [
         { label: 'Save As…', action: () => void saveAsPresentation() },
+        { label: 'Save as Deck Template…', action: () => void saveAsPresentation(true) },
         uploadEntry,
         { label: 'Export PDF…', action: () => void exportPdf() },
         { label: 'Export Web…', action: () => void exportWeb() },
@@ -1374,21 +1376,21 @@ async function openLocalPresentation(): Promise<void> {
   }
 }
 
-async function saveAsPresentation(): Promise<void> {
+async function saveAsPresentation(template = false): Promise<void> {
   try {
-    const session = await runOperation('Saving a copy…', async (operation) => {
+    const session = await runOperation(template ? 'Saving a template…' : 'Saving a copy…', async (operation) => {
       operation.update('Saving deck.json and theme.css');
       await cssEditor.flush();
       await save();
       operation.update('Waiting for a destination folder');
-      const saved = await window.api.saveDeckAs(operation.id);
-      if (saved) await adopt(saved.dir, saved.deck, operation);
+      const saved = await window.api.saveDeckAs(operation.id, template);
+      if (saved && !template) await adopt(saved.dir, saved.deck, operation);
       return saved;
     });
     if (!session) return;
-    setStatusMessage(`Saved as ${session.dir}`);
+    setStatusMessage(template ? `Saved template to ${session.dir}` : `Saved as ${session.dir}`);
   } catch (err) {
-    setStatusMessage(`Save As failed: ${err instanceof Error ? err.message : err}`);
+    setStatusMessage(`${template ? 'Template save' : 'Save As'} failed: ${err instanceof Error ? err.message : err}`);
   }
 }
 
@@ -1426,6 +1428,7 @@ async function importPresentation(
       `Imported ${result.report.slides} slides, ${result.report.elements} elements` +
         (skipped > 0 ? ` — ${skipped} objects became placeholders` : ''),
     );
+    if (!result.openedInNewWindow && store.get().dir === result.dir) designWorkspace.openImportedSettings();
   } catch (err) {
     setStatusMessage(`Import failed: ${err instanceof Error ? err.message : err}`);
   }
@@ -1446,6 +1449,7 @@ const themePanel = createThemePanel({
   saveThemeCss: (css) => void persistThemeCss(css),
   onThemePreview: (theme) => (theme ? designWorkspace.show(theme) : designWorkspace.hide()),
   onEditLayouts: (layout) => designWorkspace.openLayoutEditor(layout),
+  onEditTemplateVariables: () => void designWorkspace.openVariables(),
   onPreviewSlide: (slide, label) => designWorkspace.previewSlideOnCanvas(slide, label),
   onPreviewThemeDraft: (theme) => designWorkspace.previewThemeDraft(theme),
 });
@@ -1454,7 +1458,7 @@ rail.onSlideActivate = () => {
   designWorkspace.hide();
 };
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
+  if (event.key !== 'Escape' || document.querySelector('.workflow-overlay, .layout-editor-overlay .shape-menu')) return;
   const escaped = designWorkspace.escape();
   if (escaped === 'theme') themePanel.dismiss();
   const dismissedThemeEditor = !escaped && themePanel.dismiss();
@@ -1465,6 +1469,7 @@ document.addEventListener('keydown', (event) => {
   }
 }, true);
 inspector.onEditLayouts = (layout) => designWorkspace.openLayoutEditor(layout);
+inspector.onEditTemplateVariables = () => void designWorkspace.openVariables();
 inspector.onPreviewSlide = (slide, label) => designWorkspace.previewSlideOnCanvas(slide, label);
 /* --- side panel tabs --- */
 
@@ -1885,9 +1890,16 @@ window.api.onAgentSessionState?.((state) => {
 
 // Reopen the deck the main process already has, if any.
 void (async () => {
+  const url = new URL(location.href);
+  const imported = url.searchParams.has('imported');
+  if (imported) {
+    url.searchParams.delete('imported');
+    history.replaceState(history.state, '', url);
+  }
   await runOperation('Opening presentation…', async (operation) => {
     const session = await window.api.getDeck();
     if (session) await adopt(session.dir, session.deck, operation);
   });
   themePanel.refreshSwatches();
+  if (imported) designWorkspace.openImportedSettings();
 })();

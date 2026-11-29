@@ -1,3 +1,4 @@
+import { slideWithTemplateFields } from '@shared/templateFields.js';
 import '../player/player.css';
 import '../player/type.css';
 import '../appChrome.css';
@@ -12,7 +13,7 @@ import { commentThreads, findComment, openThreadCount, type CommentThread } from
 import { slideTitle } from '@shared/deckDigest.js';
 import { resolveState, stepCount } from '@shared/timeline.js';
 import type { PresenceState } from '@shared/collab.js';
-import { EditorStore } from '../editor/store.js';
+import { EditorStore, sameSlideDrawing } from '../editor/store.js';
 import { SlideRail } from '../editor/slideRail.js';
 import { SpeakerNotesDrawer } from '../editor/speakerNotesDrawer.js';
 import { mountComments, setCommentAuthor, setCommentLinks } from '../editor/comments.js';
@@ -113,8 +114,9 @@ class SlideView {
     new ResizeObserver(() => this.fit()).observe(host);
   }
 
-  show(deck: Deck, slide: Slide | undefined): void {
-    if (this.drawn && this.drawn.slide === slide && this.drawn.deck.canvas === deck.canvas) return;
+  show(deck: Deck, source: Slide | undefined): void {
+    const slide = source ? slideWithTemplateFields(deck, source) : undefined;
+    if (this.drawn && slide && sameSlideDrawing(this.drawn.slide, slide) && this.drawn.deck.canvas === deck.canvas) return;
     releasePreviewVideos(this.host);
     this.host.replaceChildren();
     this.stage = null;

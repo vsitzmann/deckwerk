@@ -333,7 +333,12 @@ describe.skipIf(!runnable)('presenting with several presentations open', () => {
     await writeMarkerDeck(alphaDir, 'Alpha', 'ALPHA DECK');
     await writeMarkerDeck(bravoDir, 'Bravo', 'BRAVO DECK');
     await writeFile(keyFile, 'not a real Keynote archive', 'utf8');
-    await installImporterStub(appDir, charlieDir, markerDeck('Charlie', 'CHARLIE IMPORT'));
+    const imported = markerDeck('Charlie', 'CHARLIE IMPORT');
+    imported.slides[0].elements.push({
+      ...imported.slides[0].elements[0], id: 'imported-date', type: 'text',
+      html: '{{date}}', align: 'center', valign: 'middle', class: [], style: {}, y: 700,
+    });
+    await installImporterStub(appDir, charlieDir, imported);
 
     dialogQueue = join(workDir, 'dialogs.json');
     await scriptDialogs();
@@ -424,6 +429,14 @@ describe.skipIf(!runnable)('presenting with several presentations open', () => {
     await alpha.cdp.clickByText('.shape-menu-item', 'Keynote…', 'File → Keynote…');
 
     const charlie = await editorShowing(charlieDir, 'the import did not open in a window');
+    await eventually(
+      () => charlie.cdp.evaluate('document.querySelector(".workflow-dialog h2")?.textContent'),
+      'the imported window did not offer template settings',
+      (title) => title === 'Template settings',
+    );
+    expect(await alpha.cdp.evaluate('Boolean(document.querySelector(".workflow-dialog"))')).toBe(false);
+    expect(await charlie.cdp.evaluate('new URLSearchParams(location.search).has("imported")')).toBe(false);
+    await charlie.cdp.clickByText('.workflow-dialog button', 'Cancel');
     await markerOf(alpha, 'ALPHA DECK', 'the import replaced the deck the author was working on');
     expect(await present(charlie)).toEqual({ marker: 'CHARLIE IMPORT', dir: charlieDir });
   }, 90_000);

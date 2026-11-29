@@ -59,7 +59,7 @@ const IMPORTERS = [
     script: 'importers/pptx/import_pptx.py',
     // Pillow's format plugins are imported by name at runtime; PyMuPDF
     // renders embedded PDF objects and ships MuPDF as package data.
-    collect: ['PIL', 'pymupdf'],
+    collect: ['PIL', 'pymupdf', 'metafile_render', 'pyclipper'],
   },
 ];
 
@@ -68,6 +68,7 @@ for (const importer of IMPORTERS) {
   run(venvExe(process.cwd(), 'pyinstaller'), [
     '--onefile',
     '--name', importer.name,
+    '--paths', 'importers',
     ...importer.collect.flatMap((pkg) => ['--collect-all', pkg]),
     '--distpath', 'build/importers',
     '--workpath', 'build/pyinstaller',

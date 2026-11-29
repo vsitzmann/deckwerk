@@ -3,6 +3,8 @@ import { createReadStream, existsSync, realpathSync, statSync } from 'node:fs';
 import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { type Deck, emptyDeck, parseDeck } from '@shared/deck.js';
+import { getLayoutMaster, isBuiltinLayout, syncSlideWithLayoutMaster } from '@shared/layoutMasters.js';
+import { deckReferencedAssets, isSafeAssetPath, themeReferencedAssets } from '@shared/mediaIndex.js';
 import type { ImportedAsset } from '@shared/ipc.js';
 import {
   capAssetStem, classifyMediaName, CONVERTED_IMAGE_EXTS, importedAssetName, importedVideoExtension, originalAssetCandidates,
@@ -43,7 +45,7 @@ export const REMOTE_STATE_DIR = '.deckwerk-remote';
  * Deliberately a fixed list rather than "strip any dotted suffix", so a deck
  * legitimately named `Q3 2026 v1.2` keeps its `.2`.
  */
-const PRESENTATION_EXTENSIONS = new Set(['.key', '.keynote', '.pptx', '.ppt', '.pdf', '.deck']);
+const PRESENTATION_EXTENSIONS = new Set(['.key', '.keynote', '.pptx', '.ppsx', '.potx', '.ppt', '.pdf', '.deck']);
 
 /**
  * Normalise a path chosen in a save dialog into a deck folder path, dropping a
@@ -209,6 +211,15 @@ export async function createDeck(dir: string, title?: string): Promise<Deck> {
  * talk it was forked from.
  */
 export async function copyDeck(sourceDir: string, targetDir: string): Promise<Deck> {
+  const { source, target } = copyDestination(sourceDir, targetDir);
+  const stayBehind = new Set([...HISTORY_FILES, VERSIONS_DIR, REMOTE_STATE_DIR].map((name) => join(source, name)));
+  await cp(source, target, {
+    recursive: true, force: false, errorOnExist: true, filter: (path) => !stayBehind.has(resolve(path)),
+  });
+  return loadDeck(target);
+}
+
+function copyDestination(sourceDir: string, targetDir: string): { source: string; target: string } {
   const source = resolve(sourceDir);
   const target = resolve(targetDir);
   if (target === source) throw new Error('Choose a different folder for Save As');
@@ -217,11 +228,57 @@ export async function copyDeck(sourceDir: string, targetDir: string): Promise<De
   }
   if (existsSync(target)) throw new Error(`A file or folder already exists at ${target}`);
 
-  const stayBehind = new Set([...HISTORY_FILES, VERSIONS_DIR, REMOTE_STATE_DIR].map((name) => join(source, name)));
-  await cp(source, target, {
-    recursive: true, force: false, errorOnExist: true, filter: (path) => !stayBehind.has(resolve(path)),
-  });
-  return loadDeck(target);
+  return { source, target };
+}
+
+/** Save the design and variable defaults as an independent deck with one starter slide. */
+export async function copyDeckTemplate(
+  sourceDir: string,
+  targetDir: string,
+  onProgress?: (message: string, ratio: number) => void,
+): Promise<Deck> {
+  const { source, target } = copyDestination(sourceDir, targetDir);
+  const deck = await loadDeck(source);
+  resolveAsset(source, deck.theme);
+  const theme = await loadTheme(source, deck.theme);
+  const starter = emptyDeck().slides[0];
+  const firstLayout = deck.slides[0]?.layout;
+  const layout = firstLayout && !isBuiltinLayout(firstLayout) && getLayoutMaster(deck.layoutMasters, firstLayout)
+    ? firstLayout : 'standard';
+  const master = getLayoutMaster(deck.layoutMasters, layout);
+  if (master) syncSlideWithLayoutMaster(starter, layout, master);
+  deck.title = basename(target);
+  deck.slides = [starter];
+  deck.themeHistory = [];
+  deck.theme = 'theme.css';
+
+  const assets = deckReferencedAssets(deck);
+  assets.delete(deck.theme);
+  for (const path of themeReferencedAssets(theme)) assets.add(path);
+  // Reserve the new folder up front so a concurrent save cannot be overwritten.
+  await mkdir(dirname(target), { recursive: true });
+  await mkdir(target);
+  try {
+    await mkdir(join(target, ASSETS_DIR), { recursive: true });
+    await mkdir(join(target, 'edit'));
+    let copied = 0;
+    for (const path of assets) {
+      if (!isSafeAssetPath(path)) throw new Error(`Invalid template asset path: ${path}`);
+      const from = resolveAsset(source, path);
+      const to = resolveAsset(target, path);
+      onProgress?.(`Copying ${basename(path)}`, copied / (assets.size + 2));
+      await mkdir(dirname(to), { recursive: true });
+      await cp(from, to, { dereference: true, force: false, errorOnExist: true });
+      copied += 1;
+    }
+    onProgress?.('Writing the template and theme', copied / (assets.size + 2));
+    await saveTheme(target, deck.theme, theme);
+    await saveDeck(target, deck);
+    return deck;
+  } catch (error) {
+    await rm(target, { recursive: true, force: true }).catch(() => {});
+    throw error;
+  }
 }
 
 export async function loadTheme(dir: string, theme: string): Promise<string> {

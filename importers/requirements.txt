@@ -7,3 +7,5 @@
 keynote-parser==1.14.5.0
 pillow==12.3.0
 pymupdf==1.28.2
+metafile-render==0.2.0
+pyclipper==1.4.0

@@ -1,3 +1,4 @@
+import { slideWithTemplateFields } from '../shared/templateFields.js';
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -119,7 +120,7 @@ export async function measureBuiltTextOverflows(
     const pagePath = join(work, 'built.html');
     await writeFile(
       pagePath,
-      slidesToHtml(slides, deck.canvas, {
+      slidesToHtml(slides.map((slide) => slideWithTemplateFields(deck, slide)), deck.canvas, {
         typeCss: PLAYER_TYPE_CSS,
         // The page sits in a temp folder, so assets and theme.css resolve
         // against the deck itself.

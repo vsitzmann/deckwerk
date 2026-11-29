@@ -1,4 +1,5 @@
-import type { Deck, Slide, SlideElement } from './deck.js';
+import { DATE_FORMATS, type Deck, type Slide, type SlideElement } from './deck.js';
+import { getLayoutMaster, layoutChoices } from './layoutMasters.js';
 
 /**
  * The smallest description of a deck an agent needs before it can act.
@@ -27,6 +28,8 @@ export interface SlideOutline {
   morphDuration: number;
   /** Kept in the deck but stepped over when presenting. */
   skipped: boolean;
+  layout: string;
+  sectionStart?: string;
 }
 
 export interface RoleUsage {
@@ -69,7 +72,28 @@ export function deckOutline(deck: Deck): SlideOutline[] {
     morphFromPrevious: slide.morphFromPrevious ?? false,
     morphDuration: slide.morphDuration ?? 1000,
     skipped: slide.skipped ?? false,
+    layout: slide.layout ?? 'freeform',
+    ...(slide.sectionStart !== undefined ? { sectionStart: slide.sectionStart } : {}),
   }));
+}
+
+export function deckTemplateDigest(deck: Deck) {
+  return {
+    variables: deck.templateVariables,
+    firstSlideNumber: deck.firstSlideNumber,
+    dateFormat: deck.dateFormat,
+    dateFormats: DATE_FORMATS,
+    layouts: layoutChoices(deck.layoutMasters).map(([id, name]) => {
+      const master = getLayoutMaster(deck.layoutMasters, id);
+      return {
+        id,
+        name,
+        startsSection: master?.startsSection ?? false,
+        textSlots: master?.elements.flatMap((element) => element.type === 'text' && element.layoutPlaceholder
+          ? [{ id: element.layoutPlaceholder, prompt: element.html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim() }] : []) ?? [],
+      };
+    }),
+  };
 }
 
 export function deckStyleDigest(deck: Deck): DeckStyleDigest {

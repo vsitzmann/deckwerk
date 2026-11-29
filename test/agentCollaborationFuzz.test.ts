@@ -75,6 +75,7 @@ interface ModelSlide {
   /** Phrases this slide must hold, somewhere in its text. */
   markers: Set<string>;
   notes: string;
+  sectionStart?: string;
   skipped: boolean;
   comments: number;
 }
@@ -93,6 +94,7 @@ class Walk {
   readonly trail: string[] = [];
   private tokens = 0;
   private pages = 0;
+  private templateValues: Record<string, string> = {};
   /** A page the agent last synced, for re-applying it. */
   private lastPage: string | null = null;
   /** HTML regions the fixture starts with; any other SVG fallback is one the walk caused. */
@@ -124,16 +126,27 @@ class Walk {
   /** Adopt the deck as it stands as the model's starting point. */
   async begin(): Promise<void> {
     const deck = await this.ws.deck();
+    this.templateValues = { ...deck.templateVariables };
     for (const slide of deck.slides) {
       for (const element of slide.elements) if (element.type === 'html') this.fixtureRegions.add(element.id);
       this.order.push(slide.id);
       this.slides.set(slide.id, {
-        markers: new Set(), notes: slide.notes, skipped: slide.skipped ?? false, comments: slide.comments?.length ?? 0,
+        markers: new Set(), notes: slide.notes, sectionStart: slide.sectionStart, skipped: slide.skipped ?? false, comments: slide.comments?.length ?? 0,
       });
     }
   }
 
   /* --- the agent ------------------------------------------------------------ */
+
+  async setTemplateValue(): Promise<void> {
+    const name = this.pick(['speaker', 'event']);
+    const value = this.token();
+    this.log(`set template variable ${name} to ${value}`);
+    const route = this.ws.kind === 'hosted' ? [] : ['.'];
+    const result = await this.ws.run('template', 'set', ...route, name, value);
+    this.expect(result.code === 0 && result.json?.status === 'applied', result.stdout + result.stderr);
+    this.templateValues[name] = value;
+  }
 
   /** One section of new content, with the phrases it puts in the deck. */
   section(): { html: string; markers: string[] } {
@@ -184,12 +197,19 @@ class Walk {
   /** `new`, filled in, put somewhere: last, first, or after a slide named by number or id. */
   async addPage(): Promise<void> {
     const count = this.pick([1, 1, 2]);
-    const fresh = Array.from({ length: count }, () => this.section());
-    const start = await this.ws.run('new', '.', '--count', String(count));
+    const layout = this.chance(0.35) ? this.pick(['title', 'standard']) : undefined;
+    const fresh = Array.from({ length: count }, () => {
+      if (!layout) return this.section();
+      const token = this.token();
+      return { html: `<h1 data-layout-slot="title">${this.phrase(token)}</h1>`, markers: [token] };
+    });
+    const start = await this.ws.run('new', '.', '--count', String(count), ...(layout ? ['--layout', layout] : []));
     this.expect(start.code === 0, `new failed: ${start.stderr}`);
     let page = start.stdout;
     for (const section of fresh) {
-      page = page.replace(/<section class="slide" data-placeholder="true">\s*<h1 class="role-title">Title<\/h1>\s*<\/section>/, section.html);
+      page = layout
+        ? page.replace('<h1 data-layout-slot="title"></h1>', () => section.html)
+        : page.replace(/<section class="slide" data-placeholder="true">\s*<h1 class="role-title">Title<\/h1>\s*<\/section>/, () => section.html);
     }
     const where = this.pick(['last', 'last', 'first', 'number', 'id']);
     const anchorIndex = Math.floor(this.next() * this.order.length);
@@ -198,7 +218,7 @@ class Walk {
         : where === 'id' ? this.order[anchorIndex] : null;
     const file = `add-${++this.pages}.html`;
     const watched = after === null && this.ws.saveWatched && this.chance(0.4);
-    this.log(`add ${count} slide${count === 1 ? '' : 's'} (${watched ? 'watched save' : `apply${after === null ? '' : ` --after ${after}`}`})`);
+    this.log(`add ${count} slide${count === 1 ? '' : 's'}${layout ? ` with ${layout} layout` : ''} (${watched ? 'watched save' : `apply${after === null ? '' : ` --after ${after}`}`})`);
     let ids: string[];
     if (watched) {
       const saved = await this.ws.saveWatched!(file, page);
@@ -262,9 +282,9 @@ class Walk {
       for (let move = 0; move < moves; move++) {
         const objects = [...section.querySelectorAll(':scope > [data-element-id]')];
         const texts = [...section.querySelectorAll('[data-text-content]')];
-        const op = this.pick(['retext', 'retext', 'add', 'shape', 'remove', 'restyle', 'build', 'effect', 'effect', 'notes', 'skip']);
+        const op = this.pick(['retext', 'retext', 'add', 'shape', 'remove', 'restyle', 'build', 'effect', 'effect', 'notes', 'skip', 'section']);
         const holding = texts.filter((text) => [...markersOf(id)].some((marker) => text.textContent?.includes(marker)));
-        if (op === 'notes' || op === 'skip') {
+        if (op === 'notes' || op === 'skip' || op === 'section') {
           // What the section carries besides its objects: the notes aside
           // and the skip. The page's version is the one that lands.
           edits.push(this.editSlideState(doc, section, op));
@@ -451,7 +471,7 @@ class Walk {
   }
 
   /** Rewrite a section's notes aside (adding one, or emptying it), or toggle its data-skipped; the model follows. */
-  editSlideState(doc: Document, section: Element, op: 'notes' | 'skip'): string {
+  editSlideState(doc: Document, section: Element, op: 'notes' | 'skip' | 'section'): string {
     const id = section.getAttribute('data-slide-id')!;
     const model = this.slides.get(id)!;
     if (op === 'skip') {
@@ -459,6 +479,16 @@ class Walk {
       else section.setAttribute('data-skipped', 'true');
       model.skipped = section.hasAttribute('data-skipped');
       return `${model.skipped ? 'skip' : 'un-skip'} ${id} on the page`;
+    }
+    if (op === 'section') {
+      if (model.sectionStart !== undefined && this.chance(0.5)) {
+        model.sectionStart = undefined;
+        section.removeAttribute('data-section-start');
+      } else {
+        model.sectionStart = `Section ${this.token()}`;
+        section.setAttribute('data-section-start', model.sectionStart);
+      }
+      return `set section start on ${id} to ${model.sectionStart ?? 'unset'}`;
     }
     let aside = section.querySelector(':scope > aside.notes');
     if (!aside) {
@@ -512,7 +542,7 @@ class Walk {
         markers.add(token);
         edits.push(`retext ${id}`);
       }
-      if (this.chance(0.3)) edits.push(this.editSlideState(doc, section, this.pick(['notes', 'skip'] as const)));
+      if (this.chance(0.3)) edits.push(this.editSlideState(doc, section, this.pick(['notes', 'skip', 'section'] as const)));
     }
     const permuted = this.chance(0.5);
     if (permuted) {
@@ -605,7 +635,7 @@ class Walk {
     this.expect(copied.timeline.length === sourceSlide.timeline.length,
       `the copy of ${sourceId} has ${copied.timeline.length} build steps, the slide ${sourceSlide.timeline.length}`);
     this.order.splice(after === null ? this.order.length : anchorIndex + 1, 0, id);
-    this.slides.set(id, { markers: new Set(markers), notes: source.notes, skipped: source.skipped, comments: 0 });
+    this.slides.set(id, { markers: new Set(markers), notes: source.notes, sectionStart: source.sectionStart, skipped: source.skipped, comments: 0 });
     this.lastPage = file;
   }
 
@@ -892,6 +922,9 @@ class Walk {
   /** Every oracle, against the deck as it now stands. */
   async check(): Promise<void> {
     const deck = await this.ws.deck();
+    this.expect(Object.keys(deck.templateVariables).length === Object.keys(this.templateValues).length
+      && Object.entries(this.templateValues).every(([name, value]) => deck.templateVariables[name] === value),
+    'template variables differ from the model');
     const ids = deck.slides.map((slide) => slide.id);
     this.expect(ids.join() === this.order.join(), `slide order\n  model: [${this.order}]\n  deck:  [${ids}]`);
     const errors = validateDeckIntegrity(deck, (src) => existsSync(join(this.ws.deckDir, src)));
@@ -907,6 +940,7 @@ class Walk {
         this.expect(text.includes(marker), `slide ${slide.id} lost "${marker}": ${text.slice(0, 300)}`);
       }
       this.expect(slide.notes === model.notes, `slide ${slide.id} notes: "${slide.notes}", expected "${model.notes}"`);
+      this.expect(slide.sectionStart === model.sectionStart, `slide ${slide.id} section: ${slide.sectionStart}, expected ${model.sectionStart}`);
       this.expect((slide.skipped ?? false) === model.skipped, `slide ${slide.id} skipped: ${slide.skipped}, expected ${model.skipped}`);
       this.expect((slide.comments?.length ?? 0) === model.comments,
         `slide ${slide.id} has ${slide.comments?.length ?? 0} comments, expected ${model.comments}`);
@@ -937,7 +971,9 @@ function plainText(slide: Slide): string {
 }
 
 function sameDeck(left: Deck, right: Deck): boolean {
-  return left.slides.length === right.slides.length
+  return JSON.stringify(left.templateVariables) === JSON.stringify(right.templateVariables)
+    && left.dateFormat === right.dateFormat
+    && left.slides.length === right.slides.length
     && left.slides.every((slide, index) => slide.id === right.slides[index].id && sameSlideContent(slide, right.slides[index]));
 }
 
@@ -950,11 +986,11 @@ function diffDecks(left: Deck, right: Deck): string {
 }
 
 const MOVES: Record<WorkspaceKind, Array<[keyof Walk & string, number]>> = {
-  offline: [['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3]],
-  desktop: [['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3]],
+  offline: [['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3], ['setTemplateValue', 2]],
+  desktop: [['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3], ['setTemplateValue', 2]],
   hosted: [
     ['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3],
-    ['raceAPerson', 2], ['rewriteDeckJson', 2],
+    ['raceAPerson', 2], ['rewriteDeckJson', 2], ['setTemplateValue', 2],
   ],
 };
 

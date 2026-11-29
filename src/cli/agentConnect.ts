@@ -28,7 +28,7 @@ import { applyOpsLenient } from '@shared/collabApply.js';
 import { parseDeck, type Deck, type Slide } from '@shared/deck.js';
 import { diffDecks } from '@shared/deckDiff.js';
 import { renameRetiredFields } from '@shared/fieldAliases.js';
-import { adoptAuthoredIds, describeHtmlSync, insertionAnchor, stampPage, type PageStamp } from '@shared/htmlSlides.js';
+import { adoptAuthoredIds, describeHtmlSync, insertionAnchor, isBlankLayoutStarter, stampPage, type PageStamp } from '@shared/htmlSlides.js';
 import { SPEAKER_NOTES_FILE, applySpeakerNotes, serializeSpeakerNotes } from '@shared/speakerNotes.js';
 import { AGENT_GUIDE_FILE, AGENT_GUIDE_MARKER, renderAgentGuide } from '../main/agentGuide.js';
 import { agentRuntimePaths, atomicJson, deckRevision, replaceFileAtomically } from '../main/agentRuntime.js';
@@ -1397,8 +1397,8 @@ function isUntouchedBlankPage(html: string): boolean {
   const body = html.slice(bodyAt >= 0 ? bodyAt : 0);
   const sections = [...body.matchAll(/<section\b([^>]*)>([\s\S]*?)<\/section>/gi)];
   if (sections.length === 0) return false;
-  return sections.every(([, attrs, inner]) => !/data-slide-id=/.test(attrs)
-    && inner.trim() === '<h1 class="role-title">Title</h1>');
+  return sections.every(([, attrs, inner]) => isBlankLayoutStarter(attrs, `${inner}</section>`)
+    || (!/data-slide-id=/.test(attrs) && inner.trim() === '<h1 class="role-title">Title</h1>'));
 }
 
 function serializeDeck(deck: Deck): string {

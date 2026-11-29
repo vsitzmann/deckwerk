@@ -23,8 +23,6 @@ module.exports = async function assertImporterFresh(context) {
   for (const importer of IMPORTERS) {
     const binaryName = process.platform === 'win32' ? `${importer.binary}.exe` : importer.binary;
     const binary = join(root, 'build/importers', binaryName);
-    const source = join(root, importer.source);
-
     let binaryStat;
     try {
       binaryStat = statSync(binary);
@@ -33,11 +31,13 @@ module.exports = async function assertImporterFresh(context) {
         `${importer.label} importer binary is missing (${binary}). Run: npm run build:importer`,
       );
     }
-    if (binaryStat.mtimeMs < statSync(source).mtimeMs) {
-      throw new Error(
-        `${importer.label} importer binary is older than ${importer.source} — it was frozen ` +
-        `from outdated source and would ship broken imports. Run: npm run build:importer`,
-      );
+    for (const source of [importer.source, 'importers/template_prompts.py']) {
+      if (binaryStat.mtimeMs < statSync(join(root, source)).mtimeMs) {
+        throw new Error(
+          `${importer.label} importer binary is older than ${source} — it was frozen ` +
+          `from outdated source and would ship broken imports. Run: npm run build:importer`,
+        );
+      }
     }
   }
 };

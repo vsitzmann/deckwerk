@@ -1,7 +1,7 @@
 import { codeTypeSection } from './codeInspector.js';
 import {
   MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, STROKE_DASHES, STROKE_STYLES, videoSpeed, type Deck, type MediaEffect, type ShapeEl, type Slide, type SlideElement, type StrokeDash,
-  type StrokeStyle,
+  type StrokeStyle, type TextEl,
 } from '@shared/deck.js';
 import { braceDepthOf } from '@shared/brace.js';
 import { flipElement, normalizeDegrees, type FlipAxis } from '@shared/flip.js';
@@ -30,8 +30,8 @@ import type {
 } from './canvas.js';
 import { type AlignMode, alignElements } from './align.js';
 import { sameDeckDrawing, type EditorStore } from './store.js';
-import { LAYOUT_LABELS, applySlideLayout, type SlideLayout } from './slideLayouts.js';
-import { elementFollowsLayout, layoutGeometryFor, realignElementToLayout } from '@shared/layoutMasters.js';
+import { applySlideLayout, type SlideLayout } from './slideLayouts.js';
+import { elementFollowsLayout, isBuiltinLayout, layoutChoices, layoutGeometryFor, layoutMaster, realignElementToLayout } from '@shared/layoutMasters.js';
 import { MorphPanel } from './morphPanel.js';
 import { fontFamilyField, primaryFamily } from './fontPicker.js';
 import {
@@ -191,9 +191,8 @@ export class Inspector {
   onApplyTextSelectionFontFamily?: (value: string) => boolean;
   onApplyTextSelectionFontSize?: (value: number) => boolean;
   /**
-   * This inspector edits layout masters. A master carries no type scale (see
-   * layoutMasters.ts), so its size field is shown for what a placeholder
-   * inherits and cannot be typed into: the deck's sizes live in the theme.
+   * This inspector is inside the layout editor. Built-in title and body
+   * slots inherit the deck's sizes, so their size controls stay read-only.
    */
   editsLayoutMasters = false;
   /** Apply spacing after only the paragraphs covered by the live text selection. */
@@ -280,8 +279,9 @@ export class Inspector {
   private renderAfterTyping = false;
   private morphHost = document.createElement('section');
   private morphPanel: MorphPanel;
-  /** Enter the dedicated editor for the three fixed layout masters. */
+  /** Enter the dedicated layout editor. */
   onEditLayouts?: (layout: SlideLayout) => void;
+  onEditTemplateVariables?: () => void;
   /** Show a dry-run slide on the canvas in place of the real one; `null` clears it. */
   onPreviewSlide?: (slide: Slide | null, label: string) => void;
 
@@ -625,7 +625,7 @@ export class Inspector {
       mixed.disabled = true;
       layoutSelect.appendChild(mixed);
     }
-    for (const [value, label] of LAYOUT_LABELS) {
+    for (const [value, label] of layoutChoices(this.store.get().deck.layoutMasters)) {
       const option = document.createElement('option');
       option.value = value;
       option.textContent = label;
@@ -657,14 +657,36 @@ export class Inspector {
     layout.append(layoutLabel, layoutSelect);
     section.content.appendChild(layout);
 
+    if (this.onEditTemplateVariables) {
+      section.content.appendChild(button('Template settings…', this.onEditTemplateVariables, 'panel-action'));
+    }
+
+    if (!this.editsLayoutMasters && slides.length === 1) {
+      const field = document.createElement('label');
+      field.className = 'field';
+      const caption = document.createElement('span');
+      caption.textContent = 'Start named section';
+      const input = document.createElement('input');
+      input.type = 'text';
+      input.value = slides[0].sectionStart ?? '';
+      input.placeholder = 'Section name';
+      input.addEventListener('change', () => {
+        this.store.commit((deck) => {
+          const slide = deck.slides.find(({ id }) => id === slides[0].id);
+          if (slide) slide.sectionStart = input.value.trim() || undefined;
+        }, { label: 'Set section name' });
+      });
+      field.append(caption, input);
+      section.content.appendChild(field);
+    }
+
     const masters = this.store.get().deck.layoutMasters;
     const backgroundValues = slides.map((slide) => (
       slide.layoutBackgroundInherited ? null : slide.background.color ?? null
     ));
     const backgrounds = sharedValue(backgroundValues);
     const inheritedBackground = sharedValue(slides.map((slide) => {
-      const layoutName = (slide.layout ?? 'freeform') as SlideLayout;
-      return masters?.[layoutName].background.color
+      return (masters ? layoutMaster(this.store.get().deck, slide.layout ?? 'freeform').background.color : null)
         ?? this.store.get().deck.themeStyle?.colors.background
         ?? null;
     }));
@@ -675,9 +697,8 @@ export class Inspector {
         this.store.commit((next) => {
           for (const slide of next.slides) {
             if (!selectedIds.has(slide.id)) continue;
-            const layoutName = (slide.layout ?? 'freeform') as SlideLayout;
             if (value === null && next.layoutMasters) {
-              slide.background = structuredClone(next.layoutMasters[layoutName].background);
+              slide.background = structuredClone(layoutMaster(next, slide.layout ?? 'freeform').background);
               slide.layoutBackgroundInherited = true;
             } else {
               slide.background = { color: value, image: null };
@@ -1752,7 +1773,7 @@ export class Inspector {
       },
     );
     if (sizes.mixed || inheritedSizesDiffer) sizeField.querySelector('input')!.placeholder = 'Mixed';
-    if (this.editsLayoutMasters) lockSizeToTheme(sizeField);
+    if (this.editsLayoutMasters && this.store.slide?.id && isLegacyLayoutSlot(this.store.slide.id, texts)) lockSizeToTheme(sizeField);
     wrap.appendChild(sizeField);
 
     const weights = sharedValue(texts.map((text) => {
@@ -2293,7 +2314,7 @@ export class Inspector {
           fontSizeField.appendChild(status);
         }
         fontMetrics.appendChild(fontSizeField);
-        if (this.editsLayoutMasters) lockSizeToTheme(fontSizeField);
+        if (this.editsLayoutMasters && this.store.slide?.id && isLegacyLayoutSlot(this.store.slide.id, [el])) lockSizeToTheme(fontSizeField);
         fontMetrics.appendChild(optionalNumberField(
           'Font weight',
           displayedWeight,
@@ -4185,4 +4206,9 @@ function sharedValue<T>(values: T[]): { mixed: boolean; value: T | null } {
   if (values.length === 0) return { mixed: false, value: null };
   const mixed = !values.every((value) => Object.is(value, values[0]));
   return { mixed, value: mixed ? null : values[0] };
+}
+
+function isLegacyLayoutSlot(layout: string, texts: TextEl[]): boolean {
+  return isBuiltinLayout(layout) && texts.some((element) =>
+    element.layoutPlaceholder === 'title' || element.layoutPlaceholder === 'body');
 }

@@ -784,7 +784,7 @@ class Reference:
         KN.PlaceholderArchive holding nothing else. They imported as a bare
         U+FFFC: a box showing only that character, bottom right on every slide."""
         deck = self.deck
-        slide = self.slide("slide-number-fields", "Slide-number fields are dropped; other fields stay marked")
+        slide = self.slide("slide-number-fields", "Slide-number fields stay dynamic; unknown fields stay marked")
         small = deck.para_style(24, "HelveticaNeue", colour="#888888")
         body = deck.para_style(48, "HelveticaNeue")
         # The theme's slide-number placeholder, bottom right.
@@ -802,6 +802,8 @@ class Reference:
         slide.text_box(geometry(95, 400, 800, 80), Storage(
             text, paras=[(0, body)], attachments=[(text.index("\ufffc"), slide.number_field("kKindPageCount"))]),
             self.plain)
+        slide.text_box(geometry(95, 600, 800, 80), Storage(
+            "<Author Name> | <Date> [ordinary text]", paras=[(0, body)]), self.plain)
 
 
 def main() -> None:

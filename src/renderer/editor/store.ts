@@ -1,3 +1,4 @@
+import { detachSlideLayout, getLayoutMaster, isBuiltinLayout } from '@shared/layoutMasters.js';
 import type { Deck, Slide, SlideElement } from '@shared/deck.js';
 import { DeckSchema, NEW_MEDIA_FIT, SlideSchema, parseDeck } from '@shared/deck.js';
 import { renameRetiredFields } from '@shared/fieldAliases.js';
@@ -1577,6 +1578,10 @@ async function pasteFragment(
     for (const slide of slides) remapSlideIds(slide);
     const at = store.get().slideIndex + 1;
     store.commit((deck) => {
+      for (const slide of slides) {
+        if (slide.layout && !isBuiltinLayout(slide.layout)
+          && (crossDeck || !getLayoutMaster(deck.layoutMasters, slide.layout))) detachSlideLayout(slide);
+      }
       deck.slides.splice(at, 0, ...slides);
     }, { label: slides.length === 1 ? 'Paste slide' : `Paste ${slides.length} slides` });
     store.selectSlide(at + slides.length - 1);

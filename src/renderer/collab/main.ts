@@ -229,7 +229,13 @@ async function fetchServerConfig(deck?: string | null): Promise<ServerConfig> {
 
 /* --- deck selection -------------------------------------------------------- */
 
-const deckId = new URLSearchParams(location.search).get('deck');
+const deckUrl = new URL(location.href);
+const deckId = deckUrl.searchParams.get('deck');
+let importSettingsPending = deckUrl.searchParams.has('imported');
+if (importSettingsPending) {
+  deckUrl.searchParams.delete('imported');
+  history.replaceState(history.state, '', deckUrl);
+}
 // A phone opens a deck in the phone client, unless its person chose this editor.
 if (deckId && wantsMobileShell()) {
   location.replace(shellUrl('mobile'));
@@ -631,6 +637,7 @@ const themePanel = createThemePanel({
   saveThemeCss: (css) => bridge.sendTheme(css),
   onThemePreview: (theme) => (theme ? designWorkspace.show(theme) : designWorkspace.hide()),
   onEditLayouts: (layout) => designWorkspace.openLayoutEditor(layout),
+  onEditTemplateVariables: () => void designWorkspace.openVariables(),
   onPreviewSlide: (slide, label) => designWorkspace.previewSlideOnCanvas(slide, label),
   onPreviewThemeDraft: (theme) => designWorkspace.previewThemeDraft(theme),
 });
@@ -639,7 +646,7 @@ rail.onSlideActivate = () => {
   designWorkspace.hide();
 };
 document.addEventListener('keydown', (event) => {
-  if (event.key !== 'Escape') return;
+  if (event.key !== 'Escape' || document.querySelector('.workflow-overlay, .layout-editor-overlay .shape-menu')) return;
   // Escape in the toolbar's name field cancels the rename, and only that.
   if (deckNameField?.editing()) return;
   const escaped = designWorkspace.escape();
@@ -652,6 +659,7 @@ document.addEventListener('keydown', (event) => {
   }
 }, true);
 inspector.onEditLayouts = (layout) => designWorkspace.openLayoutEditor(layout);
+inspector.onEditTemplateVariables = () => void designWorkspace.openVariables();
 inspector.onPreviewSlide = (slide, label) => designWorkspace.previewSlideOnCanvas(slide, label);
 el('themePanel').appendChild(themePanel.element);
 el('themePanel').classList.add('theme-panel');
@@ -740,6 +748,10 @@ const bridge = new CollabBridge(wsUrl, undefined, {
     document.documentElement.dataset.collabWelcomes = String(Number(document.documentElement.dataset.collabWelcomes ?? 0) + 1);
     startOffline();
     offline?.deckChanged();
+    if (importSettingsPending) {
+      importSettingsPending = false;
+      designWorkspace.openImportedSettings();
+    }
   },
   onDeckReplaced: (deck, label, options) => {
     store.applyRemote(deck, label, options);

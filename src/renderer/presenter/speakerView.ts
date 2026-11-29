@@ -1,3 +1,4 @@
+import { slideWithTemplateFields } from '@shared/templateFields.js';
 import type { Deck } from '@shared/deck.js';
 import type { PresentationCommand, PresentationState } from '@shared/ipc.js';
 import { resolveState } from '@shared/timeline.js';
@@ -182,10 +183,10 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
     releasePreviewVideos(target);
     target.replaceChildren();
     const slide = deck?.slides[slideIndex];
-    if (!slide) return;
+    if (!deck || !slide) return;
     const stage = document.createElement('div');
     stage.className = 'stage';
-    stage.appendChild(renderSlide(slide, { resolveSrc, mediaPreload: 'metadata', deferVideoSrc: true }));
+    stage.appendChild(renderSlide(slideWithTemplateFields(deck, slide), { resolveSrc, mediaPreload: 'metadata', deferVideoSrc: true }));
     target.appendChild(stage);
     applyStaticSlideState(stage, slide, resolveState(slide, step));
     const bounds = target.getBoundingClientRect();

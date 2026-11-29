@@ -112,8 +112,8 @@ const api = {
     ipcRenderer.invoke(IPC.deckSave, dir, deck),
   syncDeckSnapshot: (snapshot: DeckSessionSnapshot): Promise<void> =>
     ipcRenderer.invoke(IPC.deckSyncSnapshot, snapshot),
-  saveDeckAs: (operationId?: string): Promise<DeckSession | null> =>
-    ipcRenderer.invoke(IPC.deckSaveAs, operationId),
+  saveDeckAs: (operationId?: string, template = false): Promise<DeckSession | null> =>
+    ipcRenderer.invoke(IPC.deckSaveAs, operationId, template),
   loadDeckHistory: (dir: string): Promise<DeckHistorySession> =>
     ipcRenderer.invoke(IPC.deckHistoryLoad, dir),
   saveDeckHistory: (dir: string, history: DeckHistoryDocument): Promise<void> =>

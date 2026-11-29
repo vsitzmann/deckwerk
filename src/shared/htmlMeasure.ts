@@ -1,6 +1,6 @@
 import { renameRetiredDataAttributes } from './fieldAliases.js';
 import {
-  AUTHORING_LISTS_ATTRIBUTE, authoringCss, authoringListStyle, KATEX_PAGE_HTML,
+  AUTHORING_LISTS_ATTRIBUTE, authoringCss, authoringListStyle, isBlankLayoutStarter, KATEX_PAGE_HTML,
   type MeasuredNode, type MeasuredSlide,
 } from './htmlSlides.js';
 
@@ -47,7 +47,13 @@ export function authoringPageHtml(input: AuthoringPage): string {
   // Retired `data-*` spellings are canonicalised here, on the way into the
   // page, because `measureSlides` is stringified into that page and cannot
   // import the alias table.
-  const page = { ...input, authored: renameRetiredDataAttributes(input.authored) };
+  // Classify unfilled layout sections before the HTML parser normalizes the
+  // markup. ID write-back uses the same check on the source file.
+  const authored = renameRetiredDataAttributes(input.authored).replace(/<section\b[^>]*>/gi, (tag, at: number, html: string) =>
+    isBlankLayoutStarter(tag, html.slice(at + tag.length))
+      ? `${tag.slice(0, -1)} data-deckwerk-empty-layout-starter>`
+      : tag);
+  const page = { ...input, authored };
   if (/<html[\s>]/i.test(page.authored)) {
     const structured = withStructuralCss(withBase(page.authored, page.base), page);
     const linkedTheme = themeLink(page.themeHref).test(structured);
@@ -606,6 +612,7 @@ export function measureSlides(doc: Document): MeasuredSlide[] {
   // into the headless compile page, where no module import can be reached.
   // Mirrors isPristinePlaceholder in htmlSlides.ts.
   const pristinePlaceholder = (root: HTMLElement): boolean => {
+    if (root.hasAttribute('data-deckwerk-empty-layout-starter')) return true;
     if (root.dataset.placeholder !== 'true' || root.hasAttribute('data-slide-id')) return false;
     const children = [...root.children];
     return children.length === 1
@@ -2105,9 +2112,19 @@ export function measureSlides(doc: Document): MeasuredSlide[] {
       warnings.push(`${where}the slide's CSS background is a layered or gradient paint the deck background `
         + 'cannot hold, so it was kept as an HTML fallback behind the slide\'s objects.');
     }
+    let hiddenLayoutObjects: string[] | undefined;
+    if (root.dataset.hiddenLayoutObjects) {
+      try {
+        const ids: unknown = JSON.parse(root.dataset.hiddenLayoutObjects);
+        if (Array.isArray(ids) && ids.every((id) => typeof id === 'string' && id)) hiddenLayoutObjects = ids;
+      } catch { /* Ignore malformed optional layout metadata. */ }
+    }
     return {
       id: root.dataset.slideId ?? null,
+      hiddenLayoutObjects,
+      exportedCustomLayout: root.dataset.exportedCustomLayout === 'true',
       name: root.dataset.name ?? '',
+      ...(root.dataset.sectionStart !== undefined ? { sectionStart: root.dataset.sectionStart } : {}),
       notes: stateOf(root, 'notes') ?? root.dataset.notes ?? '',
       ...(stateOf(root, 'notes') === undefined && root.dataset.notes === undefined ? { notesAbsent: true } : {}),
       ...(root.dataset.skipped !== undefined

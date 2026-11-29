@@ -52,6 +52,7 @@ import {
   createDeck,
   deckFolderPath,
   copyDeck,
+  copyDeckTemplate,
   derivedAssetPath,
   importAsset,
   importImageBuffer,
@@ -402,6 +403,7 @@ function openDeckForRequester(
   dir: string,
   deck: Deck,
   event: IpcMainInvokeEvent,
+  editorQuery = '',
 ): DeckSession | null {
   // One document, one window. Two windows on one folder would be two debounced
   // whole-file writers racing each other over the same deck.json, so a deck
@@ -415,7 +417,7 @@ function openDeckForRequester(
   if (isEmptyEditor(state)) return openSession(state, dir, deck, event);
   const source = state.editor;
   const opened = createEditorState(
-    '',
+    editorQuery,
     source.isDestroyed() ? undefined : cascadedEditorBounds(source),
   );
   setSession(opened, dir, deck);
@@ -989,17 +991,23 @@ function registerHandlers(): void {
     }
   });
 
-  ipcMain.handle(IPC.deckSaveAs, async (event, operationId?: string): Promise<DeckSession | null> => {
+  ipcMain.handle(IPC.deckSaveAs, async (event, operationId?: string, template = false): Promise<DeckSession | null> => {
     const s = requireSession(event);
     const target = await showSaveDialog({
-      title: 'Save deck as',
-      buttonLabel: 'Save As',
-      defaultPath: basename(s.dir),
+      title: template ? 'Save deck template' : 'Save deck as',
+      buttonLabel: template ? 'Save Template' : 'Save As',
+      defaultPath: template ? `${basename(s.dir)} Template` : basename(s.dir),
       properties: ['createDirectory'],
     });
     if (target.canceled || !target.filePath) return null;
     const dir = deckFolderPath(target.filePath);
 
+    if (template) {
+      reportOperation(event, operationId, `Preparing template ${basename(dir)}`);
+      const deck = await copyDeckTemplate(s.dir, dir, (message, ratio) =>
+        reportOperation(event, operationId, message, ratio));
+      return { dir, deck };
+    }
     reportOperation(event, operationId, `Copying deck to ${basename(dir)}`);
     const deck = await copyDeck(s.dir, dir);
     reportOperation(event, operationId, 'Opening the saved copy', 0.8);
@@ -1429,7 +1437,7 @@ function registerHandlers(): void {
       reportOperation(event, operationId, message, ratio === null ? null : ratio * conversionShare);
     });
     reportOperation(event, operationId, 'Opening the imported presentation', conversionShare);
-    const adopted = openDeckForRequester(requireOwner(event), result.dir, result.deck, event);
+    const adopted = openDeckForRequester(requireOwner(event), result.dir, result.deck, event, '?imported=1');
     // A window that already held a presentation keeps it; the import went to
     // a window of its own, so the asking renderer must not adopt the deck.
     return { ...result, openedInNewWindow: adopted === null };

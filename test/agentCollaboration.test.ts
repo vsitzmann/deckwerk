@@ -4,6 +4,8 @@ import { appendFile, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { runAgentCli } from '../src/cli/agentCli.js';
+import { slideWithTemplateFields } from '../src/shared/templateFields.js';
+import { defaultLayoutMasters } from '../src/shared/layoutMasters.js';
 import { loadDeck } from '../src/main/deckStore.js';
 import { validateDeckIntegrity } from '../src/shared/agent.js';
 import { sameSlideContent } from '../src/shared/htmlSlides.js';
@@ -460,6 +462,79 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     expect(await order()).toEqual([
       'opening', 'closing', 'builds', 'media', 'details', 'agenda', 'empty', 'review', swapped.changes.inserted[0],
     ]);
+  });
+
+  it('round-trips a custom layout, section start and template fields', async () => {
+    const workspace = await open(kind);
+    const layoutMasters = defaultLayoutMasters();
+    layoutMasters['template-demo'] = { ...layoutMasters.standard, name: 'Demo template' };
+    if (workspace.human) {
+      await workspace.human.edit('Install template', (deck) => {
+        deck.layoutMasters = layoutMasters;
+        deck.templateVariables = { speaker: 'Ada' };
+      });
+    } else {
+      const file = join(workspace.dir, 'install-template.json');
+      await writeFile(file, JSON.stringify({ version: 1, label: 'Install template', operations: [
+        { op: 'updateDeck', layoutMasters, templateVariables: { speaker: 'Ada' } },
+      ] }));
+      const result = await workspace.run('transaction', 'apply', '.', file);
+      expect(result.code, result.stderr).toBe(0);
+    }
+
+    const context = await until(async () => {
+      const result = await workspace.run('context');
+      return result.json?.template?.layouts.some((layout: { id: string }) => layout.id === 'template-demo')
+        ? result : null;
+    }, 'the template to appear in context');
+    expect(context.json?.template).toMatchObject({
+      dateFormat: 'iso',
+      layouts: expect.arrayContaining([expect.objectContaining({
+        id: 'template-demo', name: 'Demo template',
+        textSlots: expect.arrayContaining([expect.objectContaining({ id: 'title' })]),
+      })]),
+    });
+    const templateArgs = (action: string, ...args: string[]) =>
+      workspace.run('template', action, ...(kind === 'hosted' ? [] : ['.']), ...args);
+    expect((await templateArgs('set', 'speaker', 'Grace')).json).toMatchObject({ status: 'applied' });
+    expect((await templateArgs('set', 'event', 'Seminar')).json).toMatchObject({ status: 'applied' });
+    expect((await templateArgs('date-format', 'dmy')).json).toMatchObject({ status: 'applied' });
+
+    const invalid = await workspace.run('new', '.', '--layout', 'missing-layout');
+    expect(invalid.code).not.toBe(0);
+    expect(invalid.stderr).toContain('template-demo');
+    const starter = await workspace.run('new', '.', '--layout', 'template-demo', '--count', '2');
+    expect(starter.code, starter.stderr).toBe(0);
+    expect(starter.stdout.match(/data-layout="template-demo"/g)).toHaveLength(2);
+    expect(starter.stdout).toContain('<p data-layout-slot="body"></p>');
+    const page = starter.stdout
+      .replace('<h1 data-layout-slot="title"></h1>', () =>
+        '<h1 data-layout-slot="title">{{section}} — {{var:speaker}} — {{slideNumber}} — {{date}}</h1>')
+      .replace('data-layout="template-demo"', 'data-layout="template-demo" data-section-start="Methods &amp; Results"')
+      .replaceAll(/data-layout-slot="([^"]+)"/g, "data-layout-slot='$1'");
+    await workspace.write('template.html', page);
+    const { inserted } = landed(await apply(workspace, 'template.html', '--after', '0'), workspace).changes;
+    expect(inserted).toHaveLength(1);
+    const [id] = inserted;
+    const stamped = await workspace.read('template.html');
+    expect(sectionIds(stamped)).toEqual([id, null]);
+    await workspace.write('template.html', stamped.replace('<body>', '<body>\n<!-- Resaved setup -->'));
+    expect(landed(await apply(workspace, 'template.html'), workspace).changes.inserted).toEqual([]);
+    let deck = await workspace.deck();
+    const slide = slideById(deck, id);
+    expect(slide.layout).toBe('template-demo');
+    expect(slide.sectionStart).toBe('Methods & Results');
+    expect(plainText(slide)).toContain('{{var:speaker}}');
+    expect(deck.templateVariables).toEqual({ speaker: 'Grace', event: 'Seminar' });
+    expect(plainText(slideWithTemplateFields(deck, slide, new Date(2026, 10, 23))))
+      .toContain('Methods &amp; Results — Grace — 1 — 23.11.2026');
+    const exported = await exportPage(workspace, id);
+    expect(exported).toContain('data-layout="template-demo"');
+    expect(exported).toContain('data-section-start="Methods &amp; Results"');
+    await workspace.write('template-inspect.html', exported.replace('{{var:speaker}}', 'Presenter {{var:speaker}}'));
+    expect(landed(await apply(workspace, 'template-inspect.html'), workspace).changes.replaced).toEqual([id]);
+    deck = await workspace.deck();
+    expect(plainText(slideById(deck, id))).toContain('Presenter {{var:speaker}}');
   });
 
   // A page carried neither a slide's speaker notes nor its skip, so a slide

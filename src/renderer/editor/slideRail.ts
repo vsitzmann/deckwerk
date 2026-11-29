@@ -1,11 +1,12 @@
+import { slideWithTemplateFields } from '@shared/templateFields.js';
 import { openContextMenu } from './contextMenuPlacement.js';
 import { makeId } from '@shared/geometry.js';
 import { recoverPreviewFrames } from '../player/previewFrameRecovery.js';
 import { freezePreviewVideos, releasePreviewVideos } from '../player/previewPoster.js';
 import { renderElement, renderSlide, type RenderOptions } from '../player/render.js';
 import { applyDeckThemeToNewSlide } from '@shared/themes.js';
-import { LAYOUT_LABELS_BY_ID } from './layoutPreview.js';
-import { LAYOUT_LABELS, applySlideLayout, type SlideLayout } from './slideLayouts.js';
+import { getLayoutMaster, isBuiltinLayout, layoutChoices, layoutName } from '@shared/layoutMasters.js';
+import { applySlideLayout, type SlideLayout } from './slideLayouts.js';
 import { openComments } from './comments.js';
 import { openThreadCount } from '@shared/comments.js';
 import type { Deck, Slide } from '@shared/deck.js';
@@ -160,6 +161,18 @@ export class SlideRail {
    * every <video> in the rail on every edit — none of which had loaded a frame
    * yet, so the previews went black.
    */
+  private fieldPreview: { source: Deck; display: Deck } | null = null;
+
+  private deckForPreviews(source: Deck): Deck {
+    if (this.fieldPreview?.source === source) return this.fieldPreview.display;
+    const date = new Date();
+    const slides = source.slides.map((slide) => slideWithTemplateFields(source, slide, date));
+    const display = slides.some((slide, index) => slide !== source.slides[index])
+      ? { ...source, slides } : source;
+    this.fieldPreview = { source, display };
+    return display;
+  }
+
   private thumbCache = new Map<unknown, HTMLElement>();
   /**
    * Runs of consecutive hidden slides the user has expanded, keyed by the id
@@ -253,8 +266,8 @@ export class SlideRail {
    * change only needs the highlight moved.
    */
   private onStoreChange(): void {
-    const { deck, slideIndex, slideSelection } = this.store.get();
-    const activeSlide = deck.slides[slideIndex];
+    const { deck: source, slideIndex, slideSelection } = this.store.get();
+    const activeSlide = source.slides[slideIndex];
     if (
       this.collapsedActiveSlideId !== null
       && (activeSlide?.id !== this.collapsedActiveSlideId || !activeSlide.skipped)
@@ -269,7 +282,10 @@ export class SlideRail {
       this.highlight(slideIndex, slideSelection);
       return;
     }
-    if (deck.slides === this.renderedSlides || this.redrawInPlace(deck)) {
+    const previousMasters = this.fieldPreview?.source.layoutMasters;
+    const deck = this.deckForPreviews(source);
+    if (previousMasters !== source.layoutMasters) this.rowCache.clear();
+    else if (deck.slides === this.renderedSlides || this.redrawInPlace(deck)) {
       this.highlight(slideIndex, slideSelection);
       return;
     }
@@ -387,7 +403,8 @@ export class SlideRail {
   }
 
   render(): void {
-    const { deck, slideIndex, slideSelection } = this.store.get();
+    const { deck: source, slideIndex, slideSelection } = this.store.get();
+    const deck = this.deckForPreviews(source);
     this.renderedSlides = deck.slides;
     this.highlightedSlideIndex = slideIndex;
     this.highlightedSelection = new Set(slideSelection);
@@ -817,7 +834,7 @@ export class SlideRail {
       const design = document.createElement('span');
       design.className = 'rail-design-label';
       const ownGround = slide.background.color !== null || slide.background.image !== null;
-      design.textContent = `${LAYOUT_LABELS_BY_ID[(slide.layout ?? 'freeform') as keyof typeof LAYOUT_LABELS_BY_ID]}${ownGround ? ' · own background' : ''}`;
+      design.textContent = `${layoutName(slide.layout ?? 'freeform', deck.layoutMasters)}${ownGround ? ' · own background' : ''}`;
       item.appendChild(design);
       // Presence dots live on the row (not the cached thumbnail), in the left
       // gutter beside the slide's top edge. Rows are rebuilt fresh each time,
@@ -897,7 +914,7 @@ export class SlideRail {
       { label: 'Duplicate', action: () => this.duplicateSlide() },
       'separator',
       { label: 'Layout', heading: true },
-      ...LAYOUT_LABELS.map(([layout, label]): MenuItem => ({
+      ...layoutChoices(deck.layoutMasters).map(([layout, label]): MenuItem => ({
         label,
         checked: layout === current,
         action: () => this.applyLayout(layout, label),
@@ -1128,10 +1145,14 @@ export class SlideRail {
 
   addSlide(): void {
     const at = this.store.get().slideIndex + 1;
+    const previousLayout = this.store.slide?.layout ?? 'standard';
     this.store.commit((deck) => {
       const slide = blankSlide();
       deck.slides.splice(at, 0, slide);
-      applySlideLayout(slide, 'standard', deck.layoutMasters);
+      const previous = getLayoutMaster(deck.layoutMasters, previousLayout);
+      const layout = previous && !isBuiltinLayout(previousLayout) && !previous.startsSection
+        ? previousLayout : 'standard';
+      applySlideLayout(slide, layout, deck.layoutMasters);
       // Layout gives the slide its geometry; the deck's theme gives it its
       // voice, so a new slide never lands looking unthemed beside its siblings.
       applyDeckThemeToNewSlide(deck, at);

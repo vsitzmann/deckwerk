@@ -1,3 +1,6 @@
+import { slideWithTemplateFields } from '@shared/templateFields.js';
+import { themeReferencedAssets } from '@shared/mediaIndex.js';
+export { themeReferencedAssets } from '@shared/mediaIndex.js';
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve } from 'node:path';
@@ -120,8 +123,12 @@ export async function exportDeck(
   const quality = options.quality ?? 'original';
   const profile = PROFILES[quality];
 
+  // Hold numbers and section names in the original slide order even when
+  // hidden slides, including section dividers, are omitted from the player.
+  const date = new Date();
   const exported: Deck = options.dropSkipped
-    ? { ...deck, slides: deck.slides.filter((slide) => !slide.skipped) }
+    ? { ...deck, slides: deck.slides.filter((slide) => !slide.skipped)
+      .map((slide) => slideWithTemplateFields(deck, slide, date, 'position')) }
     : deck;
   const wanted = referencedAssets(options.onlySlides
     ? { ...exported, slides: exported.slides.filter((slide) => options.onlySlides!.has(slide.id)) }
@@ -505,13 +512,6 @@ export function referencedAssets(deck: Deck): Set<string> {
       if (el.type === 'text') collectFallbackAssets(el.html, wanted);
     }
   }
-  return wanted;
-}
-
-/** The deck files theme.css refers to with `url(assets/…)` or `url(./assets/…)`. */
-export function themeReferencedAssets(css: string): Set<string> {
-  const wanted = new Set<string>();
-  for (const match of css.matchAll(CSS_ASSET_URL)) wanted.add(match[1]);
   return wanted;
 }
 

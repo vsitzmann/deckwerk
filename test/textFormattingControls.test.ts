@@ -2422,10 +2422,11 @@ describe('the semantic role as formatting', () => {
     expect(text.style).toEqual({ color: '#ff0000' });
   });
 
-  it('shows but locks the size field while editing layout masters', () => {
+  it('shows but locks the size field for built-in title placeholders', () => {
     const { store, inspector, inspectorHost } = setup(
-      [textElement('text-1', { class: ['role-title'], style: {}, html: 'Slide title' })],
+      [textElement('text-1', { class: ['role-title'], style: {}, html: 'Slide title', layoutPlaceholder: 'title' })],
       (deck) => {
+        deck.slides[0].id = 'standard';
         deck.themePreset = 'editorial';
         deck.themeStyle = themeStyleOf(themeById('editorial')!);
       },

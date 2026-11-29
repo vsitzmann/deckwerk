@@ -31,7 +31,7 @@ the shared deck within a second or two — these commands are the rest.
 The loop:
 
   context                                 the outline, and your collaborator's selection
-  new       [--count <n>]                 a blank authoring page: saving it only ADDS slides
+  new       [--count <n>] [--layout <id>]  a blank authoring page, optionally with the layout's text slots
   inspect   --html [--selected|--slide id|number[,…]|--all]
                                           export slides as an editable page
   # edit edit/<file>.html and save it — the bridge syncs it and stamps ids back
@@ -47,6 +47,9 @@ Do not wait for the watched sync and apply the unchanged page afterward.
 
 Everything else:
 
+  template show                           layout ids, text slots, variables and date formats
+  template set <name> <value>              set one shared template variable
+  template date-format <format>            set the default format of {{date}}
   docs                                    the full brief (AGENTS.md)
   validate  [--slide id|number|--selected] structure, references, assets, and canvas overflows
   render    (--selected|--slide …|--all) --output <dir>
@@ -211,6 +214,7 @@ async function main(argv) {
         activeSlideId: picked.activeSlideId,
         selectedSlideIds: picked.selectedSlideIds,
         selectedElementIds: picked.selectedElementIds,
+        template: context.template,
         outline: context.outline,
       });
       return EXIT_OK;
@@ -219,8 +223,10 @@ async function main(argv) {
       out(readFileSync(join(ROOT, 'AGENTS.md'), 'utf8'));
       return EXIT_OK;
     case 'new': {
-      const { options } = parseArgs(rest, ['count']);
-      out(await api('/api/agent-mirror/new.html', { count: options.get('count') ?? '1' }));
+      const { options } = parseArgs(rest, ['count', 'layout']);
+      const layout = options.get('layout');
+      if (layout === '') fail('--layout needs a layout id', EXIT_USAGE);
+      out(await api('/api/agent-mirror/new.html', { count: options.get('count') ?? '1', layout }));
       return EXIT_OK;
     }
     case 'inspect': {
@@ -456,6 +462,21 @@ async function main(argv) {
         editor: `${origin}/?deck=${encodeURIComponent(deckId)}`,
         note: 'The collaboration server is the preview: everyone in the session already sees your edits live.',
       });
+      return EXIT_OK;
+    }
+    case 'template': {
+      const [action, first, second] = rest;
+      if (action === 'show' && rest.length === 1) {
+        out((await api('/api/context')).template);
+        return EXIT_OK;
+      }
+      const change = action === 'set' && rest.length === 3
+        ? { action, name: first, value: second }
+        : action === 'date-format' && rest.length === 2 ? { action, format: first } : null;
+      if (!change) fail('Use ./deck template show, template set <name> <value>, or template date-format <format>.', EXIT_USAGE);
+      out(await api('/api/agent-mirror/template', {}, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(change),
+      }));
       return EXIT_OK;
     }
     case 'theme': {

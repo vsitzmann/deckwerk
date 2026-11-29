@@ -18,7 +18,7 @@ import { applyTableColumnWidths } from './paragraphs.js';
 import { normalizeHtmlLineHeights, normalizeStyleLineHeight } from './lineHeight.js';
 import { compareDataAttrs, compareFromDataset, syncLengthFromDataset } from './compare.js';
 import { mediaFragmentTrim, withoutFragment } from './mediaFragment.js';
-import { layoutMaster, placeNewPlaceholders, syncSlideWithLayoutMaster, type FixedLayout } from './layoutMasters.js';
+import { detachSlideLayout, getLayoutMaster, isBuiltinLayout, layoutChoices, placeNewPlaceholders, syncSlideWithLayoutMaster } from './layoutMasters.js';
 import {
   cssMediaBorder,
   cssMediaRadius,
@@ -103,8 +103,11 @@ export interface MeasuredSlide {
   background: { color: string | null; image: string | null };
   morphFromPrevious: boolean;
   morphDuration?: number;
-  /** `data-layout` on the section: one of the deck's fixed layouts. */
+  /** `data-layout` on the section: a layout id from this deck. */
   layout?: string;
+  sectionStart?: string;
+  hiddenLayoutObjects?: string[];
+  exportedCustomLayout?: boolean;
   /** With `layout`: the section set its own background inline. */
   ownBackground?: boolean;
   /** `data-base` / `data-base-ids`: what the export recorded (`pageStampOf`). */
@@ -127,6 +130,14 @@ export const HTML_CHANGE_LABEL_META = 'deckwerk-change-label';
 const BLANK_SECTION = `<section class="slide" data-placeholder="true">
   <h1 class="role-title">Title</h1>
 </section>`;
+
+/** Recognize the generated empty slots, allowing ordinary HTML reformatting. */
+const EMPTY_LAYOUT_STARTER = /^(?:\s|<!--[^]*?-->)*(?:<(h1|p)\s+data-layout-slot\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)\s*>(?:\s|<!--[^]*?-->)*<\/\1\s*>(?:\s|<!--[^]*?-->)*)*<\/section\s*>/i;
+export function isBlankLayoutStarter(attrs: string, body: string): boolean {
+  return /\sdata-placeholder\s*=\s*(?:"true"|'true'|true)(?=\s|>|$)/i.test(attrs)
+    && /\sdata-layout\s*=/i.test(attrs)
+    && !/\bdata-slide-id\s*=/.test(attrs) && EMPTY_LAYOUT_STARTER.test(body);
+}
 
 /**
  * A starter section nobody has touched yet. `slide-agent new > edit/add.html`
@@ -216,6 +227,29 @@ export interface HtmlExportOptions {
    * it cannot replace or delete one, whatever is done to it.
    */
   blank?: number;
+  blankLayout?: { id: string; slots: string[] };
+}
+
+/** An insert-only authoring page, optionally with the chosen layout's editable slots. */
+export function newSlidesToHtml(deck: Deck, count: number, typeCss: string, layout?: string): string {
+  const master = layout === undefined ? undefined : getLayoutMaster(deck.layoutMasters, layout);
+  if (layout !== undefined && !master) {
+    throw new HtmlAuthoringError(`Unknown layout "${layout}". Use ${layoutChoices(deck.layoutMasters).map(([id]) => id).join(', ')}.`);
+  }
+  const slots = master?.elements.flatMap((element) =>
+    element.type === 'text' && element.layoutPlaceholder ? [element.layoutPlaceholder] : []);
+  return slidesToHtml([], deck.canvas, {
+    typeCss, base: '../', theme: deck.theme, blank: count,
+    blankLayout: layout !== undefined && slots ? { id: layout, slots } : undefined,
+  });
+}
+
+function blankLayoutSection(layout: NonNullable<HtmlExportOptions['blankLayout']>): string {
+  const slots = [...new Set(layout.slots)].map((slot) => {
+    const tag = slot === 'title' ? 'h1' : 'p';
+    return `  <${tag} data-layout-slot="${escape(slot)}"></${tag}>`;
+  });
+  return [`<section class="slide" data-placeholder="true" data-layout="${escape(layout.id)}">`, ...slots, '</section>'].join('\n');
 }
 
 /**
@@ -241,7 +275,7 @@ export function slidesToHtml(
   const blank = options.blank ?? 0;
   const scope = encodeURIComponent(JSON.stringify(slides.map((slide) => slide.id)));
   const body = blank > 0
-    ? Array.from({ length: blank }, () => BLANK_SECTION).join('\n')
+    ? Array(blank).fill(options.blankLayout ? blankLayoutSection(options.blankLayout) : BLANK_SECTION).join('\n')
     : slides.map((slide) => slideToHtml(slide, canvas)).join('\n');
   const title = blank > 0
     ? `${blank} new slide${blank === 1 ? '' : 's'}`
@@ -575,10 +609,15 @@ export function adoptAuthoredIds(html: string, slides: Slide[]): string | null {
   // whose script text must not be mistaken for markup.
   const bodyAt = html.search(/<body[\s>]/i);
   const from = bodyAt >= 0 ? bodyAt : 0;
-  const roots = [...html.slice(from).matchAll(/<[a-zA-Z][^>]*>/g)]
+  let roots = [...html.slice(from).matchAll(/<[a-zA-Z][^>]*>/g)]
     .map((match) => ({ tag: match[0], at: from + (match.index ?? 0) }))
     .filter(({ tag }) => /\bdata-slide-id\s*=/.test(tag)
       || (/^<section\b/i.test(tag) && /\bclass\s*=\s*["'][^"']*\bslide\b/.test(tag)));
+  // Unfilled layout starters are invisible to the compiler. Leave them in
+  // the file and stamp only the sections that actually landed.
+  if (roots.length > slides.length) {
+    roots = roots.filter(({ tag, at }) => !isBlankLayoutStarter(tag, html.slice(at + tag.length)));
+  }
   if (roots.length !== slides.length) return null;
 
   let out = html;
@@ -1261,7 +1300,7 @@ function parseStateBase(value: string | undefined): StateBase | undefined {
   return match ? { notes: match[1], skipped: match[2] === '1', timeline: match[3] } : undefined;
 }
 
-const SLIDE_PROPS = ['name', 'background', 'layout', 'morphFromPrevious', 'morphDuration'] as const;
+const SLIDE_PROPS = ['name', 'background', 'layout', 'sectionStart', 'hiddenLayoutObjects', 'morphFromPrevious', 'morphDuration'] as const;
 
 export function slideBase(slide: Slide): SlideBase {
   const elements = new Map(slide.elements.map((element) => [element.id, {
@@ -1592,29 +1631,37 @@ export function slidesFromMeasured(deck: Deck, measured: MeasuredSlide[]): Slide
     });
     const layout = slide.layout;
     if (layout === undefined) return built;
-    if (!FIXED_LAYOUTS.includes(layout as FixedLayout)) {
-      throw new HtmlAuthoringError(`Unknown data-layout "${layout}" on a slide. Use ${FIXED_LAYOUTS.join(', ')}.`);
+    const master = getLayoutMaster(deck.layoutMasters, layout);
+    if (!master) {
+      const existing = deck.slides.find((candidate) => candidate.id === built.id);
+      if (existing?.layout === layout) {
+        built.layout = layout;
+        return built;
+      }
+      if (slide.exportedCustomLayout) {
+        detachSlideLayout(built);
+        return built;
+      }
+      throw new HtmlAuthoringError(`Unknown data-layout "${layout}" on a slide. Use ${layoutChoices(deck.layoutMasters).map(([id]) => id).join(', ')}.`);
     }
     // A slide that already wears this layout is coming back from its own
     // export, where every box is already where the slide has it.
     const existing = deck.slides.find((candidate) => candidate.id === built.id);
     if (existing && existing.layout === layout) {
-      placeNewPlaceholders(built, layout as FixedLayout, layoutMaster(deck, layout as FixedLayout), existing);
+      placeNewPlaceholders(built, layout, master, existing);
       return built;
     }
     // A page that names a layout gets the editor's layout behaviour: its
     // title and body boxes (data-layout-slot, or a role class on an exported
     // page) become the master's placeholders, placed by the master and styled
     // by the deck's theme rather than by what the page's browser computed.
-    syncSlideWithLayoutMaster(built, layout as FixedLayout, layoutMaster(deck, layout as FixedLayout), {
+    syncSlideWithLayoutMaster(built, layout, master, {
       replaceStyle: true,
       forceBackground: !slide.ownBackground,
     });
     return built;
   });
 }
-
-const FIXED_LAYOUTS: FixedLayout[] = ['freeform', 'standard', 'title'];
 
 /** A page the author must fix, as opposed to a compiler that failed. */
 export class HtmlAuthoringError extends Error {}
@@ -1657,6 +1704,8 @@ export function slideFromMeasured(
     id: opts.slideId,
     name: measured.name,
     notes: normalizeNotes(measured.notes),
+    ...(measured.sectionStart !== undefined ? { sectionStart: measured.sectionStart } : {}),
+    ...(measured.hiddenLayoutObjects?.length ? { hiddenLayoutObjects: measured.hiddenLayoutObjects } : {}),
     ...(measured.skipped !== undefined ? { skipped: measured.skipped } : {}),
     background: measured.background,
     ...(measured.morphFromPrevious ? { morphFromPrevious: true } : {}),
@@ -2021,9 +2070,9 @@ function elementFromMeasured(
     ...(contentStyle ? { contentStyle } : {}),
     ...(node.dataset.autofit !== undefined ? { autoFit: node.dataset.autofit !== 'false' } : {}),
     ...(node.dataset.autoSize === 'true' ? { autoSize: true } : {}),
+    ...(node.dataset.layoutSlot ? { layoutPlaceholder: node.dataset.layoutSlot } : {}),
     ...(node.dataset.layoutSlot === 'title' || node.dataset.layoutSlot === 'body'
       ? {
-        layoutPlaceholder: node.dataset.layoutSlot,
         // A slot the page names for a new box brings that role's type with it;
         // a deck object coming back from its export keeps the classes it has —
         // a title box restyled as a caption stayed a caption.
@@ -2176,7 +2225,10 @@ export function slideToHtml(slide: Slide, canvas: { w: number; h: number }): str
     + ` data-canvas="${canvas.w}x${canvas.h}"`
     + ` data-base="${stamp.slide}" data-base-ids="${escape(stamp.ids)}"`
     + (slide.name ? ` data-name="${escape(slide.name)}"` : '')
-    + (slide.layout ? ` data-layout="${slide.layout}"` : '')
+    + (slide.layout ? ` data-layout="${escape(slide.layout)}"` : '')
+    + (slide.layout && !isBuiltinLayout(slide.layout) ? ' data-exported-custom-layout="true"' : '')
+    + (slide.hiddenLayoutObjects?.length ? ` data-hidden-layout-objects="${escape(JSON.stringify(slide.hiddenLayoutObjects))}"` : '')
+    + (slide.sectionStart !== undefined ? ` data-section-start="${escape(slide.sectionStart)}"` : '')
     + (slide.skipped ? ' data-skipped="true"' : '')
     + (slide.morphFromPrevious ? ' data-morph-from-previous="true"' : '')
     + (slide.morphDuration !== undefined ? ` data-morph-duration="${slide.morphDuration}"` : '')
@@ -2263,7 +2315,7 @@ function elementToHtml(
     build?.action.value === 'pop' && build.action.popPeak !== undefined
       ? `data-build-pop-peak="${build.action.popPeak}"` : '',
     element.type === 'text' && element.layoutPlaceholder
-      ? `data-layout-slot="${element.layoutPlaceholder}"` : '',
+      ? `data-layout-slot="${escape(element.layoutPlaceholder)}"` : '',
     ...extraAttrs,
   ].filter(Boolean).join(' ');
 

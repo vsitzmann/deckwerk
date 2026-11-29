@@ -77,7 +77,16 @@ describe.skipIf(!electronBinary)('Keynote import in the headless-server Web UI',
         // Make the long-operation chrome observable on every machine rather
         // than depending on Python process startup or CI load.
         await new Promise<void>((resolve) => setTimeout(resolve, 800));
-        await saveDeck(outDir, emptyDeck(basename(sourceFile, '.key')));
+        const deck = emptyDeck(basename(sourceFile, '.key'));
+        if (basename(sourceFile) === 'second-empty.key') {
+          deck.templateVariables.author = '';
+          deck.slides[0].elements = [{
+            id: 'fields', type: 'text', html: '{{var:author}} | {{date}}',
+            x: 0, y: 0, w: 720, h: 200, z: 0, rot: 0, opacity: 1,
+            class: [], style: {}, align: 'left', valign: 'top',
+          }];
+        }
+        await saveDeck(outDir, deck);
         await writeFile(join(outDir, 'theme.css'), '.slide { background: #fff; }\n', 'utf8');
         return { warnings: [] };
       },
@@ -91,6 +100,7 @@ describe.skipIf(!electronBinary)('Keynote import in the headless-server Web UI',
       browser.log,
     );
     editor = await Cdp.connect(target.webSocketDebuggerUrl!);
+    await editor.call('Page.bringToFront');
     // The file is set through DevTools below. Left alone, the click on
     // "Keynote…" opened the native chooser, which on a Wayland desktop took
     // the hidden test window's Electron down with it.
@@ -128,6 +138,7 @@ describe.skipIf(!electronBinary)('Keynote import in the headless-server Web UI',
       )`),
       'the imported empty deck and its toolbar did not render',
     );
+    expect(await editor.evaluate('Boolean(document.querySelector(".workflow-dialog"))')).toBe(false);
 
     const compactFileMenu = await editor.evaluate<boolean>(`(() => {
       const control = document.querySelector('.toolbar-compact-file-action');
@@ -154,6 +165,13 @@ describe.skipIf(!electronBinary)('Keynote import in the headless-server Web UI',
       (search) => new URLSearchParams(search).get('deck') === 'second-empty',
       30_000,
     );
+    await eventually(
+      () => editor!.evaluate('document.querySelector(".workflow-dialog h2")?.textContent'),
+      'the second import did not offer the template settings',
+      (title) => title === 'Template settings',
+    );
+    expect(await editor.evaluate('document.activeElement.closest(".template-variable-row")?.querySelector("input").value')).toBe('author');
+    expect(await editor.evaluate('new URLSearchParams(location.search).has("imported")')).toBe(false);
 
     expect(importedSources).toEqual(['empty_deck.key', 'second-empty.key']);
     // An import only imports: who may open the result stays the Share…
