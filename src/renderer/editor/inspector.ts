@@ -281,6 +281,7 @@ export class Inspector {
   private morphPanel: MorphPanel;
   /** Enter the dedicated layout editor. */
   onEditLayouts?: (layout: SlideLayout) => void;
+  onEditTemplateVariables?: () => void;
   /** Show a dry-run slide on the canvas in place of the real one; `null` clears it. */
   onPreviewSlide?: (slide: Slide | null, label: string) => void;
 
@@ -655,6 +656,10 @@ export class Inspector {
     });
     layout.append(layoutLabel, layoutSelect);
     section.content.appendChild(layout);
+
+    if (this.onEditTemplateVariables && Object.keys(this.store.get().deck.templateVariables).length) {
+      section.content.appendChild(button('Template variables…', this.onEditTemplateVariables, 'panel-action'));
+    }
 
     if (!this.editsLayoutMasters && slides.length === 1) {
       const field = document.createElement('label');

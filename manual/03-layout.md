@@ -45,5 +45,8 @@ use **Save As → Deck…** to make a working copy for a new presentation.
 Importing a PowerPoint presentation or template brings its layouts into
 **Design**, including editable text slots and shared master objects.
 PowerPoint section names and standard slide number and date fields remain
-dynamic. You can reference imported custom document properties using a
-`{{var:name}}` field where the property name is a valid variable name.
+dynamic. Common text prompts such as `<DATE>`, `<YOUR NAME>`, and
+`[Author Name]` also become fields. Prompts matching a custom document
+property start with that property's value. Use **Props → Layout →
+Template variables…** with the slide selected to set a name once for the
+entire deck.

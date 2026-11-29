@@ -110,7 +110,9 @@ export function slideWithTemplateFields(
     html += fill(element.html.slice(end));
     if (html === element.html) return element;
     changed = true;
-    return { ...element, html };
+    // A field in an imported layout slot is usable from the start. Keep the
+    // authored placeholder flag for layout changes, but show the resolved text.
+    return { ...element, html, class: element.class.filter((name) => name !== 'placeholder') };
   });
   return changed ? { ...slide, elements } : slide;
 }

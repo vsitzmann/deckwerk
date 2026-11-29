@@ -68,6 +68,24 @@ export class DesignWorkspace {
     document.head.appendChild(this.previewStyle);
   }
 
+  async openVariables(): Promise<void> {
+    const { store, save } = this.deps;
+    const initial = store.get();
+    const current = initial.deck;
+    const settings = await editVariables(current);
+    if (!settings || store.get().dir !== initial.dir) return;
+    const names = new Set([...Object.keys(current.templateVariables), ...Object.keys(settings.templateVariables)]);
+    store.commit((deck) => {
+      if (current.firstSlideNumber !== settings.firstSlideNumber) deck.firstSlideNumber = settings.firstSlideNumber;
+      for (const name of names) {
+        if (current.templateVariables[name] === settings.templateVariables[name]) continue;
+        if (Object.hasOwn(settings.templateVariables, name)) deck.templateVariables[name] = settings.templateVariables[name];
+        else delete deck.templateVariables[name];
+      }
+    }, { label: 'Edit template variables' });
+    await save();
+  }
+
   show(theme: ThemePreset | null): void {
     this.theme = theme;
     this.preview.hidden = false;
@@ -530,7 +548,7 @@ async function editVariables(existing: VariableSettings): Promise<VariableSettin
   body.append(numbering.field, rows, barButton('Add variable', () => add()));
   if (!entries.size) add();
   let result: VariableSettings | null = null;
-  const saved = await showConfirmDialog({
+  const pending = showConfirmDialog({
     title: 'Template variables',
     description: 'Insert a variable with the Field menu or type {{var:name}} into a text box.',
     confirmLabel: 'Save variables',
@@ -551,6 +569,9 @@ async function editVariables(existing: VariableSettings): Promise<VariableSettin
       return true;
     },
   });
+  const missing = [...entries.values()].find(({ name, value }) => name.value && !value.value);
+  missing?.value.focus();
+  const saved = await pending;
   return saved ? result : null;
 }
 

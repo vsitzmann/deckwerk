@@ -179,7 +179,10 @@ ET.SubElement(rels, q("rel:Relationship"), {
     "Id": "rId-custom", "Type": REL_CUSTOM_PROPERTIES, "Target": "docProps/custom.xml",
 })
 parts["_rels/.rels"] = ET.tostring(rels)
-parts["docProps/custom.xml"] = b'<Properties><property name="speaker"><value>Ada</value></property></Properties>'
+parts["docProps/custom.xml"] = b'''<Properties>
+    <property name="speaker"><value>Ada</value></property>
+    <property name="Project Name"><value>Optics</value></property>
+</Properties>'''
 
 layout = ET.fromstring(parts["ppt/slideLayouts/slideLayout1.xml"])
 tree = child(layout, "p:cSld", "p:spTree")
@@ -196,7 +199,30 @@ for kind in ("slidenum", "datetime1"):
     ET.SubElement(ET.SubElement(body, q("a:r")), q("a:t")).text = " / "
 ET.SubElement(ET.SubElement(body, q("a:r")), q("a:t")).text = "{{var:speaker}}"
 tree.append(footer)
+
+# Mirror the ordinary text prompts used by the ICG title layout, with the
+# name broken into runs as happens when part of a prompt was formatted.
+def set_prompts(root):
+    tree = child(root, "p:cSld", "p:spTree")
+    for node in tree.iter(q("p:sp")):
+        ph = child(node, "p:nvSpPr", "p:nvPr", "p:ph")
+        if ph is None or ph.get("type") != "subTitle":
+            continue
+        text_body = child(node, "p:txBody")
+        for paragraph in children(text_body, "a:p"):
+            text_body.remove(paragraph)
+        paragraph = ET.SubElement(text_body, q("a:p"))
+        for piece in ("<YOUR ", "NAME>", " | <DATE> | [Project Name] | <literal>"):
+            run = ET.SubElement(paragraph, q("a:r"))
+            ET.SubElement(run, q("a:rPr"), {"b": "1" if piece == "<YOUR " else "0"})
+            ET.SubElement(run, q("a:t")).text = piece
+        break
+
+set_prompts(layout)
 parts["ppt/slideLayouts/slideLayout1.xml"] = ET.tostring(layout)
+first_slide = ET.fromstring(parts["ppt/slides/slide1.xml"])
+set_prompts(first_slide)
+parts["ppt/slides/slide1.xml"] = ET.tostring(first_slide)
 
 with ZipFile(sys.argv[2], "w") as target:
     for name, data in parts.items():
@@ -204,7 +230,7 @@ with ZipFile(sys.argv[2], "w") as target:
 `, REFERENCE, fixture], { cwd: process.cwd() });
       const { deck, report } = analyse(fixture);
       expect(report.warnings).toEqual([]);
-      expect(deck.templateVariables).toEqual({ speaker: 'Ada' });
+      expect(deck.templateVariables).toEqual({ speaker: 'Ada', 'Project-Name': 'Optics', author: '' });
       expect(deck.firstSlideNumber).toBe(10);
       const first = deck.slides[0];
       const master = deck.layoutMasters![first.layout!];
@@ -227,6 +253,17 @@ with ZipFile(sys.argv[2], "w") as target:
       expect(reused.elements).toHaveLength(3);
       expect(reused.elements.find((el) => el.type === 'text' && el.layoutPlaceholder === 'title')?.style['font-size'])
         .toBe('88px');
+      deck.templateVariables.author = 'Grace & Ada';
+      for (const slide of [first, reused]) {
+        const source = slide.elements.find((el) => el.type === 'text' && el.html.includes('{{var:author}}'));
+        expect(source).toBeDefined();
+        const display = slideWithTemplateFields(deck, slide, new Date(2026, 10, 28)).elements
+          .find((el) => el.id === source!.id);
+        expect(display?.class).not.toContain('placeholder');
+        expect(display).toMatchObject({
+          html: expect.stringMatching(/Grace &amp; Ada<\/span> \| 2026-11-28 \| Optics \| &lt;literal&gt;/),
+        });
+      }
     } finally {
       await rm(out, { recursive: true, force: true });
     }

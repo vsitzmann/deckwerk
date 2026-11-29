@@ -1482,6 +1482,54 @@ def _ratio_css(ratio: float) -> str:
     return f"{ratio:.3f}".rstrip("0").rstrip(".")
 
 
+# Template authors also use ordinary text prompts, including inside shaped
+# footers and custom OOXML placeholders. Limit recognition to known names or
+# declared document properties so bracketed text in a talk stays literal.
+TEMPLATE_PROMPT = re.compile(r"<([^<>\n]{1,64})>|\[([^\[\]\n]{1,64})\]")
+AUTHOR_PROMPTS = {
+    "author", "author name", "your name", "your full name", "presenter",
+    "presenter name", "speaker name", "name des autors", "autor", "autorenname",
+    "ihr name", "dein name", "vortragender",
+}
+BUILTIN_PROMPTS = {
+    **dict.fromkeys(("date", "current date", "today", "datum", "heutiges datum"), "{{date}}"),
+    **dict.fromkeys(("slide number", "page number", "foliennummer", "seitennummer"), "{{slideNumber}}"),
+    **dict.fromkeys(("section name", "section title", "abschnittsname"), "{{section}}"),
+}
+
+
+def prompt_name(text: str) -> str:
+    return " ".join(re.split(r"[\s_.-]+", text.casefold().strip())).strip()
+
+
+def replace_prompt_runs(
+    pieces: list[tuple[str, RunStyle | None]], token_for: Callable[[str], str | None],
+) -> list[tuple[str, RunStyle | None]]:
+    text = "".join(value for value, _ in pieces)
+    matches = iter((match, token) for match in TEMPLATE_PROMPT.finditer(text)
+                   if (token := token_for(match[1] or match[2])) is not None)
+    replacement = next(matches, None)
+    if replacement is None:
+        return pieces
+
+    out: list[tuple[str, RunStyle | None]] = []
+    start = covered = 0
+    for value, style in pieces:
+        end = start + len(value)
+        while replacement is not None and replacement[0].start() < end:
+            match, token = replacement
+            if match.start() > max(covered, start):
+                out.append((text[max(covered, start):match.start()], style))
+            # Keep the field together, using the style at its opening delimiter.
+            out.append((token, style))
+            covered = match.end()
+            replacement = next(matches, None)
+        if end > max(covered, start):
+            out.append((text[max(covered, start):end], style))
+        start = end
+    return out
+
+
 class TextConverter:
     """Turns an `a:txBody` (or table cell) into the editor's HTML and inline style."""
 
@@ -1520,7 +1568,6 @@ class TextConverter:
         end_rpr = read_run_props(child(p, "a:endParaRPr"), self.ctx)
 
         pieces: list[tuple[str, RunStyle | None]] = []
-        plain_parts: list[str] = []
         run_styles: list[tuple[int, RunStyle]] = []
         for node in p:
             name = local(node)
@@ -1534,14 +1581,14 @@ class TextConverter:
                         text = "{{date}}"
                     elif kind == "datetimeFigureOut" or re.fullmatch(r"datetime(?:[1-9]|1[0-3])", kind):
                         text = "{{date:office" + kind.removeprefix("datetime").replace("FigureOut", "1") + "}}"
+                    else:
+                        text = self.importer.template_token(kind) or text
                 run = read_run_props(child(node, "a:rPr"), self.ctx)
                 run.fill_from(base_run)
                 pieces.append((text, run))
-                plain_parts.append(text)
                 run_styles.append((len(text), run))
             elif name == "br":
                 pieces.append(("\n", None))
-                plain_parts.append("\n")
         if not run_styles:
             # An empty paragraph: its end-of-paragraph properties set the line height.
             end_rpr.fill_from(base_run)
@@ -1550,7 +1597,8 @@ class TextConverter:
             run_styles.sort(key=lambda entry: -entry[0])
             dominant = run_styles[0][1]
         list_kind = {"char": "ul", "num": "ol"}.get(style.bullet or "none")
-        return Paragraph(style, dominant, "".join(plain_parts), list_kind, style.level, pieces)
+        pieces = replace_prompt_runs(pieces, self.importer.template_token)
+        return Paragraph(style, dominant, "".join(value for value, _ in pieces), list_kind, style.level, pieces)
 
     def convert(self, tx_body: ET.Element, box_w: float) -> dict[str, Any] | None:
         """HTML plus the element-level style/alignment for a text body."""
@@ -1736,6 +1784,40 @@ class Importer:
     _counter: int = 0
     layout_ids: dict[str, str] = field(default_factory=dict)
     layout_masters: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    template_variables: dict[str, str] = field(default_factory=dict)
+    property_keys: dict[str, str] = field(default_factory=dict)
+
+    def load_template_properties(self) -> None:
+        custom = next((part for part, kind, external in self.pkg.rels("").values()
+                       if kind == REL_CUSTOM_PROPERTIES and not external and self.pkg.has(part)), None)
+        if custom is None:
+            return
+        for prop in self.pkg.xml(custom):
+            name = prop.get("name", "").strip()
+            if len(prop) != 1 or not name:
+                continue
+            key = re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-")
+            if not re.fullmatch(r"[A-Za-z][\w.-]*", key, re.ASCII):
+                continue
+            # Match prompts regardless of case or separators, while preserving
+            # existing keys already valid in DeckWerk template expressions.
+            self.template_variables.setdefault(key, prop[0].text or "")
+            self.property_keys.setdefault(prompt_name(name), key)
+
+    def template_token(self, text: str) -> str | None:
+        name = prompt_name(text)
+        if name in BUILTIN_PROMPTS:
+            return BUILTIN_PROMPTS[name]
+        if name in AUTHOR_PROMPTS:
+            key = self.property_keys.get(name) or next(
+                (key for alias, key in self.property_keys.items() if alias in AUTHOR_PROMPTS), "author",
+            )
+            self.template_variables.setdefault(key, "")
+            return "{{var:" + key + "}}"
+        if key := self.property_keys.get(name):
+            return "{{var:" + key + "}}"
+        return None
 
     def next_id(self, prefix: str) -> str:
         self._counter += 1
@@ -3263,6 +3345,11 @@ def import_pptx(
             progress=progress,
         )
 
+        try:
+            importer.load_template_properties()
+        except (ET.ParseError, KeyError):
+            report.warn("Could not read PowerPoint custom properties")
+
         progress.phase("Reading masters and layouts", LOAD_SPAN[0])
         layout_parts = dict.fromkeys(
             layout
@@ -3338,16 +3425,8 @@ def import_pptx(
         first_slide_number = attr_int(presentation, "firstSlideNum", 1)
         if first_slide_number != 1:
             deck["firstSlideNumber"] = first_slide_number
-        custom = next((part for part, kind, external in pkg.rels("").values()
-                       if kind == REL_CUSTOM_PROPERTIES and not external and pkg.has(part)), None)
-        if custom:
-            variables = {
-                prop.get("name"): prop[0].text or ""
-                for prop in pkg.xml(custom)
-                if len(prop) == 1 and re.fullmatch(r"[A-Za-z][\w.-]*", prop.get("name", ""), re.ASCII)
-            }
-            if variables:
-                deck["templateVariables"] = variables
+        if importer.template_variables:
+            deck["templateVariables"] = importer.template_variables
 
         if write:
             progress.phase(f"Writing {out_dir.name}/deck.json", 0.97)
