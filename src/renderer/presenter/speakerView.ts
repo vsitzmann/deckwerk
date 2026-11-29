@@ -46,6 +46,7 @@ export interface SpeakerViewOptions {
 
 export interface SpeakerView {
   setDeck(deck: Deck | null): void;
+  setVariants(variants: Array<{ id: string; name: string }>, active: string): void;
   setTheme(css: string): void;
   setState(state: PresentationState): void;
   /** Re-scale the previews; call on resize. */
@@ -124,6 +125,15 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
   const gridButton = pick<HTMLButtonElement>('.speaker-grid');
   const layout = pick('.speaker-layout');
   const footer = pick('footer');
+  const variantPicker = document.createElement('select');
+  variantPicker.className = 'speaker-variant';
+  variantPicker.setAttribute('aria-label', 'Presentation variant');
+  variantPicker.hidden = true;
+  variantPicker.addEventListener('change', () => {
+    onCommand({ type: 'switchVariant', variantId: variantPicker.value });
+    variantPicker.blur();
+  });
+  position.before(variantPicker);
   if (options.endLabel) end.textContent = options.endLabel;
   for (const action of options.extraActions ?? []) end.before(action);
 
@@ -352,6 +362,11 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
   const clock = setInterval(tick, 250);
 
   return {
+    setVariants(variants, active) {
+      variantPicker.hidden = variants.length < 2;
+      variantPicker.replaceChildren(...variants.map(({ id, name }) => new Option(name, id)));
+      variantPicker.value = active;
+    },
     setDeck(next) {
       commitNotes();
       deck = next;
@@ -411,6 +426,7 @@ export function bindSpeakerKeys(
     const key = (event as KeyboardEvent).key;
     if (overview?.isGridOpen() && !['Escape', 'o', 'O', 'g', 'G'].includes(key)) return;
     const onControl = (event.target as HTMLElement | null)?.closest?.('button, input, select, textarea, [contenteditable]');
+    if ((event.target as HTMLElement | null)?.closest?.('select')) return;
     if (onControl && (key === 'Enter' || key === ' ')) return;
     if (['ArrowRight', 'ArrowDown', ' ', 'PageDown', 'Enter'].includes(key)) {
       onCommand({ type: 'next' });

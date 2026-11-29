@@ -1,8 +1,9 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve } from 'node:path';
-import type { Deck, DeckVariant, Slide } from '@shared/deck.js';
-import { allDeckSlides, selectedVariants, withVariants } from '@shared/deckVariants.js';
+import type { Deck, Slide } from '@shared/deck.js';
+import { requireExportableVariants, slidesForVariant, withVariants, type ExportedVariant } from '@shared/deckVariants.js';
+import { jsonEqual } from '@shared/jsonData.js';
 import type { WebExportQuality } from '@shared/ipc.js';
 import { loadTheme, resolveAsset } from './deckStore.js';
 import { encodeImageWebp, probeImage, probeMedia, transcodeVideoForWeb } from './ffmpeg.js';
@@ -122,13 +123,23 @@ export async function exportDeck(
   const quality = options.quality ?? 'original';
   const profile = PROFILES[quality];
 
-  const byId = new Map(allDeckSlides(deck).map((slide) => [slide.id, slide]));
-  const variants = selectedVariants(deck, options.variantIds).map((variant) => ({
-    ...variant,
-    slideIds: variant.slideIds.filter((id) => !options.dropSkipped || !byId.get(id)?.skipped),
+  const slides: Slide[] = [];
+  const slots = new Map<string, number[]>();
+  const addSlide = (slide: Slide): number => {
+    const entries = slots.get(slide.id) ?? [];
+    const existing = entries.find((index) => jsonEqual(slides[index], slide));
+    if (existing !== undefined) return existing;
+    const index = slides.length;
+    slides.push(slide);
+    entries.push(index);
+    slots.set(slide.id, entries);
+    return index;
+  };
+  const variants = requireExportableVariants(deck, options.variantIds, !options.dropSkipped).map(({ id, name }): ExportedVariant => ({
+    id, name,
+    slideIndexes: slidesForVariant(deck, id).filter((slide) => !options.dropSkipped || !slide.skipped).map(addSlide),
   }));
-  const ids = new Set(variants.flatMap((variant) => variant.slideIds));
-  const exported = withVariants({ ...deck, slides: [...ids].flatMap((id) => byId.get(id) ?? []) });
+  const exported = withVariants({ ...deck, slides });
   delete exported.baseVariantName;
   const wanted = referencedAssets(options.onlySlides
     ? { ...exported, slides: exported.slides.filter((slide) => options.onlySlides!.has(slide.id)) }
@@ -243,7 +254,7 @@ export async function exportDeck(
       slides: rewritten.slides.length,
       canvas: deck.canvas,
       quality,
-      ...(variants.length > 1 ? { variants: variants.map(({ name, slideIds }) => ({ name, slides: slideIds.length })) } : {}),
+      ...(variants.length > 1 ? { variants: variants.map(({ name, slideIndexes }) => ({ name, slides: slideIndexes.length })) } : {}),
       exportedAt: new Date().toISOString(),
     }, null, 2) + '\n',
     'utf8',
@@ -603,7 +614,7 @@ export function rewriteAssetReferences(
  * The generated page. The deck is inlined as JSON so the export works off
  * `file://`, where fetching a sibling .json is blocked by CORS.
  */
-function indexHtml(deck: Deck, variants: DeckVariant[]): string {
+function indexHtml(deck: Deck, variants: ExportedVariant[]): string {
   // `</script>` inside the JSON would close the tag early; escaping the slash is
   // the standard defence and stays valid JSON.
   const json = JSON.stringify(deck).replace(/</g, '\\u003c');

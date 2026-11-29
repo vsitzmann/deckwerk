@@ -43,3 +43,6 @@ html, body { width: 100%; height: 100%; overflow: hidden; }
   .overview-open .speaker-layout { grid-template-columns: minmax(0, 1fr); }
   .overview-open .speaker-sidebar { display: none; }
 }
+
+.speaker-variant { min-width: 0; max-width: min(12rem, 28vw); }
+.speaker-variant[hidden] { display: none; }

@@ -1,3 +1,4 @@
+import { mountVariantScopeBar } from './variantScopeBar.js';
 import { allDeckSlides, BASE_VARIANT, variantOptions } from '@shared/deckVariants.js';
 import { createVariantControl } from './variantControls.js';
 import '../player/player.css';
@@ -197,6 +198,7 @@ const mediaPanel = new MediaPanel(mediaHost, store, {
 });
 installMediaDrop(el('canvas'), store, mediaPanel);
 const rail = new SlideRail(el('rail'), store);
+mountVariantScopeBar(store, el('body'), () => canvas.endTextEditing());
 rail.onStatus = setStatusMessage;
 // The slide's objects, from a floating icon in the canvas's top-left corner,
 // as the speaker notes open from the bottom-left one: a drawer over the canvas
@@ -638,7 +640,7 @@ function buildToolbar(): void {
     barDivider(),
     fileActions,
     compactFile,
-    createVariantControl(store, () => canvas.endTextEditing()),
+    createVariantControl(store, () => canvas.endTextEditing(), rail),
   );
 
   const mid = document.createElement('div');
@@ -707,6 +709,10 @@ async function startPresentation(speakerView = false): Promise<void> {
       if (agentSessionReady || store.get().dirty) await syncMainSessionSnapshot();
       const { deck, slideIndex, slideSelection } = store.get();
       const range = rangeForSlideSelection(deck.slides, slideSelection);
+      if (!deck.slides.slice(range?.start, range ? range.end + 1 : undefined).some((slide) => !slide.skipped)) {
+        setStatusMessage('Show at least one slide in the current selection before presenting.');
+        return;
+      }
       operation.update('Opening presentation windows');
       await window.api.present(range?.start ?? slideIndex, {
         speakerView,
@@ -1827,7 +1833,7 @@ window.api.onRasterDone((result) => {
 // Ending a presentation returns to the slide it was showing, not the one it
 // started from.
 window.api.onPresentEnded?.((slideIndex, variantId = BASE_VARIANT) => {
-  if (variantId !== store.activeVariantId) return;
+  store.switchVariant(variantId);
   store.selectSlide(slideIndex);
 });
 

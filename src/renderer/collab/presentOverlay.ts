@@ -55,7 +55,7 @@ export interface PresentOptions {
   /** Somewhere to report a blocked pop-up or a screen question; presenting continues regardless. */
   onStatus?: (message: string) => void;
   /** The show ended, by any route, while showing this slide. */
-  onEnd?: (slideId: string) => void;
+  onEnd?: (slideId: string, variantId?: string) => void;
 }
 
 let overlay: HTMLIFrameElement | null = null;
@@ -86,8 +86,8 @@ let companionWindow: Window | null = null;
 /** Bumped by every Present, so one that was overtaken while it waited gives up. */
 let starts = 0;
 /** The slide the presentation last reported showing, and who wants it at the end. */
-let shownSlideId: string | null = null;
-let onEnd: ((slideId: string) => void) | null = null;
+let shownSlide: { slideId: string; variantId?: string } | null = null;
+let onEnd: PresentOptions['onEnd'] = undefined;
 
 function teardown(): void {
   // Ending the presentation must take both surfaces with it. The audience
@@ -102,12 +102,12 @@ function teardown(): void {
   overlay = null;
   seedProvider = null;
   const ended = onEnd;
-  const slideId = shownSlideId;
-  onEnd = null;
-  shownSlideId = null;
+  const slide = shownSlide;
+  onEnd = undefined;
+  shownSlide = null;
   window.removeEventListener('message', onMessage);
   document.removeEventListener('fullscreenchange', onFullscreenChange);
-  if (ended && slideId) ended(slideId);
+  if (ended && slide) ended(slide.slideId, slide.variantId);
 }
 
 function onMessage(event: MessageEvent): void {
@@ -135,8 +135,8 @@ function onMessage(event: MessageEvent): void {
     return;
   }
   if (type === 'present-at') {
-    const slideId = (event.data as { slideId?: unknown }).slideId;
-    if (typeof slideId === 'string') shownSlideId = slideId;
+    const { slideId, variantId } = event.data as { slideId?: unknown; variantId?: unknown };
+    if (typeof slideId === 'string') shownSlide = { slideId, variantId: typeof variantId === 'string' ? variantId : undefined };
     return;
   }
   if (type !== 'present-exit') return;
@@ -353,7 +353,7 @@ function mountOverlay(
   role: 'audience' | 'speaker',
 ): HTMLIFrameElement {
   seedProvider = seed ?? null;
-  onEnd = options.onEnd ?? null;
+  onEnd = options.onEnd;
   const frame = document.createElement('iframe');
   frame.src = presentUrl(deckId, slideIndex, {
     endSlideIndex: options.endSlideIndex,

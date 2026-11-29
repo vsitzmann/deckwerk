@@ -88,6 +88,19 @@ describe('web export asset copying', () => {
     expect(html.match(/"src":"assets\/shared\.png"/g)).toHaveLength(1);
   });
 
+  it('rejects a selected variant with no visible slides before writing the export', async () => {
+    const { dir, out } = await deckWithImage('assets/shared.png');
+    const deck = parseDeck(JSON.parse(await readFile(join(dir, 'deck.json'), 'utf8')));
+    const id = deck.slides[0].id;
+    deck.variants = [{
+      id: 'variant-recap', name: 'Recap', slideIds: [id], visibility: [{ slideId: id, skipped: true }],
+    }];
+    await expect(exportDeck(dir, deck, out, undefined, {
+      variantIds: ['base', 'variant-recap'], dropSkipped: true,
+    })).rejects.toThrow('“Recap” has no visible slides to export.');
+    expect(existsSync(out)).toBe(false);
+  });
+
   // `slide-agent render` exports a scratch bundle to capture from. It copied
   // every asset the deck references, each through `<name>.<pid>.copy-tmp`: a
   // Keynote import that kept a 248-character media name pushed that past the

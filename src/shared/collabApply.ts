@@ -1,4 +1,5 @@
-import { assignVariant, VariantSlideStorage } from './deckVariants.js';
+import { assignVariant, setVariantSlideVisibility, VariantSlideStorage } from './deckVariants.js';
+import { setVariantText } from './variantText.js';
 import { CommentSchema, DeckSchema, ElementSchema, SlideSchema, type Deck, type Slide, type SlideElement } from './deck.js';
 import type { AgentOperation } from './agent.js';
 import { jsonEqual } from './jsonData.js';
@@ -193,6 +194,12 @@ function applyLenient(
     }
     case 'setVariant':
       assignVariant(draft.deck, op.variantId, op.variant, op.baseSlideIds);
+      return;
+    case 'setVariantText':
+      setVariantText(draft.deck, op.variantId, op.elementId, op.override, op.baseHtml);
+      return;
+    case 'setVariantVisibility':
+      setVariantSlideVisibility(draft.deck, op.variantId, op.slideId, op.skipped, op.ifInherited);
       return;
     case 'setSlideStorage':
       if (draft.indexOf(op.slideId) === -1) return skip(op, `slide ${op.slideId} no longer exists`);

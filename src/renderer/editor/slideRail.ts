@@ -1,5 +1,7 @@
 import { openContextMenu } from './contextMenuPlacement.js';
 import { showSlideTransfer } from './variantControls.js';
+import { VariantCompareRail } from './variantCompareRail.js';
+import { variantOptions } from '@shared/deckVariants.js';
 import { makeId } from '@shared/geometry.js';
 import { recoverPreviewFrames } from '../player/previewFrameRecovery.js';
 import { freezePreviewVideos, releasePreviewVideos } from '../player/previewPoster.js';
@@ -190,6 +192,7 @@ export class SlideRail {
   /** A keyboard deletion waiting on its confirmation dialog. */
   private confirmingDelete = false;
   private sharedBadge: HTMLElement | null = null;
+  private comparison: VariantCompareRail | null = null;
 
   constructor(host: HTMLElement, store: EditorStore, options: SlideRailOptions = {}) {
     this.host = host;
@@ -255,6 +258,11 @@ export class SlideRail {
    * change only needs the highlight moved.
    */
   private onStoreChange(): void {
+    if (this.comparison) {
+      if (this.store.isTransactionActive()) return;
+      if (!this.comparison.update()) this.closeComparison();
+      return;
+    }
     const { deck, slideIndex, slideSelection } = this.store.get();
     const activeSlide = deck.slides[slideIndex];
     if (
@@ -274,6 +282,9 @@ export class SlideRail {
     if (deck.slides === this.renderedSlides || this.redrawInPlace(deck)) {
       this.highlight(slideIndex, slideSelection);
       this.syncSharedBadge();
+      const visibility = this.host.querySelector('.rail-visibility-action');
+      const label = this.visibilityLabel(Boolean(activeSlide?.skipped), false);
+      if (visibility && visibility.textContent !== label) visibility.textContent = label;
       return;
     }
     this.render();
@@ -390,6 +401,10 @@ export class SlideRail {
   }
 
   render(): void {
+    if (this.comparison) {
+      if (!this.comparison.update()) this.closeComparison();
+      return;
+    }
     const { deck, slideIndex, slideSelection } = this.store.get();
     this.renderedSlides = deck.slides;
     this.highlightedSlideIndex = slideIndex;
@@ -449,18 +464,52 @@ export class SlideRail {
     }
     const actions = document.createElement('div');
     actions.className = 'rail-actions';
+    const visibility = railButton(this.visibilityLabel(Boolean(deck.slides[slideIndex]?.skipped), false),
+      () => this.toggleHidden());
+    visibility.classList.add('rail-visibility-action');
     actions.append(
       railButton('+ Slide', () => this.addSlide()),
       railButton('Duplicate', () => this.duplicateSlide()),
-      railButton(
-        deck.slides[slideIndex]?.skipped ? 'Show' : 'Hide',
-        () => this.toggleHidden(),
-      ),
+      visibility,
       railButton('Delete', () => this.deleteSlide()),
     );
     children.push(actions);
     this.patchChildren(children);
     this.syncSharedBadge();
+  }
+
+  get isComparing(): boolean {
+    return this.comparison !== null;
+  }
+
+  toggleComparison(finishEditing: () => void): void {
+    if (this.comparison) {
+      this.closeComparison();
+      return;
+    }
+    if (this.readOnly || !this.store.document.variants?.length) return;
+    this.thumbVisibilityObserver?.disconnect();
+    for (const thumb of this.thumbCache.values()) {
+      this.thumbResizeObserver?.unobserve(thumb);
+      releasePreviewVideos(thumb);
+    }
+    this.thumbCache.clear();
+    this.rowCache.clear();
+    this.rowBySlideId.clear();
+    this.comparison = new VariantCompareRail(this.host, this.store, previewSurface, (variantId, index, event) => {
+      finishEditing();
+      this.store.switchVariant(variantId);
+      this.store.selectSlide(index);
+      this.host.focus({ preventScroll: true });
+      this.onSlideActivate?.(index);
+      if (event) this.onContextMenu(event, index);
+    }, () => this.closeComparison());
+  }
+
+  private closeComparison(): void {
+    this.comparison?.destroy();
+    this.comparison = null;
+    this.render();
   }
 
   private syncSharedBadge(): void {
@@ -917,7 +966,7 @@ export class SlideRail {
         : `${copy ? 'Copied' : 'Shared'} ${count} ${count === 1 ? 'slide' : 'slides'}.`);
     };
     const items: Array<MenuItem | 'separator'> = [
-      { label: hidden ? 'Show slide' : 'Hide slide', action: () => this.toggleHidden() },
+      { label: this.visibilityLabel(hidden, true), action: () => this.toggleHidden() },
       'separator',
       { label: 'Add slide below', action: () => this.addSlide() },
       { label: 'Duplicate', action: () => this.duplicateSlide() },
@@ -940,7 +989,9 @@ export class SlideRail {
       commentMenuItem(slide, () => this.rowBySlideId.get(slide.id)?.getBoundingClientRect()
         ?? new DOMRect(ev.clientX, ev.clientY, 0, 0), (anchor, compose) => this.openComments(slide.id, anchor, compose)),
       'separator',
-      { label: 'Delete', action: () => this.deleteSlide() },
+      { label: this.store.document.variants?.length
+        ? `Remove from ${variantOptions(this.store.document).find(({ id }) => id === this.store.activeVariantId)?.name ?? 'variant'}`
+        : 'Delete', action: () => this.deleteSlide() },
     ];
 
     const menu = document.createElement('div');
@@ -985,6 +1036,18 @@ export class SlideRail {
   private bindKeys(): void {
     this.host.tabIndex = 0;
     this.host.addEventListener('keydown', (e) => {
+      if (this.comparison) {
+        if (e.target instanceof HTMLSelectElement || (e.key === 'Enter' && e.target instanceof HTMLButtonElement)) {
+          e.stopPropagation();
+          return;
+        }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          this.comparison.navigate(e.key === 'ArrowDown' ? 1 : -1);
+          return;
+        }
+      }
       if (this.readOnly && (e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete')) return;
       if (e.key === 'Enter') {
         // Suppress the focused button's synthetic click: Return inserts once.
@@ -1225,11 +1288,15 @@ export class SlideRail {
       deck.slides.filter((s) => slideSelection.has(s.id)).map((s) => s.id),
     );
     if (ids.size === 0) ids.add(current.id);
-    this.store.commit((d) => {
-      for (const slide of d.slides) {
-        if (ids.has(slide.id)) slide.skipped = hide ? true : undefined;
-      }
-    }, { label: hide ? 'Hide slide' : 'Show slide' });
+    this.store.changeSlideVisibility(ids, hide);
+  }
+
+  private visibilityLabel(hidden: boolean, context: boolean): string {
+    const action = hidden ? 'Show' : 'Hide';
+    const deck = this.store.document;
+    if (!deck.variants?.length) return context ? `${action} slide` : action;
+    const name = variantOptions(deck).find(({ id }) => id === this.store.activeVariantId)?.name;
+    return `${action} in ${name}`;
   }
 
   /**

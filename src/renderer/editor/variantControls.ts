@@ -1,9 +1,11 @@
 import { BASE_VARIANT, variantOptions } from '@shared/deckVariants.js';
 import { showConfirmDialog } from './confirmDialog.js';
+import { openVariantComparison } from './variantCompareDialog.js';
 import { createToolbarPicker, type ToolbarPickerEntry } from './exportPicker.js';
 import type { EditorStore } from './store.js';
+import type { SlideRail } from './slideRail.js';
 
-export function createVariantControl(store: EditorStore, finishEditing: () => void): HTMLElement {
+export function createVariantControl(store: EditorStore, finishEditing: () => void, rail: SlideRail): HTMLElement {
   const editName = async (rename: boolean): Promise<void> => {
     const id = store.activeVariantId;
     const before = variantOptions(store.document).find((variant) => variant.id === id)?.name ?? '';
@@ -20,7 +22,7 @@ export function createVariantControl(store: EditorStore, finishEditing: () => vo
     const confirmed = showConfirmDialog({
       title,
       description: rename ? 'Choose a name for this variant.'
-        : 'Starts with the current slide order. Shared slides stay in sync until you make them independent.',
+        : 'Starts with the current slide order and text. On linked slides, text edits in the new variant stay local by default.',
       confirmLabel: rename ? 'Rename' : 'Create variant',
       body: field,
       returnFocus: control.querySelector('button'),
@@ -71,6 +73,14 @@ export function createVariantControl(store: EditorStore, finishEditing: () => vo
       {
         label: 'Manage variants',
         options: [
+          { label: 'Compare variants…', hidden: () => options.length < 2, action: () => {
+            finishEditing();
+            openVariantComparison(store, trigger);
+          } },
+          { label: rail.isComparing ? 'Close sidebar comparison' : 'Compare in sidebar', hidden: () => options.length < 2, action: () => {
+            finishEditing();
+            rail.toggleComparison(finishEditing);
+          } },
           { label: 'New variant…', hidden: () => Boolean(store.editLocked), action: () => {
             finishEditing();
             void editName(false);
@@ -118,8 +128,8 @@ export async function showSlideTransfer(store: EditorStore, copy: boolean): Prom
   body.append(label, select);
   const confirm = showConfirmDialog({
     title: copy ? 'Copy to variant' : 'Share with variant',
-    description: copy ? 'Append independent copies of the selected slides.'
-      : 'Append the selected slides. Changes to a shared slide appear in every variant that uses it.',
+    description: copy ? 'Append independent copies with the text shown in this variant.'
+      : 'Link the selected slides in the destination. It will use the common layout, objects and text. Local text stays in its own variant.',
     confirmLabel: copy ? 'Copy slides' : 'Share slides',
     body,
   });

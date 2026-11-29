@@ -17,17 +17,43 @@ same menu to switch between versions or rename them, including **Base**. Each
 variant can have a different slide order. Removing a slide from one variant
 leaves it available in any variant that still uses it.
 
-The **Shared** label marks the active slide when other variants use it. Shared
-slides carry the same content, notes and builds wherever they appear.
-To translate or revise a shared slide in just one version, right-click it and
-choose **Make independent in this variant** before editing. You can also select
-several slides and use **Share with variant…** to link them or **Copy to
+The **Shared** label marks the active slide when other variants use it. Linked
+slides use common layout, objects, notes and builds. Individual text boxes
+can have local wording. Select several slides and use **Share with
+variant…** to link them or **Copy to
 variant…** to give the destination independent copies. Both actions reuse the
 original media files. To copy individual objects, use the regular clipboard
 shortcuts and switch variants before pasting.
 
-**Present** starts the active variant. Under **Save As**, choose the variants
-you want to export. A web export with several variants has a switcher and
-shares its media files. The desktop PDF exporter writes a separate PDF for
+**Present** starts the active variant. In **Speaker View**, use the variant
+picker to switch while presenting. It keeps you on the matching slide when
+available. Under **Save As**, choose the variants you want to export. In a
+standalone web export, press **V** or open **⋯** in the upper-right corner to
+choose another variant. The control recedes when you return to the talk.
+The export shares media files. The desktop PDF exporter writes a separate PDF for
 each selected variant. The browser print view puts the chosen variants one
 after another in the same PDF.
+
+**Compare variants…** opens two slide previews with linked navigation. The
+slide-pair menu shows changes, different positions, and slides that appear on
+only one side. Detached copies stay paired with their source slides. Choose
+an object below a preview to copy it to the slide on the other side, or open
+either slide in the editor.
+
+Choose **Compare in sidebar** to keep the paired thumbnails in the slide rail
+while editing. Click either thumbnail to edit that slide on the main canvas.
+The variant selectors at the top of the rail choose which two versions to
+compare.
+
+On a linked slide the bar under the toolbar names the variants that share its
+layout and objects. Text edits in an alternate variant stay in that variant
+by default. Choose **Shared text** to edit the common wording on the current
+slide. Any local text stays in place. Select a translated box and use
+**Restore shared text** to follow the common wording again. For changes to
+layout or objects that should apply to just one version, use **Make slide
+independent**.
+
+**Hide in [variant]** keeps the slide in that variant's order and skips it when
+presenting or exporting. **Show in [variant]** restores it in the same place.
+The comparison marks slides hidden on just one side. Export reports the name
+of any selected variant with no visible slides.

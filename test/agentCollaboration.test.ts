@@ -134,7 +134,14 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
   it('removes a shared slide from the Base authoring page while keeping it in its variant', async () => {
     const initial = agentFixtureDeck();
     const [shared, retained] = initial.slides;
-    initial.variants = [{ id: 'variant-recap', name: 'Recap', slideIds: [shared.id] }];
+    retained.variantSourceId = shared.id;
+    const text = shared.elements.find((element) => element.type === 'text');
+    expect(text).toBeDefined();
+    initial.variants = [{
+      id: 'variant-recap', name: 'Recap', slideIds: [shared.id],
+      textOverrides: [{ elementId: text!.id, html: 'Recap title' }],
+      visibility: [{ slideId: shared.id, skipped: true }],
+    }];
     const workspace = await open(kind, initial);
     const page = await exportPage(workspace, '1,2');
     await workspace.write('base.html', withSections(page, sections(page).slice(1)));
@@ -143,6 +150,7 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     const deck = await workspace.deck();
     expect(deck.slides.map(({ id }) => id)).toEqual(initial.slides.slice(1).map(({ id }) => id));
     expect(deck.slides[0].id).toBe(retained.id);
+    expect(deck.slides[0].variantSourceId).toBe(shared.id);
     expect(deck.variants).toEqual(initial.variants);
     expect(deck.variantSlides).toEqual([shared]);
   });

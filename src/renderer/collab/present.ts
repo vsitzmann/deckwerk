@@ -1,4 +1,4 @@
-import { BASE_VARIANT, projectVariant } from '@shared/deckVariants.js';
+import { BASE_VARIANT, cursorForVariant, presentationVariantOptions, projectVariant } from '@shared/deckVariants.js';
 import '../player/player.css';
 import '../player/type.css';
 import '../appChrome.css';
@@ -96,7 +96,7 @@ window.addEventListener('keydown', (event) => {
 }, true);
 
 const params = new URLSearchParams(location.search);
-const variantId = params.get('variant') ?? BASE_VARIANT;
+let variantId = params.get('variant') ?? BASE_VARIANT;
 const deckId = params.get('deck');
 if (!deckId) {
   document.body.textContent = 'Missing ?deck= parameter.';
@@ -116,7 +116,7 @@ const startSlide = slideIdParam ? 0 : Math.max(0, Number(slideParam) - 1);
  * spilling into the rest of the deck.
  */
 const endParam = params.get('endSlide');
-const range: PresentationRange | null = endParam !== null && Number.isFinite(Number(endParam))
+let range: PresentationRange | null = endParam !== null && Number.isFinite(Number(endParam))
   ? { start: startSlide, end: Math.max(startSlide, Number(endParam) - 1) }
   : null;
 const agentViewer = params.get('agent') === '1';
@@ -180,6 +180,7 @@ const stageHost = document.getElementById('stage')!;
 const speakerHost = document.getElementById('speaker')!;
 
 let deck: Deck | null = null;
+let sessionDeck: Deck | null = null;
 let themeCss = '';
 let player: Player | null = null;
 let speaker: SpeakerView | null = null;
@@ -221,7 +222,7 @@ function announceExit(): void {
 function reportShownSlide(): void {
   if (!embedded) return;
   const slideId = deck?.slides[lastState.cursor.slide]?.id;
-  if (slideId) window.parent.postMessage({ type: 'present-at', slideId }, location.origin);
+  if (slideId) window.parent.postMessage({ type: 'present-at', slideId, variantId }, location.origin);
 }
 
 function exitPresentation(): void {
@@ -263,6 +264,7 @@ function publishState(cursor: Cursor, steps: number): void {
     slideStartedAt = Date.now();
   }
   lastState = {
+    ...(sessionDeck?.variants?.length ? { variantId } : {}),
     cursor,
     steps,
     startedAt,
@@ -392,10 +394,14 @@ function mountSpeaker(): void {
     resolveSrc,
     onCommand: sendCommand,
     onNotesChange: (slideId, notes) => {
-      if (!deck) return;
-      const slides = deck.slides.map((slide) => slide.id === slideId ? { ...slide, notes } : slide);
-      const nextDeck = { ...deck, slides };
-      bridge.localEdit(deck, nextDeck, 'Edit speaker notes');
+      if (!sessionDeck) return;
+      const update = (slide: Deck['slides'][number]) => slide.id === slideId ? { ...slide, notes } : slide;
+      const nextDeck = {
+        ...sessionDeck,
+        slides: sessionDeck.slides.map(update),
+        ...(sessionDeck.variantSlides ? { variantSlides: sessionDeck.variantSlides.map(update) } : {}),
+      };
+      bridge.localEdit(sessionDeck, nextDeck, 'Edit speaker notes');
       applyDeck(nextDeck, null, 'session');
     },
     // The browser cannot place a window on a display, so this swaps which
@@ -406,6 +412,7 @@ function mountSpeaker(): void {
   });
   if (themeCss) speaker.setTheme(themeCss);
   if (deck) speaker.setDeck(deck);
+  speaker.setVariants(sessionDeck ? presentationVariantOptions(sessionDeck) : [], variantId);
   speaker.setState(lastState);
   unbindSpeakerKeys = bindSpeakerKeys(window, sendCommand, speaker);
   retitle();
@@ -450,6 +457,7 @@ function setRole(
 /* --- deck delivery --------------------------------------------------------- */
 
 function applyDeck(nextDeck: Deck, nextThemeCss: string | null, source: 'seed' | 'session'): void {
+  sessionDeck = nextDeck;
   nextDeck = projectVariant(nextDeck, variantId);
   const first = deck === null;
   deck = nextDeck;
@@ -472,7 +480,7 @@ function applyDeck(nextDeck: Deck, nextThemeCss: string | null, source: 'seed' |
     // Hand the deck to the other surface unasked. Its own hello went out
     // before this one existed — Speaker View opens the audience window first
     // — so without this it sat black for the length of its own handshake.
-    bus?.post({ kind: 'seed', deck: nextDeck, themeCss, mediaVariants: mediaVariantsSnapshot(), hostClientId: hostClientId ?? undefined });
+    bus?.post({ kind: 'seed', deck: sessionDeck, variantId, themeCss, mediaVariants: mediaVariantsSnapshot(), hostClientId: hostClientId ?? undefined });
     return;
   }
   if (player) {
@@ -480,6 +488,7 @@ function applyDeck(nextDeck: Deck, nextThemeCss: string | null, source: 'seed' |
     readiness.painting();
   }
   speaker?.setDeck(nextDeck);
+  speaker?.setVariants(presentationVariantOptions(sessionDeck), variantId);
 }
 
 /* --- bus ------------------------------------------------------------------- */
@@ -488,8 +497,8 @@ bus?.subscribe((message) => {
   if (message.kind === 'hello') {
     // Whichever surface already has the deck seeds the other, so the second
     // window paints from memory instead of waiting out its own handshake.
-    if (!deck) return;
-    bus.post({ kind: 'seed', deck, themeCss, mediaVariants: mediaVariantsSnapshot(), hostClientId: hostClientId ?? undefined });
+    if (!sessionDeck) return;
+    bus.post({ kind: 'seed', deck: sessionDeck, variantId, themeCss, mediaVariants: mediaVariantsSnapshot(), hostClientId: hostClientId ?? undefined });
     // Only the audience owns the cursor, so only it reports where the show is.
     if (role === 'audience') bus.post({ kind: 'state', state: lastState });
     return;
@@ -497,12 +506,25 @@ bus?.subscribe((message) => {
   if (message.kind === 'seed') {
     if (message.hostClientId) hostClientId = message.hostClientId;
     if (deck) return;
+    if (message.variantId !== undefined && message.variantId !== variantId) {
+      variantId = message.variantId;
+      range = null;
+    }
     setMediaVariants(message.mediaVariants);
     applyDeck(message.deck, message.themeCss, 'seed');
     return;
   }
   if (message.kind === 'state') {
     if (role !== 'speaker') return;
+    if (message.state.variantId !== undefined && message.state.variantId !== variantId) {
+      variantId = message.state.variantId;
+      range = message.state.range ?? null;
+      if (sessionDeck) {
+        deck = projectVariant(sessionDeck, variantId);
+        speaker?.setDeck(deck);
+        speaker?.setVariants(presentationVariantOptions(sessionDeck), variantId);
+      }
+    }
     lastState = message.state;
     speaker?.setState(message.state);
     remotes?.publish();
@@ -530,7 +552,18 @@ bus?.subscribe((message) => {
   // A command is the speaker's; only the audience acts on it.
   if (role !== 'audience' || !player) return;
   const command = message.command;
-  if (command.type === 'goTo') runCommand(command);
+  if (command.type === 'switchVariant') {
+    if (!sessionDeck || !deck || command.variantId === variantId
+      || !presentationVariantOptions(sessionDeck).some(({ id }) => id === command.variantId)) return;
+    const next = projectVariant(sessionDeck, command.variantId);
+    const cursor = cursorForVariant(deck.slides, next.slides, player.getCursor());
+    variantId = command.variantId;
+    range = null;
+    timedSlide = -1;
+    deck = next;
+    player.setDeck(next, cursor, { morph: false });
+    readiness.painting();
+  } else if (command.type === 'goTo') runCommand(command);
   else if (command.type === 'next' || command.type === 'prev' || command.type === 'toggleBlank') {
     runCommand({ type: command.type });
   } else if (command.type === 'exit') {

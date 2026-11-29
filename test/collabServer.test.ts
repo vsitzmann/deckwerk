@@ -671,6 +671,21 @@ describe('collab server', () => {
     expect(await response.json()).toEqual({ ok: true });
   });
 
+  it('names an all-hidden variant in the web export probe', async () => {
+    const { client } = await connect('Exporter');
+    client.send({
+      kind: 'txn', txnId: 'hidden-export', baseSeq: 0, label: 'Create recap',
+      ops: [
+        { op: 'setVariant', variantId: 'variant-recap', variant: { name: 'Recap', slideIds: ['s1'] } },
+        { op: 'setVariantVisibility', variantId: 'variant-recap', slideId: 's1', skipped: true },
+      ],
+    });
+    await client.nextOfKind('txn');
+    const response = await fetch(exportUrl(`deck=${DECK_ID}&variant=variant-recap&probe=1`));
+    expect(response.status).toBe(400);
+    expect(await response.json()).toEqual({ error: '“Recap” has no visible slides to export.' });
+  });
+
   it('exports the live session as a self-contained web bundle', async () => {
     // An edit that has not been written to disk still belongs in the export:
     // the bundle is what everyone currently sees, not what was last saved.

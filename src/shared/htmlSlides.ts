@@ -843,6 +843,7 @@ export function carrySlideState(previous: Slide, compiled: Slide, base?: SlideBa
     ? mergedWithConcurrentEdits(previous, compiled, base)
     : null;
   const next = structuredClone(concurrent?.slide ?? compiled);
+  if (previous.variantSourceId !== undefined) next.variantSourceId = previous.variantSourceId;
   const state = base?.state;
   if (state) {
     // The page states its notes and its skip, and recorded what they were

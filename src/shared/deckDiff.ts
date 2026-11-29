@@ -38,6 +38,38 @@ export function diffDecks(prev: Deck, next: Deck): AgentOperation[] {
         ...(before && patch.slideIds ? { baseSlideIds: [...before.slideIds] } : {}),
       });
     }
+    if (before?.textOverrides !== variant.textOverrides) {
+      const overrides = new Map(before?.textOverrides?.map((override) => [override.elementId, override]));
+      for (const { elementId, ...value } of variant.textOverrides ?? []) {
+        const previous = overrides.get(elementId);
+        if (!jsonEqual(previous, { elementId, ...value })) {
+          ops.push({ op: 'setVariantText', variantId: variant.id, elementId, override: value,
+            ...(previous ? { baseHtml: previous.html } : {}) });
+        }
+        overrides.delete(elementId);
+      }
+      for (const elementId of overrides.keys()) {
+        ops.push({ op: 'setVariantText', variantId: variant.id, elementId, override: null });
+      }
+    }
+    if (before?.visibility !== variant.visibility) {
+      const overrides = new Map(before?.visibility?.map(({ slideId, skipped }) => [slideId, skipped]));
+      for (const { slideId, skipped } of variant.visibility ?? []) {
+        const old = overrides.get(slideId);
+        if (old !== skipped) {
+          const prevBase = prev.slides.find((slide) => slide.id === slideId);
+          const nextBase = next.slides.find((slide) => slide.id === slideId);
+          const pinsAnInheritedValue = old === undefined && prevBase && nextBase
+            && Boolean(prevBase.skipped) === skipped && Boolean(nextBase.skipped) !== skipped;
+          ops.push({ op: 'setVariantVisibility', variantId: variant.id, slideId, skipped,
+            ...(pinsAnInheritedValue ? { ifInherited: true } : {}) });
+        }
+        overrides.delete(slideId);
+      }
+      for (const slideId of overrides.keys()) {
+        ops.push({ op: 'setVariantVisibility', variantId: variant.id, slideId, skipped: null });
+      }
+    }
     beforeVariants.delete(variant.id);
   }
   for (const variantId of beforeVariants.keys()) ops.push({ op: 'setVariant', variantId, variant: null });

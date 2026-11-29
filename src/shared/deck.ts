@@ -604,6 +604,8 @@ export const TimelineEntrySchema = z.object({
 
 export const SlideSchema = z.object({
   id: Id,
+  /** Original slide identity for independent copies made between variants. */
+  variantSourceId: Id.optional(),
   name: z.string().default(''),
   background: SlideBackgroundSchema.default({ color: null, image: null }),
   notes: z.string().default(''),
@@ -624,10 +626,18 @@ export const SlideSchema = z.object({
 });
 
 export const VariantIdSchema = z.string().regex(/^variant-[a-zA-Z0-9_-]+$/);
+export const VariantTextOverrideSchema = z.object({
+  elementId: Id,
+  html: z.string(),
+  /** Content-driven geometry changes, stored relative to the shared box. */
+  fit: z.object({ x: z.number(), y: z.number(), w: z.number(), h: z.number() }).optional(),
+});
 export const DeckVariantSchema = z.object({
   id: VariantIdSchema,
   name: z.string().trim().min(1).max(80),
   slideIds: z.array(Id),
+  textOverrides: z.array(VariantTextOverrideSchema).optional(),
+  visibility: z.array(z.object({ slideId: Id, skipped: z.boolean() })).optional(),
 });
 
 /**
@@ -705,6 +715,7 @@ export type CodeEl = z.infer<typeof CodeElement>;
 export type UnsupportedEl = z.infer<typeof UnsupportedElement>;
 export type Slide = z.infer<typeof SlideSchema>;
 export type DeckVariant = z.infer<typeof DeckVariantSchema>;
+export type VariantTextOverride = z.infer<typeof VariantTextOverrideSchema>;
 export type Comment = z.infer<typeof CommentSchema>;
 export type Deck = z.infer<typeof DeckSchema>;
 export type ThemeStyle = z.infer<typeof ThemeStyleSchema>;

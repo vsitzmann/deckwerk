@@ -1,3 +1,4 @@
+import { mountVariantScopeBar } from '../editor/variantScopeBar.js';
 import { variantOptions } from '@shared/deckVariants.js';
 import { createVariantControl } from '../editor/variantControls.js';
 import '../player/player.css';
@@ -355,6 +356,7 @@ const mediaPanel = new MediaPanel(mediaHost, store, {
 });
 installMediaDrop(el('canvas'), store, mediaPanel);
 const rail = new SlideRail(el('rail'), store);
+mountVariantScopeBar(store, el('body'), () => canvas.endTextEditing());
 rail.onStatus = setStatusMessage;
 const objectsDrawer = document.createElement('div');
 objectsDrawer.id = 'objects';
@@ -1014,6 +1016,10 @@ function startPresentation(speakerView = false): void {
   }
   const { deck, slideIndex, slideSelection } = store.get();
   const range = rangeForSlideSelection(deck.slides, slideSelection);
+  if (!deck.slides.slice(range?.start, range ? range.end + 1 : undefined).some((slide) => !slide.skipped)) {
+    setStatusMessage('Show at least one slide in the current selection before presenting.');
+    return;
+  }
   const variantId = store.activeVariantId;
   void startPresenting(
     deckId!,
@@ -1025,7 +1031,8 @@ function startPresentation(speakerView = false): void {
       speakerView,
       onStatus: setStatusMessage,
       // Leave the show where it was, not where it started.
-      onEnd: (slideId) => {
+      onEnd: (slideId, presentedVariant) => {
+        if (presentedVariant) store.switchVariant(presentedVariant);
         const index = store.get().deck.slides.findIndex((slide) => slide.id === slideId);
         if (index >= 0) store.selectSlide(index);
       },
@@ -1266,7 +1273,7 @@ function buildToolbar(): void {
   });
   const compactFile = createToolbarPicker('File', compactFileEntries, { deckOnly: true });
   compactFile.classList.add('toolbar-compact-file-action');
-  left.append(fileActions, compactFile, createVariantControl(store, () => canvas.endTextEditing()));
+  left.append(fileActions, compactFile, createVariantControl(store, () => canvas.endTextEditing(), rail));
 
   const mid = document.createElement('div');
   mid.className = 'bar-group bar-center';

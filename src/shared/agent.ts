@@ -1,9 +1,11 @@
-import { allDeckSlides, assignVariant, VariantSlideStorage } from './deckVariants.js';
+import { allDeckSlides, assignVariant, setVariantSlideVisibility, VariantSlideStorage } from './deckVariants.js';
+import { setVariantText } from './variantText.js';
 import { z } from 'zod';
 import {
   CommentSchema,
   DeckSchema,
   DeckVariantSchema,
+  VariantTextOverrideSchema,
   ElementSchema,
   SlideSchema,
   parseDeck,
@@ -162,8 +164,22 @@ const UpdateDeckOperation = z.object({
 const SetVariantOperation = z.object({
   op: z.literal('setVariant'),
   variantId: DeckVariantSchema.shape.id,
-  variant: DeckVariantSchema.omit({ id: true }).partial().nullable(),
+  variant: DeckVariantSchema.omit({ id: true, textOverrides: true, visibility: true }).partial().nullable(),
   baseSlideIds: DeckVariantSchema.shape.slideIds.optional(),
+});
+const SetVariantTextOperation = z.object({
+  op: z.literal('setVariantText'),
+  variantId: DeckVariantSchema.shape.id,
+  elementId: z.string(),
+  override: VariantTextOverrideSchema.omit({ elementId: true }).nullable(),
+  baseHtml: z.string().optional(),
+});
+const SetVariantVisibilityOperation = z.object({
+  op: z.literal('setVariantVisibility'),
+  variantId: DeckVariantSchema.shape.id,
+  slideId: z.string(),
+  skipped: z.boolean().nullable(),
+  ifInherited: z.boolean().optional(),
 });
 const SetSlideStorageOperation = z.object({
   op: z.literal('setSlideStorage'),
@@ -252,6 +268,8 @@ export const AgentOperationSchema = z.preprocess(slidePropertiesIdFromSlideId, z
   DeleteElementsOperation,
   UpdateDeckOperation,
   SetVariantOperation,
+  SetVariantTextOperation,
+  SetVariantVisibilityOperation,
   SetSlideStorageOperation,
   SetSlidePropertiesOperation,
 ]));
@@ -360,6 +378,12 @@ function applyOperation(deck: Deck, operation: AgentOperation, storage: VariantS
     }
     case 'setVariant':
       assignVariant(deck, operation.variantId, operation.variant);
+      return;
+    case 'setVariantText':
+      setVariantText(deck, operation.variantId, operation.elementId, operation.override);
+      return;
+    case 'setVariantVisibility':
+      setVariantSlideVisibility(deck, operation.variantId, operation.slideId, operation.skipped);
       return;
     case 'setSlideStorage':
       requireSlideIndex(deck, operation.slideId);

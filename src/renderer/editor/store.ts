@@ -1,4 +1,5 @@
-import { allDeckSlides, assignVariant, BASE_VARIANT, commitVariantView, compareIds, projectVariant, variantOptions, withVariants } from '@shared/deckVariants.js';
+import { allDeckSlides, assignVariant, BASE_VARIANT, commitVariantView, compareIds, projectVariant, pruneVariantOverrides, setSlideVisibility, setVariantSlideVisibility, slidesForVariant, variantOptions, withVariants } from '@shared/deckVariants.js';
+import { setVariantText } from '@shared/variantText.js';
 import type { Deck, Slide, SlideElement } from '@shared/deck.js';
 import { DeckSchema, NEW_MEDIA_FIT, SlideSchema, parseDeck } from '@shared/deck.js';
 import { renameRetiredFields } from '@shared/fieldAliases.js';
@@ -137,7 +138,8 @@ export class EditorStore {
 
   private state: EditorState;
   private variantId = BASE_VARIANT;
-  private projection: { source: Deck; id: string; deck: Deck } | null = null;
+  private sharedText = false;
+  private projection: { source: Deck; id: string; sharedText: boolean; deck: Deck } | null = null;
   private variantCursors = new Map<string, string>();
   private listeners = new Set<Listener>();
   private historyListeners = new Set<() => void>();
@@ -213,11 +215,37 @@ export class EditorStore {
       ? this.variantId : BASE_VARIANT;
   }
 
+  get editingSharedText(): boolean {
+    return this.activeVariantId === BASE_VARIANT || this.sharedText;
+  }
+
+  setSharedTextEditing(shared: boolean): void {
+    if (shared === this.sharedText || this.activeVariantId === BASE_VARIANT) return;
+    this.sharedText = shared;
+    this.emit();
+  }
+
+  resetVariantText(elementIds: readonly string[]): void {
+    const variantId = this.activeVariantId;
+    this.commitDocument((deck) => {
+      for (const id of elementIds) setVariantText(deck, variantId, id, null);
+    }, { label: 'Restore shared text' });
+  }
+
+  changeSlideVisibility(ids: ReadonlySet<string>, skipped: boolean): void {
+    const variantId = this.activeVariantId;
+    const action = skipped ? 'Hide' : 'Show';
+    const name = variantOptions(this.document).find(({ id }) => id === variantId)?.name;
+    const label = this.document.variants?.length ? `${action} slides in ${name}` : `${action} slide`;
+    this.commitDocument((deck) => setSlideVisibility(deck, variantId, ids, skipped), { label });
+  }
+
   private viewDeck(): Deck {
     const source = this.state.deck;
     const id = this.activeVariantId;
-    if (!this.projection || this.projection.source !== source || this.projection.id !== id) {
-      this.projection = { source, id, deck: projectVariant(source, id) };
+    const sharedText = this.editingSharedText;
+    if (!this.projection || this.projection.source !== source || this.projection.id !== id || this.projection.sharedText !== sharedText) {
+      this.projection = { source, id, sharedText, deck: projectVariant(source, id, sharedText) };
     }
     return this.projection.deck;
   }
@@ -228,6 +256,7 @@ export class EditorStore {
     const anchor = this.cursorAnchor();
     if (anchor) this.variantCursors.set(this.activeVariantId, anchor);
     this.variantId = id;
+    this.sharedText = false;
     const slides = this.viewDeck().slides;
     const remembered = this.variantCursors.get(id) ?? null;
     const target = slides.some((slide) => slide.id === anchor) ? anchor : remembered;
@@ -243,7 +272,13 @@ export class EditorStore {
   createVariant(name: string): void {
     const id = makeId('variant');
     const slideIds = this.viewDeck().slides.map((slide) => slide.id);
-    this.commitDocument((deck) => assignVariant(deck, id, { name, slideIds }), { label: `Create variant “${name}”` });
+    const sourceId = this.activeVariantId;
+    this.commitDocument((deck) => {
+      const source = deck.variants?.find((variant) => variant.id === sourceId);
+      assignVariant(deck, id, { name, slideIds });
+      for (const { elementId, ...content } of source?.textOverrides ?? []) setVariantText(deck, id, elementId, content);
+      for (const { slideId, skipped } of source?.visibility ?? []) setVariantSlideVisibility(deck, id, slideId, skipped);
+    }, { label: `Create variant “${name}”` });
     this.switchVariant(id);
   }
 
@@ -267,7 +302,7 @@ export class EditorStore {
 
   /** Append references or independent copies in the destination's slide order. */
   sendSlidesToVariant(id: string, copy: boolean): number {
-    const selected = this.selectedSlides();
+    const selected = this.variantSelectedSlides();
     const destination = this.document.variants?.find((variant) => variant.id === id);
     if ((id !== BASE_VARIANT && !destination) || selected.length === 0 || this.editLocked) return 0;
     const existing = new Set(destination?.slideIds ?? this.document.slides.map((slide) => slide.id));
@@ -275,8 +310,9 @@ export class EditorStore {
     if (!incoming.length) return 0;
     this.commitDocument((deck) => {
       if (!destination) {
-        deck.slides.push(...incoming);
         const ids = new Set(incoming.map((slide) => slide.id));
+        const originals = new Map(deck.variantSlides?.map((slide) => [slide.id, slide]));
+        deck.slides.push(...(copy ? incoming : incoming.map((slide) => originals.get(slide.id) ?? slide)));
         deck.variantSlides = deck.variantSlides?.filter((slide) => !ids.has(slide.id));
         if (!deck.variantSlides?.length) delete deck.variantSlides;
         return;
@@ -289,8 +325,9 @@ export class EditorStore {
     return incoming.length;
   }
 
-  detachVariantSlides(): number {
-    const selected = this.selectedSlides().filter((slide) => this.otherVariantUses(slide.id));
+  detachVariantSlides(onlyCurrent = false): number {
+    const selected = this.variantSelectedSlides().filter((slide) =>
+      (!onlyCurrent || slide.id === this.slide?.id) && this.otherVariantUses(slide.id));
     if (!selected.length || this.editLocked) return 0;
     const copies = new Map(selected.map((slide) => [slide.id, cloneVariantSlide(slide)]));
     this.commit((deck) => {
@@ -300,10 +337,37 @@ export class EditorStore {
     return selected.length;
   }
 
+  private variantSelectedSlides(): Slide[] {
+    const selection = this.state.slideSelection;
+    return slidesForVariant(this.document, this.activeVariantId).filter((slide) => selection.has(slide.id));
+  }
+
   otherVariantUses(slideId: string): boolean {
     return (this.activeVariantId !== BASE_VARIANT && this.document.slides.some((slide) => slide.id === slideId))
       || Boolean(this.document.variants?.some((variant) =>
         variant.id !== this.activeVariantId && variant.slideIds.includes(slideId)));
+  }
+
+  copyVariantObject(sourceId: string, elementId: string, targetId: string, sourceVariantId?: string): boolean {
+    if (this.editLocked || sourceId === targetId) return false;
+    const slides = allDeckSlides(this.document);
+    const source = (sourceVariantId ? slidesForVariant(this.document, sourceVariantId) : slides)
+      .find((slide) => slide.id === sourceId);
+    const element = source?.elements.find((item) => item.id === elementId);
+    if (!source || !element || !slides.some((slide) => slide.id === targetId)) return false;
+    const copy = cloneJson(element);
+    delete copy.comments;
+    const elements = [copy];
+    const timeline = cloneJson(source.timeline.filter(({ action, trigger }) =>
+      action.target === elementId && (!trigger.ref || trigger.ref === elementId)));
+    remapElementIds(elements, timeline);
+    this.commitDocument((deck) => {
+      const target = allDeckSlides(deck).find((slide) => slide.id === targetId)!;
+      copy.z = Math.max(0, ...target.elements.map(({ z }) => z)) + 1;
+      target.elements.push(copy);
+      target.timeline.push(...timeline);
+    }, { label: 'Copy object between variants' });
+    return true;
   }
 
   /** Whether pointer-driven edits are currently being grouped into one change. */
@@ -352,6 +416,7 @@ export class EditorStore {
     opts: { keepView?: boolean; history?: DeckHistoryDocument } = {},
   ): void {
     this.variantId = BASE_VARIANT;
+    this.sharedText = false;
     this.variantCursors.clear();
     this.undoStack = [];
     this.redoStack = [];
@@ -613,7 +678,8 @@ export class EditorStore {
   private commitView(previous: Deck, draft: Deck, opts: Parameters<EditorStore['commit']>[1]): void {
     const view = reshareDeck(previous, draft);
     const document = this.state.deck;
-    this.finishCommit(document, commitVariantView(document, view, this.activeVariantId), opts ?? {});
+    this.finishCommit(document, commitVariantView(document, view, this.activeVariantId, previous,
+      !this.editingSharedText, opts?.measurement), opts ?? {});
   }
 
   /** For deck-level operations that address every variant by stable id. */
@@ -621,7 +687,8 @@ export class EditorStore {
     const previous = this.state.deck;
     const draft = cloneJson(previous);
     fn(draft);
-    this.finishCommit(previous, reshareDeck(previous, withVariants(draft, draft.variants, draft.variantSlides)), opts);
+    const normalized = withVariants(draft, draft.variants, draft.variantSlides);
+    this.finishCommit(previous, reshareDeck(previous, pruneVariantOverrides(normalized)), opts);
   }
 
   private finishCommit(
@@ -845,6 +912,7 @@ export class EditorStore {
       && slideSelection.size === this.state.slideSelection.size
       && [...slideSelection].every((id) => this.state.slideSelection.has(id));
     if (unchanged) return;
+    if (clamped !== this.state.slideIndex) this.sharedText = false;
     this.state = {
       ...this.state,
       slideIndex: clamped,
@@ -877,6 +945,7 @@ export class EditorStore {
       ? clamped
       : this.viewDeck().slides.findIndex((candidate) => slideSelection.has(candidate.id));
     this.slideSelectionAnchor = clamped;
+    if (slideIndex !== this.state.slideIndex) this.sharedText = false;
     this.state = {
       ...this.state,
       slideIndex,
@@ -898,6 +967,7 @@ export class EditorStore {
       this.viewDeck().slides.slice(lo, hi + 1).map((slide) => slide.id),
     );
     this.slideSelectionAnchor = start;
+    if (end !== this.state.slideIndex) this.sharedText = false;
     this.state = {
       ...this.state,
       slideIndex: end,
@@ -1224,6 +1294,7 @@ export class EditorStore {
 function cloneVariantSlide(source: Slide): Slide {
   const slide = cloneJson(source);
   remapSlideIds(slide);
+  slide.variantSourceId = source.variantSourceId ?? source.id;
   if (source.morphFromPrevious === undefined) delete slide.morphFromPrevious;
   else slide.morphFromPrevious = source.morphFromPrevious;
   for (const [index, element] of slide.elements.entries()) {
@@ -1298,6 +1369,8 @@ function operationTargets(operations: AgentOperation[]): string {
   const ids = new Set<string>();
   for (const operation of operations) {
     if (operation.op === 'updateComments') ids.add(`comments:${operation.elementId ?? operation.slideId}`);
+    else if (operation.op === 'setVariantText') ids.add(`${operation.variantId}:${operation.elementId}`);
+    else if (operation.op === 'setVariantVisibility') ids.add(`${operation.variantId}:${operation.slideId}`);
     else if ('elementId' in operation) ids.add(operation.elementId);
     else if ('elementIds' in operation) for (const id of operation.elementIds) ids.add(id);
     else if ('slideId' in operation) ids.add(`slide:${operation.slideId}`);

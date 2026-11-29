@@ -1,6 +1,7 @@
 import '../player/player.css';
 import './standalone.css';
-import { parseDeckForPlayback, type DeckVariant } from '@shared/deck.js';
+import { parseDeckForPlayback } from '@shared/deck.js';
+import { cursorForVariant, type ExportedVariant } from '@shared/deckVariants.js';
 import { bindPresentKeys } from '../player/keys.js';
 import { Player } from '../player/player.js';
 import { eventOnInteractiveWeb, slideLinkFromEvent } from '../player/links.js';
@@ -19,7 +20,7 @@ import { eventOnInteractiveWeb, slideLinkFromEvent } from '../player/links.js';
 declare global {
   interface Window {
     __DECK__?: unknown;
-    __DECK_VARIANTS__?: DeckVariant[];
+    __DECK_VARIANTS__?: ExportedVariant[];
     /** Test/diagnostic handle for rendering an exact slide build state. */
     __SLIDE_PLAYER__?: Player;
   }
@@ -45,10 +46,9 @@ function boot(): void {
   }
   const { deck, dropped } = parsed;
   const variants = window.__DECK_VARIANTS__ ?? [];
-  const slidesById = new Map(deck.slides.map((slide) => [slide.id, slide]));
-  const variantDeck = (variant: DeckVariant) => ({
+  const variantDeck = (variant: ExportedVariant) => ({
     ...deck,
-    slides: variant.slideIds.flatMap((id) => slidesById.get(id) ?? []),
+    slides: variant.slideIndexes.flatMap((index) => deck.slides[index] ?? []),
   });
   let currentDeck = variants.length > 1 ? variantDeck(variants[0]) : deck;
   for (const what of dropped) console.warn(`Left out what this player cannot read: ${what}`);
@@ -63,27 +63,67 @@ function boot(): void {
   bindPresentKeys(window, player);
 
   if (variants.length > 1) {
-    const field = document.createElement('label');
-    field.className = 'export-variant-control';
+    const control = document.createElement('div');
+    control.className = 'export-variant-control';
+    const trigger = document.createElement('button');
+    trigger.type = 'button';
+    trigger.className = 'export-variant-trigger';
+    trigger.textContent = '⋯';
+    trigger.title = 'Presentation variants (V)';
+    trigger.setAttribute('aria-label', 'Presentation variants');
+    trigger.setAttribute('aria-expanded', 'false');
+    trigger.setAttribute('aria-keyshortcuts', 'V');
     const select = document.createElement('select');
+    select.hidden = true;
     select.setAttribute('aria-label', 'Presentation variant');
-    for (const variant of variants) {
-      const option = document.createElement('option');
-      option.value = variant.id;
-      option.textContent = variant.name;
-      select.append(option);
-    }
+    for (const variant of variants) select.append(new Option(variant.name, variant.id));
+    let active = variants[0].id;
+
+    const toggle = (open: boolean, returnFocus = false): void => {
+      select.hidden = !open;
+      trigger.setAttribute('aria-expanded', String(open));
+      if (open) select.focus();
+      else if (returnFocus) trigger.focus();
+      else if (control.contains(document.activeElement)) (document.activeElement as HTMLElement).blur();
+    };
+    trigger.addEventListener('click', () => toggle(select.hidden));
     select.addEventListener('change', () => {
       const variant = variants.find(({ id }) => id === select.value);
-      if (!variant) return;
-      const cursor = player.getCursor();
-      const currentId = currentDeck.slides[cursor.slide]?.id;
-      currentDeck = variantDeck(variant);
-      const match = currentDeck.slides.findIndex((slide) => slide.id === currentId);
-      player.setDeck(currentDeck, match < 0 ? { slide: cursor.slide, step: 0 } : { ...cursor, slide: match });
+      if (variant && variant.id !== active) {
+        const nextDeck = variantDeck(variant);
+        const cursor = cursorForVariant(currentDeck.slides, nextDeck.slides, player.getCursor());
+        currentDeck = nextDeck;
+        active = variant.id;
+        player.setDeck(currentDeck, cursor, { morph: false });
+      }
+      toggle(false);
     });
-    field.append(select);
-    document.body.append(field);
+    control.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') event.stopPropagation();
+    });
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape' && !select.hidden) {
+        event.stopImmediatePropagation();
+        toggle(false, true);
+      } else if (select.hidden && event.key.toLowerCase() === 'v' && !event.repeat
+        && !event.altKey && !event.ctrlKey && !event.metaKey
+        && !(event.target instanceof HTMLElement && event.target.isContentEditable)) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        toggle(true);
+      }
+    }, true);
+    window.addEventListener('pointerdown', (event) => {
+      if (!select.hidden && event.target instanceof Node && !control.contains(event.target)) {
+        event.preventDefault();
+        toggle(false);
+      }
+    });
+    control.addEventListener('focusout', (event) => {
+      if (event.relatedTarget instanceof Node && !control.contains(event.relatedTarget)) toggle(false);
+    });
+    control.append(trigger, select);
+    document.body.append(control);
   }
 
   // Deep-linking for humans and agents alike: index.html#7 opens slide 7.

@@ -1,4 +1,4 @@
-import { BASE_VARIANT, projectVariant, selectedVariants } from '@shared/deckVariants.js';
+import { BASE_VARIANT, presentationVariantOptions, projectVariant, requireExportableVariants, selectedVariants } from '@shared/deckVariants.js';
 import { constants, existsSync, mkdirSync, watch } from 'node:fs';
 import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -668,8 +668,17 @@ function sessionForWindow(state: DeckWindowState, sender: WebContents): DeckSess
   if (!session) return null;
   const printDeck = printDecks.get(sender);
   if (printDeck) return { ...session, deck: printDeck };
-  if (sender !== state.present?.webContents && sender !== state.presenter?.webContents) return session;
-  return { ...session, deck: projectVariant(session.deck, state.presentationVariantId) };
+  const speaker = sender === state.presenter?.webContents;
+  if (!speaker && sender !== state.present?.webContents) return session;
+  const variantId = state.presentationVariantId;
+  return {
+    ...session,
+    deck: projectVariant(session.deck, variantId),
+    presentation: {
+      variantId,
+      ...(speaker ? { variants: presentationVariantOptions(session.deck) } : {}),
+    },
+  };
 }
 
 /** Push deck changes to one document's windows so they never show stale content. */
@@ -1355,6 +1364,17 @@ function registerHandlers(): void {
   ipcMain.on(IPC.presentCommand, (event, command: PresentationCommand) => {
     const state = ownerOf(event.sender);
     if (!state) return;
+    if (command.type === 'switchVariant') {
+      if (event.sender !== state.presenter?.webContents || !state.session
+        || command.variantId === state.presentationVariantId
+        || !presentationVariantOptions(state.session.deck).some(({ id }) => id === command.variantId)) return;
+      state.presentationVariantId = command.variantId;
+      state.presentationState = null;
+      for (const win of [state.presenter, state.present]) {
+        if (win && !win.isDestroyed()) win.webContents.send(IPC.deckState, sessionForWindow(state, win.webContents));
+      }
+      return;
+    }
     if (command.type === 'exit') {
       state.present?.close();
       state.presenter?.close();
@@ -1372,6 +1392,7 @@ function registerHandlers(): void {
   ipcMain.on(IPC.presentState, (event, presentation: PresentationState) => {
     const state = ownerOf(event.sender);
     if (!state) return;
+    if (presentation.variantId !== undefined && presentation.variantId !== state.presentationVariantId) return;
     state.presentationState = presentation;
     state.presenter?.webContents.send(IPC.presentState, presentation);
   });
@@ -1478,7 +1499,7 @@ function registerHandlers(): void {
     operationId?: string,
   ): Promise<string | null> => {
     const s = requireSession(event);
-    const variants = selectedVariants(s.deck, request.variantIds);
+    const variants = requireExportableVariants(s.deck, request.variantIds);
     const target = await showSaveDialog({
       title: 'Export as a standalone web page',
       buttonLabel: 'Export',
@@ -1504,7 +1525,7 @@ function registerHandlers(): void {
     const s = requireSession(event);
     const mode = request.mode ?? 'final';
     const includeHidden = request.includeHidden ?? false;
-    const variants = selectedVariants(s.deck, request.variantIds);
+    const variants = requireExportableVariants(s.deck, request.variantIds, includeHidden);
     const multiple = variants.length > 1;
     const owner = requireOwner(event);
     let destination: string;

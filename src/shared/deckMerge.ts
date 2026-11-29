@@ -1,4 +1,4 @@
-import { allDeckSlides, compareIds } from './deckVariants.js';
+import { allDeckSlides, compareIds, pruneVariantOverrides } from './deckVariants.js';
 import { parseDeck, type Comment, type Deck, type DeckVariant, type Slide, type SlideElement } from './deck.js';
 import { contentOf, mergeComments, setComments } from './comments.js';
 import { jsonEqual } from './jsonData.js';
@@ -344,7 +344,31 @@ function mergeDeckField(key: string, base: unknown, local: unknown, remote: unkn
     const name = mergeValue(before.name, left.name, right.name);
     const slideIds = mergeValue(before.slideIds, left.slideIds, right.slideIds);
     if (name === CONFLICT || slideIds === CONFLICT) return CONFLICT;
-    result.push({ id, name: name as string, slideIds: slideIds as string[] });
+    const byElement = (variant: DeckVariant) => new Map(variant.textOverrides?.map((item) => [item.elementId, item]));
+    const initial = byElement(before);
+    const localText = byElement(left);
+    const remoteText = byElement(right);
+    const textOverrides: NonNullable<DeckVariant['textOverrides']> = [];
+    for (const elementId of [...new Set([...localText.keys(), ...remoteText.keys()])].sort(compareIds)) {
+      const text = mergeValue(initial.get(elementId), localText.get(elementId), remoteText.get(elementId));
+      if (text === CONFLICT) return CONFLICT;
+      if (text) textOverrides.push(text as typeof textOverrides[number]);
+    }
+    const bySlide = (variant: DeckVariant) => new Map(variant.visibility?.map((item) => [item.slideId, item.skipped]));
+    const initialVisibility = bySlide(before);
+    const localVisibility = bySlide(left);
+    const remoteVisibility = bySlide(right);
+    const visibility: NonNullable<DeckVariant['visibility']> = [];
+    for (const slideId of [...new Set([...localVisibility.keys(), ...remoteVisibility.keys()])].sort(compareIds)) {
+      const skipped = mergeValue(initialVisibility.get(slideId), localVisibility.get(slideId), remoteVisibility.get(slideId));
+      if (skipped === CONFLICT) return CONFLICT;
+      if (typeof skipped === 'boolean') visibility.push({ slideId, skipped });
+    }
+    result.push({
+      id, name: name as string, slideIds: slideIds as string[],
+      ...(textOverrides.length ? { textOverrides } : {}),
+      ...(visibility.length ? { visibility } : {}),
+    });
   }
   return result.length ? result : undefined;
 }
@@ -570,12 +594,13 @@ export function resolveMerge(plan: MergePlan, choices: MergeChoices = {}): Merge
     ...variant, slideIds: variant.slideIds.filter((id) => final.has(id)),
   }));
   const alternate = new Set(variants?.flatMap((variant) => variant.slideIds).filter((id) => !keep.has(id)));
-  const deck = parseDeck({
+  const parsed = parseDeck({
     ...props,
     slides: order.map((id) => final.get(id)!),
     variants,
     ...(alternate.size ? { variantSlides: [...alternate].sort(compareIds).map((id) => final.get(id)!) } : {}),
   });
+  const deck = pruneVariantOverrides(parsed);
   const problems = validateDeckIntegrity(deck);
   if (problems.length > 0) throw new Error(`The merged deck is not valid: ${problems.slice(0, 3).join('; ')}`);
 
