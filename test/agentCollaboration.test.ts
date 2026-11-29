@@ -500,11 +500,26 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     expect((await templateArgs('set', 'event', 'Seminar')).json).toMatchObject({ status: 'applied' });
     expect((await templateArgs('date-format', 'dmy')).json).toMatchObject({ status: 'applied' });
 
-    const page = (await newPage(workspace,
-      '<h1 data-layout-slot="title">{{section}} — {{var:speaker}} — {{slideNumber}} — {{date}}</h1>'))
-      .replace('<section class="slide"', '<section class="slide" data-layout="template-demo" data-section-start="Methods &amp; Results"');
+    const invalid = await workspace.run('new', '.', '--layout', 'missing-layout');
+    expect(invalid.code).not.toBe(0);
+    expect(invalid.stderr).toContain('template-demo');
+    const starter = await workspace.run('new', '.', '--layout', 'template-demo', '--count', '2');
+    expect(starter.code, starter.stderr).toBe(0);
+    expect(starter.stdout.match(/data-layout="template-demo"/g)).toHaveLength(2);
+    expect(starter.stdout).toContain('<p data-layout-slot="body"></p>');
+    const page = starter.stdout
+      .replace('<h1 data-layout-slot="title"></h1>', () =>
+        '<h1 data-layout-slot="title">{{section}} — {{var:speaker}} — {{slideNumber}} — {{date}}</h1>')
+      .replace('data-layout="template-demo"', 'data-layout="template-demo" data-section-start="Methods &amp; Results"')
+      .replaceAll(/data-layout-slot="([^"]+)"/g, "data-layout-slot='$1'");
     await workspace.write('template.html', page);
-    const [id] = landed(await apply(workspace, 'template.html', '--after', '0'), workspace).changes.inserted;
+    const { inserted } = landed(await apply(workspace, 'template.html', '--after', '0'), workspace).changes;
+    expect(inserted).toHaveLength(1);
+    const [id] = inserted;
+    const stamped = await workspace.read('template.html');
+    expect(sectionIds(stamped)).toEqual([id, null]);
+    await workspace.write('template.html', stamped.replace('<body>', '<body>\n<!-- Resaved setup -->'));
+    expect(landed(await apply(workspace, 'template.html'), workspace).changes.inserted).toEqual([]);
     let deck = await workspace.deck();
     const slide = slideById(deck, id);
     expect(slide.layout).toBe('template-demo');

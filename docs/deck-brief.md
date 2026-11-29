@@ -33,6 +33,9 @@ and the theme styles them, so leave their position and type to DeckWerk.
 For a deck with templates, use `slide-agent template show .` (or
 `./deck template show` for a hosted mirror). The output lists reusable layout
 IDs, editable text slots, template variables, and date formats.
+Use `slide-agent new --layout <id> > edit/add.html` (or
+`./deck new --layout <id> > edit/add.html`) to start with the layout's editable
+text slots. Fill the slots you need. An untouched section does not add a slide.
 
 ```html
 <section class="slide" data-layout="layout-id" data-section-start="Methods">

@@ -16,7 +16,7 @@ import {
   type ComputedSlideScene,
 } from '@shared/agent.js';
 import { deckOutline, deckStyleDigest, deckTemplateDigest } from '@shared/deckDigest.js';
-import { slidesToHtml } from '@shared/htmlSlides.js';
+import { HtmlAuthoringError, newSlidesToHtml, slidesToHtml } from '@shared/htmlSlides.js';
 import { capabilities } from '@shared/capabilities.js';
 import { PLAYER_TYPE_CSS } from '@shared/playerTypeCss.js';
 import { CustomThemeSchema, parseDeck, type Comment, type Deck, type Slide, type SlideElement } from '@shared/deck.js';
@@ -103,9 +103,9 @@ const USAGE = `usage: slide-agent <command> [options]
 The loop — edit HTML, the editor syncs it back:
 
   context   [deck] [--around <slide>]     the outline, optionally target ±1
-  new       [deck] [--count <n>]          a blank authoring page: the same
-                                          skeleton, with no slide ids and no
-                                          scope, so saving it only ADDS slides
+  new       [deck] [--count <n>] [--layout <id>]
+                                          an insert-only page, optionally
+                                          with the layout's text slots
   inspect   [deck] --html [--selected|--slide id|number|a-b|--all]
                                           create a scoped authoring page —
                                           editing a section replaces its slide,
@@ -550,7 +550,7 @@ async function applyCommand(argv: string[], io: CliIo): Promise<number> {
  * the same skeleton with nothing to inherit.
  */
 async function newCommand(argv: string[], io: CliIo): Promise<number> {
-  const { flags, options, positional } = parseFlags(argv, ['count']);
+  const { flags, options, positional } = parseFlags(argv, ['count', 'layout']);
   ensureKnownFlags('new', flags, []);
   ensurePositionals('new', positional, 1);
   const deckDir = resolveDeckDir(positional[0], io);
@@ -560,11 +560,12 @@ async function newCommand(argv: string[], io: CliIo): Promise<number> {
     throw new UsageError(`--count takes a whole number of slides from 1 to 50, not "${raw}".`);
   }
   const deck = await loadDeck(deckDir);
-  io.out(slidesToHtml([], deck.canvas, {
-    typeCss: PLAYER_TYPE_CSS,
-    base: '../',
-    blank: count,
-  }));
+  try {
+    io.out(newSlidesToHtml(deck, count, PLAYER_TYPE_CSS, options.get('layout')));
+  } catch (error) {
+    if (error instanceof HtmlAuthoringError) throw new UsageError(error.message);
+    throw error;
+  }
   return EXIT_OK;
 }
 

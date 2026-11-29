@@ -197,12 +197,19 @@ class Walk {
   /** `new`, filled in, put somewhere: last, first, or after a slide named by number or id. */
   async addPage(): Promise<void> {
     const count = this.pick([1, 1, 2]);
-    const fresh = Array.from({ length: count }, () => this.section());
-    const start = await this.ws.run('new', '.', '--count', String(count));
+    const layout = this.chance(0.35) ? this.pick(['title', 'standard']) : undefined;
+    const fresh = Array.from({ length: count }, () => {
+      if (!layout) return this.section();
+      const token = this.token();
+      return { html: `<h1 data-layout-slot="title">${this.phrase(token)}</h1>`, markers: [token] };
+    });
+    const start = await this.ws.run('new', '.', '--count', String(count), ...(layout ? ['--layout', layout] : []));
     this.expect(start.code === 0, `new failed: ${start.stderr}`);
     let page = start.stdout;
     for (const section of fresh) {
-      page = page.replace(/<section class="slide" data-placeholder="true">\s*<h1 class="role-title">Title<\/h1>\s*<\/section>/, section.html);
+      page = layout
+        ? page.replace('<h1 data-layout-slot="title"></h1>', () => section.html)
+        : page.replace(/<section class="slide" data-placeholder="true">\s*<h1 class="role-title">Title<\/h1>\s*<\/section>/, () => section.html);
     }
     const where = this.pick(['last', 'last', 'first', 'number', 'id']);
     const anchorIndex = Math.floor(this.next() * this.order.length);
@@ -211,7 +218,7 @@ class Walk {
         : where === 'id' ? this.order[anchorIndex] : null;
     const file = `add-${++this.pages}.html`;
     const watched = after === null && this.ws.saveWatched && this.chance(0.4);
-    this.log(`add ${count} slide${count === 1 ? '' : 's'} (${watched ? 'watched save' : `apply${after === null ? '' : ` --after ${after}`}`})`);
+    this.log(`add ${count} slide${count === 1 ? '' : 's'}${layout ? ` with ${layout} layout` : ''} (${watched ? 'watched save' : `apply${after === null ? '' : ` --after ${after}`}`})`);
     let ids: string[];
     if (watched) {
       const saved = await this.ws.saveWatched!(file, page);

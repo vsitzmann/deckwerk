@@ -66,6 +66,7 @@ import {
   htmlSyncOperations,
   htmlSyncSummary,
   insertionAnchor,
+  newSlidesToHtml,
   pageBases,
   pageStampOf,
   slidesFromMeasured,
@@ -3334,9 +3335,14 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       if (!Number.isInteger(count) || count < 1 || count > 50) {
         return respondJson(response, 400, { error: 'count takes a whole number of slides from 1 to 50' });
       }
-      const html = slidesToHtml([], room.session.deck.canvas, { typeCss: PLAYER_TYPE_CSS, base: '../', blank: count });
-      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
-      response.end(html);
+      try {
+        const html = newSlidesToHtml(room.session.deck, count, PLAYER_TYPE_CSS, url.searchParams.get('layout') ?? undefined);
+        response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        response.end(html);
+      } catch (error) {
+        if (error instanceof HtmlAuthoringError) return respondJson(response, 400, { error: error.message });
+        throw error;
+      }
       return;
     }
 

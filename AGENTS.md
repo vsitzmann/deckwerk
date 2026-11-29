@@ -117,6 +117,8 @@ can mix them: `--slide 2-40`, `--slide 1,3-5`.
 **Using a template.** `slide-agent template show .` lists layout IDs, text
 slots, variable values, and date formats. Use `data-layout="<id>"` on the
 section and `data-layout-slot="<id>"` on text that fills one of its slots.
+To start directly from a layout, use `slide-agent new --layout <id> > edit/add.html`
+or `./deck new --layout <id> > edit/add.html` on a hosted mirror, then fill its slots.
 Set `data-section-start="Methods"` on a section boundary and use
 `{{section}}`, `{{slideNumber}}`, `{{date}}`, or `{{var:author}}` in text.
 Use `slide-agent template set . author "Ada Lovelace"` and

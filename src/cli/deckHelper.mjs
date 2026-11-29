@@ -31,7 +31,7 @@ the shared deck within a second or two — these commands are the rest.
 The loop:
 
   context                                 the outline, and your collaborator's selection
-  new       [--count <n>]                 a blank authoring page: saving it only ADDS slides
+  new       [--count <n>] [--layout <id>]  a blank authoring page, optionally with the layout's text slots
   inspect   --html [--selected|--slide id|number[,…]|--all]
                                           export slides as an editable page
   # edit edit/<file>.html and save it — the bridge syncs it and stamps ids back
@@ -223,8 +223,10 @@ async function main(argv) {
       out(readFileSync(join(ROOT, 'AGENTS.md'), 'utf8'));
       return EXIT_OK;
     case 'new': {
-      const { options } = parseArgs(rest, ['count']);
-      out(await api('/api/agent-mirror/new.html', { count: options.get('count') ?? '1' }));
+      const { options } = parseArgs(rest, ['count', 'layout']);
+      const layout = options.get('layout');
+      if (layout === '') fail('--layout needs a layout id', EXIT_USAGE);
+      out(await api('/api/agent-mirror/new.html', { count: options.get('count') ?? '1', layout }));
       return EXIT_OK;
     }
     case 'inspect': {

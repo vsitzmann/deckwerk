@@ -131,6 +131,14 @@ const BLANK_SECTION = `<section class="slide" data-placeholder="true">
   <h1 class="role-title">Title</h1>
 </section>`;
 
+/** Recognize the generated empty slots, allowing ordinary HTML reformatting. */
+const EMPTY_LAYOUT_STARTER = /^(?:\s|<!--[^]*?-->)*(?:<(h1|p)\s+data-layout-slot\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)\s*>(?:\s|<!--[^]*?-->)*<\/\1\s*>(?:\s|<!--[^]*?-->)*)*<\/section\s*>/i;
+export function isBlankLayoutStarter(attrs: string, body: string): boolean {
+  return /\sdata-placeholder\s*=\s*(?:"true"|'true'|true)(?=\s|>|$)/i.test(attrs)
+    && /\sdata-layout\s*=/i.test(attrs)
+    && !/\bdata-slide-id\s*=/.test(attrs) && EMPTY_LAYOUT_STARTER.test(body);
+}
+
 /**
  * A starter section nobody has touched yet. `slide-agent new > edit/add.html`
  * lands in the watched folder *before* the author edits it, and the editor
@@ -219,6 +227,29 @@ export interface HtmlExportOptions {
    * it cannot replace or delete one, whatever is done to it.
    */
   blank?: number;
+  blankLayout?: { id: string; slots: string[] };
+}
+
+/** An insert-only authoring page, optionally with the chosen layout's editable slots. */
+export function newSlidesToHtml(deck: Deck, count: number, typeCss: string, layout?: string): string {
+  const master = layout === undefined ? undefined : getLayoutMaster(deck.layoutMasters, layout);
+  if (layout !== undefined && !master) {
+    throw new HtmlAuthoringError(`Unknown layout "${layout}". Use ${layoutChoices(deck.layoutMasters).map(([id]) => id).join(', ')}.`);
+  }
+  const slots = master?.elements.flatMap((element) =>
+    element.type === 'text' && element.layoutPlaceholder ? [element.layoutPlaceholder] : []);
+  return slidesToHtml([], deck.canvas, {
+    typeCss, base: '../', theme: deck.theme, blank: count,
+    blankLayout: layout !== undefined && slots ? { id: layout, slots } : undefined,
+  });
+}
+
+function blankLayoutSection(layout: NonNullable<HtmlExportOptions['blankLayout']>): string {
+  const slots = [...new Set(layout.slots)].map((slot) => {
+    const tag = slot === 'title' ? 'h1' : 'p';
+    return `  <${tag} data-layout-slot="${escape(slot)}"></${tag}>`;
+  });
+  return [`<section class="slide" data-placeholder="true" data-layout="${escape(layout.id)}">`, ...slots, '</section>'].join('\n');
 }
 
 /**
@@ -244,7 +275,7 @@ export function slidesToHtml(
   const blank = options.blank ?? 0;
   const scope = encodeURIComponent(JSON.stringify(slides.map((slide) => slide.id)));
   const body = blank > 0
-    ? Array.from({ length: blank }, () => BLANK_SECTION).join('\n')
+    ? Array(blank).fill(options.blankLayout ? blankLayoutSection(options.blankLayout) : BLANK_SECTION).join('\n')
     : slides.map((slide) => slideToHtml(slide, canvas)).join('\n');
   const title = blank > 0
     ? `${blank} new slide${blank === 1 ? '' : 's'}`
@@ -578,10 +609,15 @@ export function adoptAuthoredIds(html: string, slides: Slide[]): string | null {
   // whose script text must not be mistaken for markup.
   const bodyAt = html.search(/<body[\s>]/i);
   const from = bodyAt >= 0 ? bodyAt : 0;
-  const roots = [...html.slice(from).matchAll(/<[a-zA-Z][^>]*>/g)]
+  let roots = [...html.slice(from).matchAll(/<[a-zA-Z][^>]*>/g)]
     .map((match) => ({ tag: match[0], at: from + (match.index ?? 0) }))
     .filter(({ tag }) => /\bdata-slide-id\s*=/.test(tag)
       || (/^<section\b/i.test(tag) && /\bclass\s*=\s*["'][^"']*\bslide\b/.test(tag)));
+  // Unfilled layout starters are invisible to the compiler. Leave them in
+  // the file and stamp only the sections that actually landed.
+  if (roots.length > slides.length) {
+    roots = roots.filter(({ tag, at }) => !isBlankLayoutStarter(tag, html.slice(at + tag.length)));
+  }
   if (roots.length !== slides.length) return null;
 
   let out = html;
