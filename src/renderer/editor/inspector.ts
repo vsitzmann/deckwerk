@@ -1,3 +1,4 @@
+import { deckHasDateField } from '@shared/templateFields.js';
 import { codeTypeSection } from './codeInspector.js';
 import {
   MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, STROKE_DASHES, STROKE_STYLES, videoSpeed, type Deck, type MediaEffect, type ShapeEl, type Slide, type SlideElement, type StrokeDash,
@@ -657,7 +658,8 @@ export class Inspector {
     layout.append(layoutLabel, layoutSelect);
     section.content.appendChild(layout);
 
-    if (this.onEditTemplateVariables && Object.keys(this.store.get().deck.templateVariables).length) {
+    const deck = this.store.get().deck;
+    if (this.onEditTemplateVariables && (Object.keys(deck.templateVariables).length || deckHasDateField(deck))) {
       section.content.appendChild(button('Template variables…', this.onEditTemplateVariables, 'panel-action'));
     }
 

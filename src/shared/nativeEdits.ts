@@ -188,6 +188,7 @@ const SLIDE_PROPERTIES: PropertyDoc[] = [
 
 const DECK_PROPERTIES: PropertyDoc[] = [
   { path: 'title', type: 'string', description: 'Presentation title.', example: 'Research update' },
+  { path: 'dateFormat', type: 'string', description: 'Default format of {{date}}. One of iso, dmy, short, medium, long, full.', example: 'dmy' },
   { path: 'firstSlideNumber', type: 'integer', description: 'Number displayed by the slide number field on the first slide.', example: 1 },
   { path: 'templateVariables', type: 'record<string, string>', description: 'Deck-wide values for custom template fields.', example: { speaker: 'Ada' } },
   { path: 'canvas.w', type: 'positive number', description: 'Deck canvas width.', example: 1920 },

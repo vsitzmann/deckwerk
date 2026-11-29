@@ -1,6 +1,6 @@
-import { emptyDeck, type Deck, type Slide, type SlideElement } from '@shared/deck.js';
+import { DATE_FORMATS, emptyDeck, type DateFormat, type Deck, type Slide, type SlideElement } from '@shared/deck.js';
 import { defaultLayoutMasters, detachSlideLayout, isBuiltinLayout, layoutChoices, syncDeckWithLayoutMasters } from '@shared/layoutMasters.js';
-import { slideWithTemplateFields, VARIABLE_NAME } from '@shared/templateFields.js';
+import { formatTemplateDate, slideWithTemplateFields, VARIABLE_NAME } from '@shared/templateFields.js';
 import { makeId } from '@shared/geometry.js';
 import { showConfirmDialog } from './confirmDialog.js';
 import { createToolbarPicker, type ToolbarPickerEntry } from './exportPicker.js';
@@ -76,6 +76,7 @@ export class DesignWorkspace {
     if (!settings || store.get().dir !== initial.dir) return;
     const names = new Set([...Object.keys(current.templateVariables), ...Object.keys(settings.templateVariables)]);
     store.commit((deck) => {
+      if (current.dateFormat !== settings.dateFormat) deck.dateFormat = settings.dateFormat;
       if (current.firstSlideNumber !== settings.firstSlideNumber) deck.firstSlideNumber = settings.firstSlideNumber;
       for (const name of names) {
         if (current.templateVariables[name] === settings.templateVariables[name]) continue;
@@ -414,7 +415,8 @@ export class DesignWorkspace {
         const variables = new Set([...Object.keys(sourceDeck.templateVariables), ...Object.keys(draft.templateVariables)]
           .filter((name) => sourceDeck.templateVariables[name] !== draft.templateVariables[name]));
         const numberChanged = sourceDeck.firstSlideNumber !== draft.firstSlideNumber;
-        if (changed.size || variables.size || numberChanged) {
+        const dateChanged = sourceDeck.dateFormat !== draft.dateFormat;
+        if (changed.size || variables.size || numberChanged || dateChanged) {
           this.deps.store.commit((deck) => {
             if (changed.size) deck.layoutMasters ??= defaultLayoutMasters();
             for (const id of changed) {
@@ -427,6 +429,7 @@ export class DesignWorkspace {
               }
             }
             syncDeckWithLayoutMasters(deck, changed, masters);
+            if (dateChanged) deck.dateFormat = draft.dateFormat;
             if (numberChanged) deck.firstSlideNumber = draft.firstSlideNumber;
             for (const name of variables) {
               if (Object.hasOwn(draft.templateVariables, name)) deck.templateVariables[name] = draft.templateVariables[name];
@@ -460,6 +463,7 @@ function masterEditingDeck(source: Deck, masters: NonNullable<Deck['layoutMaster
   deck.customThemes = structuredClone(source.customThemes ?? []);
   deck.templateVariables = structuredClone(source.templateVariables);
   deck.firstSlideNumber = source.firstSlideNumber;
+  deck.dateFormat = source.dateFormat;
   deck.slides = layoutChoices(masters).map(([layout, name]) => ({
     id: layout,
     name,
@@ -521,13 +525,28 @@ function textInput(label: string, value: string): { field: HTMLLabelElement; inp
   return { field, input };
 }
 
-type VariableSettings = Pick<Deck, 'firstSlideNumber' | 'templateVariables'>;
+type VariableSettings = Pick<Deck, 'firstSlideNumber' | 'templateVariables' | 'dateFormat'>;
 
 async function editVariables(existing: VariableSettings): Promise<VariableSettings | null> {
   const body = document.createElement('div');
   const numbering = textInput('First slide number', String(existing.firstSlideNumber));
   numbering.input.type = 'number';
   numbering.input.required = true;
+  const dateField = document.createElement('label');
+  dateField.className = 'field';
+  const dateLabel = document.createElement('span');
+  dateLabel.textContent = 'Date format';
+  const dateSelect = document.createElement('select');
+  const sample = new Date(2026, 10, 23);
+  const labels = { iso: 'ISO', dmy: 'Day.Month.Year', short: 'Short', medium: 'Medium', long: 'Long', full: 'Full' };
+  for (const format of DATE_FORMATS) {
+    const option = document.createElement('option');
+    option.value = format;
+    option.textContent = `${labels[format]} · ${formatTemplateDate(sample, format)}`;
+    dateSelect.append(option);
+  }
+  dateSelect.value = existing.dateFormat;
+  dateField.append(dateLabel, dateSelect);
   const rows = document.createElement('div');
   const entries = new Map<HTMLElement, { name: HTMLInputElement; value: HTMLInputElement }>();
   const add = (key = '', value = ''): void => {
@@ -545,7 +564,7 @@ async function editVariables(existing: VariableSettings): Promise<VariableSettin
     if (!key) nameField.input.focus();
   };
   for (const [name, value] of Object.entries(existing.templateVariables)) add(name, value);
-  body.append(numbering.field, rows, barButton('Add variable', () => add()));
+  body.append(dateField, numbering.field, rows, barButton('Add variable', () => add()));
   if (!entries.size) add();
   let result: VariableSettings | null = null;
   const pending = showConfirmDialog({
@@ -565,7 +584,11 @@ async function editVariables(existing: VariableSettings): Promise<VariableSettin
         if (!name.reportValidity()) return false;
         values.set(key, value.value);
       }
-      result = { firstSlideNumber: numbering.input.valueAsNumber, templateVariables: Object.fromEntries(values) };
+      result = {
+        dateFormat: dateSelect.value as DateFormat,
+        firstSlideNumber: numbering.input.valueAsNumber,
+        templateVariables: Object.fromEntries(values),
+      };
       return true;
     },
   });

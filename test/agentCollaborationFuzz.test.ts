@@ -94,6 +94,7 @@ class Walk {
   readonly trail: string[] = [];
   private tokens = 0;
   private pages = 0;
+  private templateValues: Record<string, string> = {};
   /** A page the agent last synced, for re-applying it. */
   private lastPage: string | null = null;
   /** HTML regions the fixture starts with; any other SVG fallback is one the walk caused. */
@@ -125,6 +126,7 @@ class Walk {
   /** Adopt the deck as it stands as the model's starting point. */
   async begin(): Promise<void> {
     const deck = await this.ws.deck();
+    this.templateValues = { ...deck.templateVariables };
     for (const slide of deck.slides) {
       for (const element of slide.elements) if (element.type === 'html') this.fixtureRegions.add(element.id);
       this.order.push(slide.id);
@@ -135,6 +137,16 @@ class Walk {
   }
 
   /* --- the agent ------------------------------------------------------------ */
+
+  async setTemplateValue(): Promise<void> {
+    const name = this.pick(['speaker', 'event']);
+    const value = this.token();
+    this.log(`set template variable ${name} to ${value}`);
+    const route = this.ws.kind === 'hosted' ? [] : ['.'];
+    const result = await this.ws.run('template', 'set', ...route, name, value);
+    this.expect(result.code === 0 && result.json?.status === 'applied', result.stdout + result.stderr);
+    this.templateValues[name] = value;
+  }
 
   /** One section of new content, with the phrases it puts in the deck. */
   section(): { html: string; markers: string[] } {
@@ -903,6 +915,9 @@ class Walk {
   /** Every oracle, against the deck as it now stands. */
   async check(): Promise<void> {
     const deck = await this.ws.deck();
+    this.expect(Object.keys(deck.templateVariables).length === Object.keys(this.templateValues).length
+      && Object.entries(this.templateValues).every(([name, value]) => deck.templateVariables[name] === value),
+    'template variables differ from the model');
     const ids = deck.slides.map((slide) => slide.id);
     this.expect(ids.join() === this.order.join(), `slide order\n  model: [${this.order}]\n  deck:  [${ids}]`);
     const errors = validateDeckIntegrity(deck, (src) => existsSync(join(this.ws.deckDir, src)));
@@ -949,7 +964,9 @@ function plainText(slide: Slide): string {
 }
 
 function sameDeck(left: Deck, right: Deck): boolean {
-  return left.slides.length === right.slides.length
+  return JSON.stringify(left.templateVariables) === JSON.stringify(right.templateVariables)
+    && left.dateFormat === right.dateFormat
+    && left.slides.length === right.slides.length
     && left.slides.every((slide, index) => slide.id === right.slides[index].id && sameSlideContent(slide, right.slides[index]));
 }
 
@@ -962,11 +979,11 @@ function diffDecks(left: Deck, right: Deck): string {
 }
 
 const MOVES: Record<WorkspaceKind, Array<[keyof Walk & string, number]>> = {
-  offline: [['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3]],
-  desktop: [['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3]],
+  offline: [['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3], ['setTemplateValue', 2]],
+  desktop: [['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3], ['setTemplateValue', 2]],
   hosted: [
     ['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3],
-    ['raceAPerson', 2], ['rewriteDeckJson', 2],
+    ['raceAPerson', 2], ['rewriteDeckJson', 2], ['setTemplateValue', 2],
   ],
 };
 

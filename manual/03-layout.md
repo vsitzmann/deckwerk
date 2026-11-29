@@ -27,8 +27,8 @@ text in one box.
 | Field | Value |
 | --- | --- |
 | `{{slideNumber}}` | Position in the deck, including hidden slides, plus the starting offset |
-| `{{date}}` | Current date in `YYYY-MM-DD` |
-| `{{date:long}}` | Localized date. Also accepts `short`, `medium`, and `full` |
+| `{{date}}` | Current date using the date format selected under **Template variables…** |
+| `{{date:dmy}}` | Date as `DD.MM.YYYY`. Use `iso`, `short`, `medium`, `long`, or `full` to give one field its own format |
 | `{{section}}` | Most recent section name in slide order |
 | `{{var:speaker}}` | Value of `speaker` in **Variables…** |
 
@@ -50,3 +50,7 @@ dynamic. Common text prompts such as `<DATE>`, `<YOUR NAME>`, and
 property start with that property's value. Use **Props → Layout →
 Template variables…** with the slide selected to set a name once for the
 entire deck.
+
+The date format picker shows examples of each format. A PowerPoint field
+with an explicit date format keeps that format. Change its expression to
+`{{date}}` to use the deck's default.

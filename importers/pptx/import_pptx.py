@@ -1883,8 +1883,7 @@ class Importer:
     def _convert_image(self, raw: bytes, file_name: str, assets: Path) -> str | None:
         """Re-encode a format Chromium cannot display as PNG.
 
-        EMF and WMF are vector metafiles Pillow only rasterises on Windows;
-        elsewhere they become placeholders, and the report says so.
+        Use portable replay for Windows metafiles when Pillow cannot decode them.
         """
         try:
             from PIL import Image
@@ -1903,15 +1902,14 @@ class Importer:
         except Exception as exc:
             ext = Path(file_name).suffix.lower()
             if ext in (".emf", ".wmf"):
-                # Pillow only rasterises Windows metafiles on Windows. ImageMagick
-                # (with libwmf) can do it anywhere, so it is tried when present;
-                # otherwise the equation or clip-art stays a visible placeholder.
+                # Preserve vectors such as a logo on an imported master even
+                # when neither PowerPoint nor Inkscape is installed.
                 rendered = self._rasterise_metafile(raw, file_name, assets)
                 if rendered is not None:
                     return rendered
                 self.report.warn_once(
                     f"{ext[1:].upper()} vector images cannot be rasterised on this platform "
-                    "(install Inkscape to convert them) and were left as placeholders"
+                    "and were left as placeholders"
                 )
             else:
                 self.report.warn(f"Could not convert {file_name}: {exc}")
@@ -1920,14 +1918,26 @@ class Importer:
         return f"assets/{dest.name}"
 
     def _rasterise_metafile(self, raw: bytes, file_name: str, assets: Path) -> str | None:
-        """Render an EMF/WMF to PNG with whichever vector tool is installed.
+        """Render an EMF/WMF to PNG, with external tools as a fallback.
 
         Inkscape reads metafiles natively; ImageMagick usually delegates them
         to LibreOffice, so it is the second choice. Rendered at 4x the nominal
         72 dpi so a small equation stays sharp on a projector.
         """
-        source = assets / _safe_name(file_name)
         dest = assets / (_safe_name(Path(file_name).stem) + ".png")
+        partial = None
+        try:
+            from metafile_render import render_metafile
+            result = render_metafile(raw, output_format="png", dpi=288)
+            if not result.partial:
+                dest.write_bytes(result.data)
+                self.report.converted_images += 1
+                return f"assets/{dest.name}"
+            partial = result.data
+        except (ImportError, ValueError, OSError, RuntimeError):
+            pass
+
+        source = assets / _safe_name(file_name)
         commands: list[list[str]] = []
         inkscape = shutil.which("inkscape")
         if inkscape:
@@ -1936,21 +1946,23 @@ class Importer:
         magick = shutil.which("magick") or shutil.which("convert")
         if magick:
             commands.append([magick, "-density", "288", "-background", "none", str(source), str(dest)])
-        if not commands:
-            return None
-        self.progress.emit(f"Rendering {file_name} ({_human_bytes(len(raw))})")
-        try:
-            source.write_bytes(raw)
-            for command in commands:
-                try:
-                    subprocess.run(command, check=True, capture_output=True, timeout=120)
-                except Exception:
+        if commands:
+            self.progress.emit(f"Rendering {file_name} ({_human_bytes(len(raw))})")
+            try:
+                source.write_bytes(raw)
+                for command in commands:
+                    try:
+                        subprocess.run(command, check=True, capture_output=True, timeout=120)
+                        if dest.exists() and dest.stat().st_size > 0:
+                            break
+                    except (subprocess.SubprocessError, OSError):
+                        pass
                     dest.unlink(missing_ok=True)
-                    continue
-                if dest.exists() and dest.stat().st_size > 0:
-                    break
-        finally:
-            source.unlink(missing_ok=True)
+            finally:
+                source.unlink(missing_ok=True)
+        if not dest.exists() and partial is not None:
+            dest.write_bytes(partial)
+            self.report.warn_once(f"Some drawing commands in {file_name} could not be rendered")
         if not dest.exists():
             return None
         self.report.converted_images += 1
@@ -3454,7 +3466,7 @@ def self_check() -> int:
     import importlib
 
     missing = []
-    for module in ('PIL.Image', 'pymupdf'):
+    for module in ('PIL.Image', 'pymupdf', 'metafile_render', 'pyclipper'):
         try:
             importlib.import_module(module)
         except ImportError as exc:

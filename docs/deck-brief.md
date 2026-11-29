@@ -30,6 +30,25 @@ and the theme styles them, so leave their position and type to DeckWerk.
 
 ## 2. Write your slide as a normal web page
 
+For a deck with templates, use `slide-agent template show .` (or
+`./deck template show` for a hosted mirror). The output lists reusable layout
+IDs, editable text slots, template variables, and date formats.
+
+```html
+<section class="slide" data-layout="layout-id" data-section-start="Methods">
+  <h1 data-layout-slot="title">Methods</h1>
+  <p>{{section}} · {{var:author}} · {{date}} · {{slideNumber}}</p>
+</section>
+```
+
+Use an ID from the deck for `data-layout` and reserve `data-section-start`
+for section boundaries. Use the layout's actual slot IDs for editable boxes.
+The layout supplies its own decorations, so don't reproduce its footer in HTML.
+Set values with `slide-agent template set . author "Ada Lovelace"` and the
+default date style with `slide-agent template date-format . dmy`. On a hosted
+mirror use `./deck template set author "Ada Lovelace"` and
+`./deck template date-format dmy`. Keep the field expressions in slide text.
+
 Create `drafts/slide.html` — not in `edit/`, which the editor watches:
 
     <!doctype html>

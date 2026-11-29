@@ -1,3 +1,4 @@
+import { VARIABLE_NAME } from './templateFields.js';
 import { z } from 'zod';
 import {
   CommentSchema,
@@ -143,6 +144,13 @@ const DeleteElementsOperation = z.object({
   slideId: z.string(),
   elementIds: z.array(z.string()).min(1),
 });
+const TemplateVariableSchema = z.object({ name: z.string().regex(VARIABLE_NAME), value: z.string() });
+
+export const TemplateSettingSchema = z.discriminatedUnion('action', [
+  TemplateVariableSchema.extend({ action: z.literal('set') }),
+  z.object({ action: z.literal('date-format'), format: DeckSchema.shape.dateFormat.removeDefault() }),
+]);
+
 const UpdateDeckOperation = z.object({
   op: z.literal('updateDeck'),
   title: z.string().optional(),
@@ -155,7 +163,9 @@ const UpdateDeckOperation = z.object({
   customThemes: DeckSchema.shape.customThemes.removeDefault().optional(),
   layoutMasters: DeckSchema.shape.layoutMasters.removeDefault().optional(),
   templateVariables: DeckSchema.shape.templateVariables.removeDefault().optional(),
+  templateVariable: TemplateVariableSchema.optional(),
   firstSlideNumber: DeckSchema.shape.firstSlideNumber.removeDefault().optional(),
+  dateFormat: DeckSchema.shape.dateFormat.removeDefault().optional(),
   morphEasing: z.enum(['ease-in-out', 'ease-out', 'linear']).optional(),
 });
 /**
@@ -250,6 +260,12 @@ export const AgentTransactionSchema = z.object({
 });
 
 export type AgentOperation = z.infer<typeof AgentOperationSchema>;
+
+export function templateSettingOperation(change: z.infer<typeof TemplateSettingSchema>): AgentOperation {
+  return change.action === 'set'
+    ? { op: 'updateDeck', templateVariable: { name: change.name, value: change.value } }
+    : { op: 'updateDeck', dateFormat: change.format };
+}
 export type AgentTransaction = z.infer<typeof AgentTransactionSchema>;
 
 export const AgentRequestSchema = z.discriminatedUnion('kind', [
@@ -393,8 +409,13 @@ function applyOperation(deck: Deck, operation: AgentOperation): void {
         deck.themeSelection = structuredClone(operation.themeSelection);
       }
       if (operation.themeHistory !== undefined) deck.themeHistory = [...operation.themeHistory];
+      if (operation.dateFormat !== undefined) deck.dateFormat = operation.dateFormat;
       if (operation.firstSlideNumber !== undefined) deck.firstSlideNumber = operation.firstSlideNumber;
       if (operation.templateVariables !== undefined) deck.templateVariables = structuredClone(operation.templateVariables);
+      if (operation.templateVariable) {
+        const { name, value } = operation.templateVariable;
+        deck.templateVariables = { ...deck.templateVariables, [name]: value };
+      }
       if (operation.layoutMasters !== undefined) {
         // Slides are not synchronized here on purpose. `updateDeck` is a field
         // setter in an operation algebra that undo, redo and collaboration all

@@ -7,13 +7,15 @@ import { fileURLToPath } from 'node:url';
 import {
   AGENT_PROTOCOL_VERSION,
   AgentTransactionSchema,
+  TemplateSettingSchema,
+  templateSettingOperation,
   authoredScene,
   importGaps as importGapsOf,
   type AgentContext,
   type ImportGap,
   type ComputedSlideScene,
 } from '@shared/agent.js';
-import { deckOutline, deckStyleDigest } from '@shared/deckDigest.js';
+import { deckOutline, deckStyleDigest, deckTemplateDigest } from '@shared/deckDigest.js';
 import { slidesToHtml } from '@shared/htmlSlides.js';
 import { capabilities } from '@shared/capabilities.js';
 import { PLAYER_TYPE_CSS } from '@shared/playerTypeCss.js';
@@ -203,6 +205,9 @@ Everything else:
                                           the chat, then print that message
   say       [deck] <text> [--slide <id|number>]
                                           post to the chat as the agent
+  template show [deck]                   layout ids, text slots, variables and date formats
+  template set <deck> <name> <value>      set one shared template variable
+  template date-format <deck> <format>    set the default format of {{date}}
   transaction apply <deck> <file.json>    JSON fallback, for tooling with no
                                           browser — not how slides are authored
   history   [deck] [--deleted] [--slide <id>] [--limit <n>] [--full]
@@ -271,6 +276,8 @@ export async function runAgentCli(argv: string[], io: CliIo): Promise<number> {
         return await chatCommand(rest, io);
       case 'say':
         return await sayCommand(rest, io);
+      case 'template':
+        return await templateCommand(rest, io);
       case 'transaction':
         return await transactionCommand(rest, io);
       case 'connect':
@@ -341,6 +348,23 @@ async function connectCommand(argv: string[], io: CliIo): Promise<number> {
     agent: flags.has('no-agent') ? false : options.get('agent'),
     io,
   });
+}
+
+async function templateCommand(argv: string[], io: CliIo): Promise<number> {
+  const [action, deckRef, first, second] = argv;
+  if (action === 'show' && argv.length <= 2) {
+    io.out(json(deckTemplateDigest(await loadDeck(resolveDeckDir(deckRef, io)))));
+    return EXIT_OK;
+  }
+  const change = TemplateSettingSchema.safeParse(action === 'set' && argv.length === 4
+    ? { action, name: first, value: second }
+    : { action: action === 'date-format' && argv.length === 3 ? action : null, format: first });
+  if (!change.success) throw new UsageError(
+    'Use template show [deck], template set <deck> <name> <value>, or template date-format <deck> <iso|dmy|short|medium|long|full>.',
+  );
+  return applyTransaction(resolveDeckDir(deckRef, io), {
+    version: AGENT_PROTOCOL_VERSION, label: 'Edit template settings', operations: [templateSettingOperation(change.data)],
+  }, io);
 }
 
 async function contextCommand(argv: string[], io: CliIo): Promise<number> {
@@ -1535,7 +1559,7 @@ export async function currentContext(
   // place anything, and deriving them here is what saves it from reading every
   // slide to work them out.
   const digest = opts.digest
-    ? { outline: deckOutline(deck), style: deckStyleDigest(deck) }
+    ? { outline: deckOutline(deck), style: deckStyleDigest(deck), template: deckTemplateDigest(deck) }
     : {};
   const live = await liveContext(deckDir);
   if (live) {

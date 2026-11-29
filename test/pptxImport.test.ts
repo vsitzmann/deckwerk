@@ -283,6 +283,49 @@ with ZipFile(sys.argv[2], "w") as target:
     expect(cropped.sourceBox).toEqual({ x: -IN, y: -0, w: 4 * IN, h: 2 * IN });
   });
 
+  it('renders a vector metafile with no external converter on PATH', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'pptx-metafile-'));
+    try {
+      const output = execFileSync(PYTHON, ['-c', String.raw`
+import json
+import struct
+import sys
+from pathlib import Path
+from unittest.mock import patch
+from PIL import Image
+from importers.pptx.import_pptx import Importer, Package, Report
+
+# A one-inch metafile drawing a red rectangle with transparent margins.
+records = [
+    struct.pack("<6I", 39, 24, 1, 0, 254, 0),
+    struct.pack("<3I", 37, 12, 1),
+    struct.pack("<2I4i", 43, 24, 10, 10, 90, 90),
+    struct.pack("<5I", 14, 20, 0, 0, 20),
+]
+header = struct.pack("<2I8i4I2H3I4i",
+    1, 88, 0, 0, 100, 100, 0, 0, 2540, 2540, 0x464D4520, 0x10000,
+    88 + sum(map(len, records)), 1 + len(records), 2, 0, 0, 0, 0, 100, 100, 25, 25)
+out = Path(sys.argv[2])
+assets = out / "assets"
+assets.mkdir()
+pkg = Package(Path(sys.argv[1]))
+try:
+    importer = Importer(pkg, out, Report(), 1, (1920, 1080), None)
+    with patch("shutil.which", return_value=None):
+        asset = importer._rasterise_metafile(header + b"".join(records), "mark.emf", assets)
+    assert asset is not None
+    with Image.open(out / asset) as img:
+        img = img.convert("RGBA")
+        print(json.dumps([asset, img.getpixel((144, 144)), img.getpixel((0, 0))]))
+finally:
+    pkg.close()
+`, REFERENCE, dir], { encoding: 'utf8' });
+      expect(JSON.parse(output)).toEqual(['assets/mark.png', [254, 0, 0, 255], [0, 0, 0, 0]]);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
   it('flattens groups through their child coordinate space', () => {
     const { deck } = reference();
     const cyan = shape(deck, 2, (el) => el.type === 'shape' && el.fill === '#00ffff');

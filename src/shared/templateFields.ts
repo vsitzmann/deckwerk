@@ -1,8 +1,8 @@
-import type { Deck, Slide, TextEl } from './deck.js';
+import type { DateFormat, Deck, Slide, TextEl } from './deck.js';
 import { getLayoutMaster } from './layoutMasters.js';
 
 export const VARIABLE_NAME = /^[A-Za-z][\w.-]*$/;
-const FIELD = /\{\{\s*(slideNumber|section|date(?::(?:short|medium|long|full|office(?:[1-9]|1[0-3])))?|var:[A-Za-z][\w.-]*)\s*\}\}/g;
+const FIELD = /\{\{\s*(slideNumber|section|date(?::(?:iso|dmy|short|medium|long|full|office(?:[1-9]|1[0-3])))?|var:[A-Za-z][\w.-]*)\s*\}\}/g;
 const HTML_TAG = /<!--[^]*?-->|<\/?[a-zA-Z](?:[^>"']|"[^"]*"|'[^']*')*>/g;
 
 function escapeText(text: string): string {
@@ -56,14 +56,26 @@ function officeDate(date: Date, format: number): string {
   }
 }
 
+export function formatTemplateDate(date: Date, format: DateFormat): string {
+  const day = pad(date.getDate());
+  const month = pad(date.getMonth() + 1);
+  const year = date.getFullYear();
+  if (format === 'iso') return `${year}-${month}-${day}`;
+  if (format === 'dmy') return `${day}.${month}.${year}`;
+  return new Intl.DateTimeFormat(undefined, { dateStyle: format }).format(date);
+}
+
+export function deckHasDateField(deck: Deck): boolean {
+  const containsDate = (slide: Pick<Slide, 'elements'>): boolean => slide.elements.some((element) =>
+    element.type === 'text' && /\{\{\s*date(?:[:}\s])/.test(element.html));
+  return deck.slides.some(containsDate) || Object.values(deck.layoutMasters ?? {}).some(containsDate);
+}
+
 function fieldValue(deck: Deck, field: string, index: number, date: Date): string {
   if (field === 'slideNumber') return index < 0 ? '' : String(index + deck.firstSlideNumber);
-  if (field === 'date') return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  if (field === 'date') return escapeText(formatTemplateDate(date, deck.dateFormat));
   if (field.startsWith('date:office')) return officeDate(date, Number(field.slice(11)));
-  if (field.startsWith('date:')) {
-    const dateStyle = field.slice(5) as 'short' | 'medium' | 'long' | 'full';
-    return escapeText(new Intl.DateTimeFormat(undefined, { dateStyle }).format(date));
-  }
+  if (field.startsWith('date:')) return escapeText(formatTemplateDate(date, field.slice(5) as DateFormat));
   const name = field.slice(4);
   return Object.hasOwn(deck.templateVariables, name) ? escapeText(deck.templateVariables[name]) : '';
 }

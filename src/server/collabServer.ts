@@ -85,6 +85,8 @@ import {
 import {
   AGENT_PROTOCOL_VERSION,
   AgentRequestSchema,
+  TemplateSettingSchema,
+  templateSettingOperation,
   applyAgentTransaction,
   authoredScene,
   importGaps as importGapsOf,
@@ -98,7 +100,7 @@ import { NativeEditRequestSchema, applyNativeEdits, nativeEditContract } from '.
 import { type Comment, type Deck, type Slide, type SlideElement } from '../shared/deck.js';
 import { commentsAt, commentsOperation, findComment, threadEdits, threadIdOf } from '../shared/comments.js';
 import { capAssetFileName, classifyMediaName, originalDownloadName } from '../shared/media.js';
-import { deckOutline } from '../shared/deckDigest.js';
+import { deckOutline, deckTemplateDigest } from '../shared/deckDigest.js';
 import type { AgentPanelState } from '../shared/ipc.js';
 import type { LocalAgentLink, LocalAgentRegistry } from './localAgents.js';
 import { planHtmlReplacement } from './htmlReplacement.js';
@@ -3423,6 +3425,31 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       return;
     }
 
+    if (path === '/api/agent-mirror/template' && request.method === 'POST') {
+      if (!localAgents) return respondJson(response, 404, { error: 'local agents are not enabled' });
+      if (!deckParam) return respondJson(response, 400, { error: 'missing deck' });
+      const body = await readBody(request);
+      let data: unknown;
+      try { data = JSON.parse(body.toString('utf8')); }
+      catch { return respondJson(response, 400, { error: 'Expected a JSON template setting' }); }
+      const change = TemplateSettingSchema.safeParse(data);
+      if (!change.success) return respondJson(response, 400, { error: change.error.message });
+      const room = await getRoom(deckParam);
+      const ops = [templateSettingOperation(change.data)];
+      const label = 'Edit template settings';
+      const link = agentSessionParam ? localAgents.linked(room.session.dir, agentSessionParam) : null;
+      const txnId = `agent-template-${randomUUID()}`;
+      const applied = room.session.applyOps(ops, {
+        label, txnId, author: httpAuthor(identity, agentAuthor(link, agentSessionParam)),
+      });
+      broadcast(room, {
+        kind: 'txn', seq: applied.seq, txnId, label, ops,
+        byClientId: link && link.clientId !== 'http' ? link.clientId : 'agent-http',
+        agentChatId: agentChatId(deckParam, agentSessionParam) ?? undefined,
+      });
+      return respondJson(response, 200, { status: 'applied', revision: deckRevision(applied.deck) });
+    }
+
     // Interactive-page tooling for the zero-install mirror CLI. The server
     // already owns the browser-backed HTML compiler, so it also performs the
     // web-element check and poster capture; the participant's machine needs
@@ -3684,11 +3711,14 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
         deckId: deckParam,
         revision: deckRevision(room.session.deck),
         canvas: room.session.deck.canvas,
+        template: deckTemplateDigest(room.session.deck),
         outline: deckOutline(room.session.deck).map((entry) => ({
           index: entry.index + 1,
           id: entry.id,
           title: entry.name || entry.title,
           hidden: entry.skipped,
+          layout: entry.layout,
+          ...(entry.sectionStart !== undefined ? { sectionStart: entry.sectionStart } : {}),
           openComments: [
             ...(room.session.deck.slides[entry.index].comments ?? []),
             ...room.session.deck.slides[entry.index].elements.flatMap((element) => element.comments ?? []),

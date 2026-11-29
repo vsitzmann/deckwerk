@@ -14,6 +14,9 @@ import { mediaFragmentTrim, withoutFragment } from './mediaFragment.js';
  * to reason about viewport size.
  */
 
+export const DATE_FORMATS = ['iso', 'dmy', 'short', 'medium', 'long', 'full'] as const;
+export type DateFormat = typeof DATE_FORMATS[number];
+
 const Id = z.string().min(1);
 
 const ThemeFontRoleSchema = z.object({
@@ -681,6 +684,7 @@ export const DeckSchema = z.object({
   }).catchall(LayoutMasterSchema).nullable().default(null),
   templateVariables: z.record(z.string()).default({}),
   firstSlideNumber: z.number().int().default(1),
+  dateFormat: z.enum(DATE_FORMATS).default('iso'),
   /** Deck-wide motion curve for Morph transitions. */
   morphEasing: z.enum(['ease-in-out', 'ease-out', 'linear']).default('ease-in-out'),
   slides: z.array(SlideSchema).default([]),

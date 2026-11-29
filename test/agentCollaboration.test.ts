@@ -482,8 +482,26 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
       expect(result.code, result.stderr).toBe(0);
     }
 
+    const context = await until(async () => {
+      const result = await workspace.run('context');
+      return result.json?.template?.layouts.some((layout: { id: string }) => layout.id === 'template-demo')
+        ? result : null;
+    }, 'the template to appear in context');
+    expect(context.json?.template).toMatchObject({
+      dateFormat: 'iso',
+      layouts: expect.arrayContaining([expect.objectContaining({
+        id: 'template-demo', name: 'Demo template',
+        textSlots: expect.arrayContaining([expect.objectContaining({ id: 'title' })]),
+      })]),
+    });
+    const templateArgs = (action: string, ...args: string[]) =>
+      workspace.run('template', action, ...(kind === 'hosted' ? [] : ['.']), ...args);
+    expect((await templateArgs('set', 'speaker', 'Grace')).json).toMatchObject({ status: 'applied' });
+    expect((await templateArgs('set', 'event', 'Seminar')).json).toMatchObject({ status: 'applied' });
+    expect((await templateArgs('date-format', 'dmy')).json).toMatchObject({ status: 'applied' });
+
     const page = (await newPage(workspace,
-      '<h1 data-layout-slot="title">{{section}} — {{var:speaker}} — {{slideNumber}}</h1>'))
+      '<h1 data-layout-slot="title">{{section}} — {{var:speaker}} — {{slideNumber}} — {{date}}</h1>'))
       .replace('<section class="slide"', '<section class="slide" data-layout="template-demo" data-section-start="Methods &amp; Results"');
     await workspace.write('template.html', page);
     const [id] = landed(await apply(workspace, 'template.html', '--after', '0'), workspace).changes.inserted;
@@ -492,7 +510,9 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     expect(slide.layout).toBe('template-demo');
     expect(slide.sectionStart).toBe('Methods & Results');
     expect(plainText(slide)).toContain('{{var:speaker}}');
-    expect(plainText(slideWithTemplateFields(deck, slide))).toContain('Methods &amp; Results — Ada — 1');
+    expect(deck.templateVariables).toEqual({ speaker: 'Grace', event: 'Seminar' });
+    expect(plainText(slideWithTemplateFields(deck, slide, new Date(2026, 10, 23))))
+      .toContain('Methods &amp; Results — Grace — 1 — 23.11.2026');
     const exported = await exportPage(workspace, id);
     expect(exported).toContain('data-layout="template-demo"');
     expect(exported).toContain('data-section-start="Methods &amp; Results"');
