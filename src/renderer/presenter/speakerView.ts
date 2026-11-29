@@ -542,9 +542,9 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
   const previewResizes = typeof ResizeObserver === 'function' ? new ResizeObserver(scheduleRescale) : null;
   for (const target of [currentHost, nextHost]) previewResizes?.observe(target);
 
-  // Left/right: the share is the notes side's part of the width beside the
-  // bar (the `fr` tracks divide what the fixed bar column leaves), and the
-  // bar's centre follows the pointer, so a drag starts without a jump.
+  // Left/right: the share is the notes side's part of the width beside the bar
+  // (presenter.css sizes that column from it; the current slide takes the rest),
+  // and the bar's centre follows the pointer, so a drag starts without a jump.
   bindSplitter({
     element: splitter,
     host,
@@ -555,10 +555,7 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
       const divided = bounds.width - bar;
       return divided > 0 ? (bounds.right - event.clientX - bar / 2) / divided : Number.NaN;
     },
-    apply: (share) => {
-      host.style.setProperty('--speaker-main-track', `${1 - share}fr`);
-      host.style.setProperty('--speaker-side-track', `${share}fr`);
-    },
+    apply: (share) => host.style.setProperty('--speaker-side-share', String(share)),
   });
 
   // Up/down: the share is the next slide's part of the height it divides
@@ -706,7 +703,7 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
       host.replaceChildren();
       host.classList.remove('speaker-view', 'overview-open', 'overview-grid', 'resizing-split');
       for (const name of [
-        '--speaker-notes-scale', '--speaker-main-track', '--speaker-side-track',
+        '--speaker-notes-scale', '--speaker-side-share',
         '--speaker-next-track', '--speaker-notes-track',
       ]) {
         host.style.removeProperty(name);

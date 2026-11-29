@@ -268,11 +268,9 @@ describe('speaker view', () => {
     placeAt(splitter, { width: 20, height: 700 });
     /** Where the bar's centre is for a share: right of it lie the notes side and half the bar. */
     const barCentre = (share: number) => 1000 - share * 980 - 10;
-    const side = () => Number.parseFloat(host.style.getPropertyValue('--speaker-side-track'));
-    const main = () => Number.parseFloat(host.style.getPropertyValue('--speaker-main-track'));
+    const side = () => Number.parseFloat(host.style.getPropertyValue('--speaker-side-share'));
 
     expect(side()).toBeCloseTo(SIDEBAR_SPLIT.defaultShare, 4);
-    expect(main() + side()).toBeCloseTo(1, 6);
     expect(splitter.getAttribute('role')).toBe('separator');
 
     // Pressing on the bar's centre and moving nowhere leaves the split where it was: no jump.
@@ -282,7 +280,6 @@ describe('speaker view', () => {
     // The bar's centre follows the pointer.
     pointer(splitter, 'pointermove', { x: barCentre(0.4) });
     expect(side()).toBeCloseTo(0.4, 6);
-    expect(main()).toBeCloseTo(0.6, 6);
     // Kept once the drag ends, not on every move.
     expect(stored.has(SIDEBAR_SPLIT.key)).toBe(false);
     pointer(splitter, 'pointermove', { x: 50 });
@@ -313,7 +310,7 @@ describe('speaker view', () => {
     expect(side()).toBeCloseTo(0.4, 6);
     expect(commands.map((command) => command.type)).toEqual(['prev']);
     view.destroy();
-    expect(host.style.getPropertyValue('--speaker-side-track')).toBe('');
+    expect(host.style.getPropertyValue('--speaker-side-share')).toBe('');
 
     // The next Speaker View opens at the split last chosen; double-click restores the default and forgets it.
     const reopened = open();
@@ -400,13 +397,13 @@ describe('speaker view', () => {
     const stored = memoryStorage();
     stored.set(SIDEBAR_SPLIT.key, '0.99');
     const view = open();
-    expect(Number.parseFloat(host.style.getPropertyValue('--speaker-side-track'))).toBeCloseTo(SIDEBAR_SPLIT.max, 6);
+    expect(Number.parseFloat(host.style.getPropertyValue('--speaker-side-share'))).toBeCloseTo(SIDEBAR_SPLIT.max, 6);
     view.destroy();
     // Garbled or empty is the default, not the minimum `Number('')` would make it.
     for (const raw of ['wide', '']) {
       stored.set(SIDEBAR_SPLIT.key, raw);
       const garbled = open();
-      expect(Number.parseFloat(host.style.getPropertyValue('--speaker-side-track'))).toBeCloseTo(SIDEBAR_SPLIT.defaultShare, 4);
+      expect(Number.parseFloat(host.style.getPropertyValue('--speaker-side-share'))).toBeCloseTo(SIDEBAR_SPLIT.defaultShare, 4);
       garbled.destroy();
     }
   });

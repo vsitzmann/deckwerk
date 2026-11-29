@@ -331,6 +331,51 @@ it('keeps offline export windows in sync over builds, slides, blanking and reope
     speaker = await connectSpeaker();
     await assertState();
 
+    // However far left the bar goes in a small window, the current slide's
+    // panel stays in its column: its heading gives way rather than pushing the
+    // panel, preview and all, over the notes side.
+    await speaker.call('Emulation.setDeviceMetricsOverride', { width: 800, height: 700, deviceScaleFactor: 1, mobile: false });
+    const columns = () => speaker.evaluate<{
+      width: number; panelRight: number; contentRight: number; barLeft: number; barRight: number; sideLeft: number;
+    }>(`(() => {
+      const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+      const panel = box('.current-panel');
+      return {
+        width: innerWidth,
+        panelRight: panel.right,
+        contentRight: Math.max(...[...document.querySelectorAll('.current-panel *')]
+          .map((node) => node.getBoundingClientRect().right)),
+        barLeft: box('.speaker-splitter').left,
+        barRight: box('.speaker-splitter').right,
+        sideLeft: box('.speaker-sidebar').left,
+      };
+    })()`);
+    const before800 = await eventually(columns, 'the window did not take the small size', (c) => c.width === 800);
+    const barY = await speaker.evaluate<number>(`(() => { const b = document.querySelector('.speaker-splitter').getBoundingClientRect(); return b.top + b.height / 2; })()`);
+    const squeeze = await speaker.beginDrag((before800.barLeft + before800.barRight) / 2, barY);
+    await squeeze.moveTo(200, barY);
+    await squeeze.moveTo(5, barY);
+    await squeeze.drop();
+    const squeezed = await eventually(columns, 'the bar did not move left', (c) => c.barLeft < before800.barLeft - 50);
+    expect(squeezed.panelRight, 'the current slide panel ran past its column').toBeLessThanOrEqual(squeezed.barLeft + 0.5);
+    expect(squeezed.contentRight, 'something in the current slide panel ran over the notes side').toBeLessThanOrEqual(squeezed.barLeft + 0.5);
+    expect(squeezed.sideLeft).toBeGreaterThanOrEqual(squeezed.barRight - 0.5);
+    // And the other way: the notes side, at its narrowest, keeps its content inside the window.
+    const widen = await speaker.beginDrag((squeezed.barLeft + squeezed.barRight) / 2, barY);
+    await widen.moveTo(600, barY);
+    await widen.moveTo(795, barY);
+    await widen.drop();
+    await eventually(columns, 'the bar did not move right', (c) => c.barLeft > before800.barLeft + 50);
+    const sideContentRight = await speaker.evaluate<number>(`Math.max(...[...document.querySelectorAll('.speaker-sidebar *')]
+      .map((node) => node.getBoundingClientRect().right))`);
+    expect(sideContentRight, 'something in the notes side ran out of the window').toBeLessThanOrEqual(800 + 0.5);
+    // Held at its minimum width, the side still ends at the row's edge: the current slide takes the rest.
+    const row = await speaker.evaluate<{ layoutRight: number; sideRight: number }>(`({
+      layoutRight: document.querySelector('.speaker-layout').getBoundingClientRect().right,
+      sideRight: document.querySelector('.speaker-sidebar').getBoundingClientRect().right,
+    })`);
+    expect(row.sideRight, 'the columns left an empty strip at the right').toBeCloseTo(row.layoutRight, 0);
+
     // A narrow Speaker View window (a phone, a small tablet) has its own
     // arrangement, which places every pane itself: no bars, nothing outside it.
     await speaker.call('Emulation.setDeviceMetricsOverride', { width: 500, height: 800, deviceScaleFactor: 1, mobile: false });
