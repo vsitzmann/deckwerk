@@ -178,3 +178,53 @@ it('keeps offline export windows in sync over builds, slides, blanking and reope
     await rm(dir, { recursive: true, force: true });
   }
 }, 90_000);
+
+it('plays the opening builds of a slide Speaker View jumps to, as the other presenters do', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'export-speaker-jump-'));
+  const output = join(dir, 'show');
+  const url = pathToFileURL(join(output, 'index.html')).href;
+  const connections: Cdp[] = [];
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  try {
+    await mkdir(join(dir, 'deck'));
+    // Slide 2 builds its caption by itself, 1.5 s after it opens.
+    const deck = parseDeck({ version: 1, title: 'Jump builds', slides: [
+      { id: 'first' },
+      { id: 'second', elements: [
+        { id: 'late', type: 'text', html: 'After a moment', x: 10, y: 10, w: 500, h: 100 },
+      ], timeline: [
+        { id: 'wait', trigger: { on: 'afterPrev', delay: 1500 }, action: { type: 'appear', target: 'late' } },
+      ] },
+    ] });
+    await exportDeck(join(dir, 'deck'), deck, output, undefined, { dropSkipped: true, speakerView: true });
+    browser = await launchBrowser(url, join(dir, 'profile'));
+    const { debugPort, log } = browser;
+    const connect = async (filter: (targetUrl: string) => boolean): Promise<Cdp> => {
+      const target = await findTarget(debugPort, ({ url: targetUrl }) => filter(targetUrl), log);
+      const page = await Cdp.connect(target.webSocketDebuggerUrl!);
+      connections.push(page);
+      return page;
+    };
+    const audience = await connect((targetUrl) => targetUrl === url);
+    await eventually(() => audience.evaluate<boolean>('Boolean(window.__SLIDE_PLAYER__)'), 'the player starts');
+    await audience.key('s', 83);
+    const speaker = await connect((targetUrl) => targetUrl.startsWith(`${url}#speaker=`));
+    await eventually(() => speaker.evaluate<boolean>(`Boolean(document.querySelector('.speaker-current [data-slide-id="first"]'))`),
+      'Speaker View pairs with the presentation');
+
+    await speaker.click('.speaker-grid', 'All slides');
+    await speaker.click('.speaker-overview-slide[data-slide="1"]', 'slide 2 in the grid');
+    await eventually(() => audience.evaluate<number>('window.__SLIDE_PLAYER__.getCursor().slide'),
+      'the jump reaches the presentation', (slide) => slide === 1);
+    const lateVisibility = () => audience.evaluate<string>(
+      `getComputedStyle(document.querySelector('#root > .stage [data-element-id="late"]')).visibility`,
+    );
+    // Its timed build plays as it would arriving any other way: not yet, then on time.
+    expect(await lateVisibility(), 'the delayed build was applied at once instead of played').toBe('hidden');
+    await eventually(lateVisibility, 'the delayed build never played', (visibility) => visibility === 'visible');
+  } finally {
+    for (const page of connections) page.close();
+    await stopBrowser(browser?.process ?? null);
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 90_000);

@@ -289,7 +289,9 @@ export function exportSpeakerControls(root: HTMLElement, canvas: Deck['canvas'])
             case 'next': player.next(); break;
             case 'prev': player.prev(); break;
             case 'goTo':
-              if (Number.isInteger(message.data.slide)) player.goToSlide(message.data.slide);
+              // Played, as the desktop and browser presenters jump: the slide's
+              // opening builds run on their timing rather than all at once.
+              if (Number.isInteger(message.data.slide)) player.goToSlide(message.data.slide, { play: true });
               break;
             case 'toggleBlank':
               state = { ...state, blanked: player.toggleBlank() };
