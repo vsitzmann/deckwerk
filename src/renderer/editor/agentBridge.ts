@@ -118,7 +118,7 @@ export class AgentBridge {
   }
 
   async handle(request: AgentRequest): Promise<void> {
-    const deck = this.store.get().deck;
+    const deck = this.store.document;
     const revision = await browserDeckRevision(deck);
     if (request.kind === 'htmlSync') {
       try {
@@ -131,7 +131,7 @@ export class AgentBridge {
           version: AGENT_PROTOCOL_VERSION,
           id: request.id,
           status: 'applied',
-          revision: await browserDeckRevision(this.store.get().deck),
+          revision: await browserDeckRevision(this.store.document),
           payload: outcome,
         });
       } catch (error) {
@@ -160,7 +160,7 @@ export class AgentBridge {
         const next = applyAgentTransaction(deck, request.transaction);
         this.store.replaceWithHistory(next, request.transaction.label);
         await this.options.save();
-        const nextRevision = await browserDeckRevision(this.store.get().deck);
+        const nextRevision = await browserDeckRevision(this.store.document);
         this.options.respond({
           version: AGENT_PROTOCOL_VERSION,
           id: request.id,
@@ -190,7 +190,7 @@ export class AgentBridge {
       return;
     }
     try {
-      const state = this.store.get();
+      const state = this.baseState();
       const slides = state.deck.slides.filter((slide) => state.slideSelection.has(slide.id));
       const payload = await buildInlineDom(
         state.deck,
@@ -216,8 +216,16 @@ export class AgentBridge {
     }
   }
 
-  private async publish(): Promise<void> {
+  private baseState(): ReturnType<EditorStore['get']> {
     const state = this.store.get();
+    const deck = this.store.document;
+    const id = state.deck.slides[state.slideIndex]?.id;
+    const slideIndex = deck.slides.findIndex((slide) => slide.id === id);
+    return { ...state, deck, slideIndex: Math.max(0, slideIndex) };
+  }
+
+  private async publish(): Promise<void> {
+    const state = this.baseState();
     if (!state.dir) return;
     try {
       const selectedSlides = state.deck.slides

@@ -623,6 +623,13 @@ export const SlideSchema = z.object({
   comments: z.array(CommentSchema).optional(),
 });
 
+export const VariantIdSchema = z.string().regex(/^variant-[a-zA-Z0-9_-]+$/);
+export const DeckVariantSchema = z.object({
+  id: VariantIdSchema,
+  name: z.string().trim().min(1).max(80),
+  slideIds: z.array(Id),
+});
+
 /**
  * A theme the deck carries itself, indistinguishable from a built-in preset
  * once resolved.
@@ -676,6 +683,11 @@ export const DeckSchema = z.object({
   /** Deck-wide motion curve for Morph transitions. */
   morphEasing: z.enum(['ease-in-out', 'ease-out', 'linear']).default('ease-in-out'),
   slides: z.array(SlideSchema).default([]),
+  baseVariantName: DeckVariantSchema.shape.name.optional(),
+  /** Alternate slide orders. The main presentation continues to use slides. */
+  variants: z.array(DeckVariantSchema).optional(),
+  /** Slides used only by alternate orders, stored once regardless of membership. */
+  variantSlides: z.array(SlideSchema).optional(),
 });
 
 export type Trigger = z.infer<typeof TriggerSchema>;
@@ -692,6 +704,7 @@ export type HtmlEl = z.infer<typeof HtmlElement>;
 export type CodeEl = z.infer<typeof CodeElement>;
 export type UnsupportedEl = z.infer<typeof UnsupportedElement>;
 export type Slide = z.infer<typeof SlideSchema>;
+export type DeckVariant = z.infer<typeof DeckVariantSchema>;
 export type Comment = z.infer<typeof CommentSchema>;
 export type Deck = z.infer<typeof DeckSchema>;
 export type ThemeStyle = z.infer<typeof ThemeStyleSchema>;

@@ -10,6 +10,7 @@ import { sameSlideContent } from '../src/shared/htmlSlides.js';
 import type { Deck, Slide } from '../src/shared/deck.js';
 import { electronBinary } from './support/browserSession.js';
 import {
+  agentFixtureDeck,
   hostedWorkspace,
   sectionIds,
   startWorkspace,
@@ -48,8 +49,8 @@ afterEach(async () => {
   ws = null;
 });
 
-async function open(kind: WorkspaceKind): Promise<AgentWorkspace> {
-  ws = await startWorkspace(kind);
+async function open(kind: WorkspaceKind, deck?: Deck): Promise<AgentWorkspace> {
+  ws = await startWorkspace(kind, deck);
   return ws;
 }
 
@@ -130,6 +131,22 @@ const withSections = (page: string, blocks: string[]): string =>
   page.replace(/<body>[\s\S]*<\/body>/, () => `<body>\n${blocks.join('\n')}\n</body>`);
 
 for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working ${kind}`, { timeout: 240_000 }, () => {
+  it('removes a shared slide from the Base authoring page while keeping it in its variant', async () => {
+    const initial = agentFixtureDeck();
+    const [shared, retained] = initial.slides;
+    initial.variants = [{ id: 'variant-recap', name: 'Recap', slideIds: [shared.id] }];
+    const workspace = await open(kind, initial);
+    const page = await exportPage(workspace, '1,2');
+    await workspace.write('base.html', withSections(page, sections(page).slice(1)));
+    const result = landed(await apply(workspace, 'base.html'), workspace);
+    expect(result.changes.deleted).toEqual([shared.id]);
+    const deck = await workspace.deck();
+    expect(deck.slides.map(({ id }) => id)).toEqual(initial.slides.slice(1).map(({ id }) => id));
+    expect(deck.slides[0].id).toBe(retained.id);
+    expect(deck.variants).toEqual(initial.variants);
+    expect(deck.variantSlides).toEqual([shared]);
+  });
+
   it('adds slides from a new page, stamps their ids, and saving the page again adds nothing', async () => {
     const workspace = await open(kind);
     const before = await workspace.deck();

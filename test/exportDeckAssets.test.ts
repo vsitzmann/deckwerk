@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
-import { emptyDeck } from '../src/shared/deck.js';
+import { emptyDeck, parseDeck } from '../src/shared/deck.js';
 import { createDeck } from '../src/main/deckStore.js';
 import { exportDeck } from '../src/main/exportDeck.js';
 
@@ -60,6 +60,32 @@ describe('web export asset copying', () => {
 
     await exportDeck(dir, deck, out);
     expect(existsSync(join(out, 'assets', 'figures', 'plot.png'))).toBe(true);
+  });
+
+  it('exports a single copy of shared slides and assets for the selected variants', async () => {
+    const { dir, out } = await deckWithImage('assets/shared.png');
+    const deck = parseDeck({
+      ...JSON.parse(await readFile(join(dir, 'deck.json'), 'utf8')),
+      variants: [
+        { id: 'variant-recap', name: 'Recap </script>', slideIds: ['recap', 's1'] },
+        { id: 'variant-private', name: 'Private', slideIds: ['private'] },
+      ],
+      variantSlides: [
+        { id: 'recap', background: { color: null, image: 'assets/recap.png' } },
+        { id: 'private', background: { color: null, image: 'assets/private.png' } },
+      ],
+    });
+    deck.variants![0].slideIds[1] = deck.slides[0].id;
+    for (const file of ['shared.png', 'recap.png', 'private.png']) {
+      await writeFile(join(dir, 'assets', file), Buffer.from([1, 2, 3]));
+    }
+    await exportDeck(dir, deck, out, undefined, { variantIds: ['variant-recap', 'base'] });
+    expect((await readdir(join(out, 'assets'))).sort()).toEqual(['recap.png', 'shared.png']);
+    const html = await readFile(join(out, 'index.html'), 'utf8');
+    expect(html).toContain('window.__DECK_VARIANTS__');
+    expect(html).toContain('Recap \\u003c/script>');
+    expect(html).not.toContain('variant-private');
+    expect(html.match(/"src":"assets\/shared\.png"/g)).toHaveLength(1);
   });
 
   // `slide-agent render` exports a scratch bundle to capture from. It copied

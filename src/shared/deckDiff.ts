@@ -1,6 +1,8 @@
 import type { Deck, Slide } from './deck.js';
 import type { AgentOperation } from './agent.js';
 import { contentOf } from './comments.js';
+import { allDeckSlides } from './deckVariants.js';
+import { jsonEqual } from './jsonData.js';
 
 /**
  * Structural diff of two decks into the agent op vocabulary, keyed entirely by
@@ -24,6 +26,29 @@ export function diffDecks(prev: Deck, next: Deck): AgentOperation[] {
   const deckProps = diffDeckProps(prev, next);
   if (deckProps) ops.push(deckProps);
 
+  const beforeVariants = new Map(prev.variants?.map((variant) => [variant.id, variant]));
+  for (const variant of next.variants ?? []) {
+    const before = beforeVariants.get(variant.id);
+    const patch: { name?: string; slideIds?: string[] } = {};
+    if (before?.name !== variant.name) patch.name = variant.name;
+    if (!jsonEqual(before?.slideIds, variant.slideIds)) patch.slideIds = [...variant.slideIds];
+    if (Object.keys(patch).length) {
+      ops.push({
+        op: 'setVariant', variantId: variant.id, variant: patch,
+        ...(before && patch.slideIds ? { baseSlideIds: [...before.slideIds] } : {}),
+      });
+    }
+    beforeVariants.delete(variant.id);
+  }
+  for (const variantId of beforeVariants.keys()) ops.push({ op: 'setVariant', variantId, variant: null });
+
+  const beforeAlternate = new Set(prev.variantSlides?.map((slide) => slide.id));
+  const afterAlternate = new Set(next.variantSlides?.map((slide) => slide.id));
+  const hasStorageChanges = beforeAlternate.size > 0 || afterAlternate.size > 0;
+  if (hasStorageChanges) {
+    prev = { ...prev, slides: allDeckSlides(prev) };
+    next = { ...next, slides: allDeckSlides(next) };
+  }
   const prevIds = new Set(prev.slides.map((slide) => slide.id));
   const nextIds = new Set(next.slides.map((slide) => slide.id));
 
@@ -33,11 +58,19 @@ export function diffDecks(prev: Deck, next: Deck): AgentOperation[] {
   // A deck never has no slides, so replacing every slide must insert the new
   // ones before deleting the last old one, or the apply refuses that delete.
   const replacesEverySlide = deletes.length === prev.slides.length && next.slides.length > 0;
-  if (!replacesEverySlide) ops.push(...deletes);
+  if (!replacesEverySlide && !hasStorageChanges) ops.push(...deletes);
 
   ops.push(...reorderOps(prev, next, prevIds));
   ops.push(...insertSlideOps(next, prevIds));
-  if (replacesEverySlide) ops.push(...deletes);
+  for (const slideId of beforeAlternate) {
+    if (nextIds.has(slideId) && !afterAlternate.has(slideId)) {
+      ops.push({ op: 'setSlideStorage', slideId, alternate: false });
+    }
+  }
+  for (const slideId of afterAlternate) {
+    if (!beforeAlternate.has(slideId)) ops.push({ op: 'setSlideStorage', slideId, alternate: true });
+  }
+  if (replacesEverySlide || hasStorageChanges) ops.push(...deletes);
 
   const prevById = new Map(prev.slides.map((slide) => [slide.id, slide]));
   for (const nextSlide of next.slides) {
@@ -52,6 +85,10 @@ export function diffDecks(prev: Deck, next: Deck): AgentOperation[] {
 function diffDeckProps(prev: Deck, next: Deck): AgentOperation | null {
   const op: Record<string, unknown> = { op: 'updateDeck' };
   let changed = false;
+  if (prev.baseVariantName !== next.baseVariantName) {
+    op.baseVariantName = next.baseVariantName ?? null;
+    changed = true;
+  }
   const scalarKeys = ['title', 'theme', 'themePreset', 'morphEasing'] as const;
   for (const key of scalarKeys) {
     if (prev[key] !== next[key]) {

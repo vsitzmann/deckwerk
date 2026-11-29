@@ -1,9 +1,11 @@
+import { variantExportFields, type VariantExportOptions } from './variantExportFields.js';
 export interface PdfExportChoice {
+  variantIds?: string[];
   includeEachBuildStage: boolean;
 }
 
 /** Ask for the one PDF-specific option without leaving the editor's UI. */
-export function showPdfExportDialog(): Promise<PdfExportChoice | null> {
+export function showPdfExportDialog(variants?: VariantExportOptions): Promise<PdfExportChoice | null> {
   return new Promise((resolve) => {
     const overlay = document.createElement('div');
     overlay.className = 'workflow-overlay';
@@ -36,6 +38,7 @@ export function showPdfExportDialog(): Promise<PdfExportChoice | null> {
     submit.className = 'primary';
     submit.textContent = 'Export';
     actions.append(cancel, submit);
+    const variantFields = variantExportFields(variants, submit);
 
     let finished = false;
     const finish = (choice: PdfExportChoice | null): void => {
@@ -45,7 +48,7 @@ export function showPdfExportDialog(): Promise<PdfExportChoice | null> {
       resolve(choice);
     };
     cancel.addEventListener('click', () => finish(null));
-    submit.addEventListener('click', () => finish({ includeEachBuildStage: checkbox.checked }));
+    submit.addEventListener('click', () => finish({ includeEachBuildStage: checkbox.checked, ...(variants ? { variantIds: variantFields.selected() } : {}) }));
     overlay.addEventListener('pointerdown', (event) => {
       if (event.target === overlay) finish(null);
     });
@@ -53,7 +56,7 @@ export function showPdfExportDialog(): Promise<PdfExportChoice | null> {
       if (event.key === 'Escape') finish(null);
     });
 
-    dialog.append(title, option, actions);
+    dialog.append(title, option, variantFields.element, actions);
     overlay.appendChild(dialog);
     document.body.appendChild(overlay);
     checkbox.focus();

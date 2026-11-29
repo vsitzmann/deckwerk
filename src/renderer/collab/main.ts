@@ -1,3 +1,5 @@
+import { variantOptions } from '@shared/deckVariants.js';
+import { createVariantControl } from '../editor/variantControls.js';
 import '../player/player.css';
 import '../appChrome.css';
 import '../editor/editor.css';
@@ -19,6 +21,7 @@ import {
   createToolbarSplitButton,
   type ToolbarPickerEntry,
 } from '../editor/exportPicker.js';
+import { showWebExportDialog } from '../editor/webExportDialog.js';
 import { showPdfExportDialog } from '../editor/pdfExportDialog.js';
 import { HistoryPanel } from '../editor/historyPanel.js';
 import { LightTable } from '../editor/lightTable.js';
@@ -393,7 +396,8 @@ function editorFetching(): boolean {
 if (OfflineCopy.supported()) {
   offline = new OfflineCopy({
     deckId,
-    deck: () => store.get().deck,
+    deck: () => store.document,
+    variantId: () => store.activeVariantId,
     slideIndex: () => store.get().slideIndex,
     themeCss: () => cssEditor.getValue(),
     mediaVariants: mediaVariantsSnapshot,
@@ -673,7 +677,7 @@ const connectionNotice = createConnectionNotice({
   backup: () => ({
     fileName: `${deckId}-backup.json`,
     text: JSON.stringify(
-      { deck: store.get().deck, themeCss: cssEditor.getValue() },
+      { deck: store.document, themeCss: cssEditor.getValue() },
       null,
       2,
     ),
@@ -814,7 +818,7 @@ store.onLocalEdit = bridge.localEdit;
 // Somebody presenting can hand this tab their remote (remoteControl.ts).
 const remote = new RemoteReceiver({
   send: (message) => bridge.sendRemote(message),
-  deck: () => store.get().deck,
+  deck: () => store.document,
   subscribeDeck: (listener) => store.subscribe(listener),
   themeCss: () => cssEditor.getValue(),
   resolveSrc: (src) => window.api.assetUrl(src),
@@ -835,8 +839,8 @@ const shellDeps: ShellDeps = {
   // The browser's own downloads show progress and where the file went.
   downloadOriginal: { label: 'Download original', run: (element) => downloadOriginalAsset(deckId!, element.src) },
   // Collab undo goes through the bridge, not the store's edit path: refused here.
-  undo: () => (store.editLocked ? setStatusMessage(store.editLocked) : bridge.undo(store.get().deck)),
-  redo: () => (store.editLocked ? setStatusMessage(store.editLocked) : bridge.redo(store.get().deck)),
+  undo: () => (store.editLocked ? setStatusMessage(store.editLocked) : bridge.undo(store.document)),
+  redo: () => (store.editLocked ? setStatusMessage(store.editLocked) : bridge.redo(store.document)),
 };
 const clipboard = createClipboardActions(shellDeps);
 bindEditorKeys(shellDeps, clipboard);
@@ -972,12 +976,15 @@ async function copyText(text: string): Promise<void> {
  * collaborator currently sees — there is nothing local to flush first.
  */
 async function exportPdf(): Promise<void> {
-  const choice = await showPdfExportDialog();
+  const choice = await showPdfExportDialog({
+    options: variantOptions(store.document), activeId: store.activeVariantId,
+  });
   if (!choice) return;
   const query = new URLSearchParams({
     deck: deckId!,
     mode: choice.includeEachBuildStage ? 'every' : 'final',
   });
+  for (const id of choice.variantIds ?? []) query.append('variant', id);
   const tab = window.open(`./print.html?${query.toString()}`, '_blank');
   if (!tab) {
     setStatusMessage('PDF export needs a new tab — allow pop-ups for this site and try again.');
@@ -1007,12 +1014,14 @@ function startPresentation(speakerView = false): void {
   }
   const { deck, slideIndex, slideSelection } = store.get();
   const range = rangeForSlideSelection(deck.slides, slideSelection);
+  const variantId = store.activeVariantId;
   void startPresenting(
     deckId!,
     range?.start ?? slideIndex,
-    () => ({ deck: store.get().deck, themeCss: cssEditor.getValue(), hostClientId: bridge.clientId }),
+    () => ({ deck: store.document, themeCss: cssEditor.getValue(), hostClientId: bridge.clientId }),
     {
       endSlideIndex: range?.end,
+      variantId,
       speakerView,
       onStatus: setStatusMessage,
       // Leave the show where it was, not where it started.
@@ -1034,7 +1043,14 @@ function startPresentation(speakerView = false): void {
  * export player) is settled before any bytes move.
  */
 async function exportWeb(): Promise<void> {
-  const query = `deck=${encodeURIComponent(deckId!)}`;
+  const variants = variantOptions(store.document);
+  const choice = variants.length > 1
+    ? await showWebExportDialog({ options: variants, activeId: store.activeVariantId })
+    : undefined;
+  if (choice === null) return;
+  const query = new URLSearchParams({ deck: deckId! });
+  for (const id of choice?.variantIds ?? []) query.append('variant', id);
+  if (choice) query.set('quality', choice.quality);
   const refusal = await runOperation('Checking the web export…', async () => {
     const probe = await fetch(`/api/export/web?${query}&probe=1`);
     if (probe.ok) return null;
@@ -1250,7 +1266,7 @@ function buildToolbar(): void {
   });
   const compactFile = createToolbarPicker('File', compactFileEntries, { deckOnly: true });
   compactFile.classList.add('toolbar-compact-file-action');
-  left.append(fileActions, compactFile);
+  left.append(fileActions, compactFile, createVariantControl(store, () => canvas.endTextEditing()));
 
   const mid = document.createElement('div');
   mid.className = 'bar-group bar-center';

@@ -9,3 +9,25 @@ The layers button in the canvas's top-left corner opens the **object list**, a d
 With nothing selected, **Props → Layout** offers three starting points: **Freeform**, **Title + body**, and **Title slide**. These only place text boxes; the theme controls how they look.
 
 > Screenshot placeholder: The three layout choices in Props.
+
+## Presentation variants
+
+Open **Variants → New variant…** to start with the current slide order. Use the
+same menu to switch between versions or rename them, including **Base**. Each
+variant can have a different slide order. Removing a slide from one variant
+leaves it available in any variant that still uses it.
+
+The **Shared** label marks the active slide when other variants use it. Shared
+slides carry the same content, notes and builds wherever they appear.
+To translate or revise a shared slide in just one version, right-click it and
+choose **Make independent in this variant** before editing. You can also select
+several slides and use **Share with variant…** to link them or **Copy to
+variant…** to give the destination independent copies. Both actions reuse the
+original media files. To copy individual objects, use the regular clipboard
+shortcuts and switch variants before pasting.
+
+**Present** starts the active variant. Under **Save As**, choose the variants
+you want to export. A web export with several variants has a switcher and
+shares its media files. The desktop PDF exporter writes a separate PDF for
+each selected variant. The browser print view puts the chosen variants one
+after another in the same PDF.

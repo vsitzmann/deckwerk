@@ -1,4 +1,5 @@
 import { openContextMenu } from './contextMenuPlacement.js';
+import { showSlideTransfer } from './variantControls.js';
 import { makeId } from '@shared/geometry.js';
 import { recoverPreviewFrames } from '../player/previewFrameRecovery.js';
 import { freezePreviewVideos, releasePreviewVideos } from '../player/previewPoster.js';
@@ -188,6 +189,7 @@ export class SlideRail {
   onStatus?: (message: string) => void;
   /** A keyboard deletion waiting on its confirmation dialog. */
   private confirmingDelete = false;
+  private sharedBadge: HTMLElement | null = null;
 
   constructor(host: HTMLElement, store: EditorStore, options: SlideRailOptions = {}) {
     this.host = host;
@@ -271,6 +273,7 @@ export class SlideRail {
     }
     if (deck.slides === this.renderedSlides || this.redrawInPlace(deck)) {
       this.highlight(slideIndex, slideSelection);
+      this.syncSharedBadge();
       return;
     }
     this.render();
@@ -457,6 +460,22 @@ export class SlideRail {
     );
     children.push(actions);
     this.patchChildren(children);
+    this.syncSharedBadge();
+  }
+
+  private syncSharedBadge(): void {
+    const slide = this.store.slide;
+    const row = slide && this.store.otherVariantUses(slide.id) ? this.rowBySlideId.get(slide.id) : undefined;
+    if (!row) {
+      this.sharedBadge?.remove();
+      return;
+    }
+    if (!this.sharedBadge) {
+      this.sharedBadge = document.createElement('span');
+      this.sharedBadge.className = 'rail-skipped-badge rail-shared-badge';
+      this.sharedBadge.textContent = 'Shared';
+    }
+    if (this.sharedBadge.parentElement !== row) row.append(this.sharedBadge);
   }
 
   /**
@@ -890,11 +909,26 @@ export class SlideRail {
       .filter((s) => this.store.get().slideSelection.has(s.id));
     const layouts = new Set(targeted.map((s) => s.layout ?? 'freeform'));
     const current = layouts.size === 1 ? [...layouts][0] : null;
+    const transfer = async (copy: boolean): Promise<void> => {
+      const id = await showSlideTransfer(this.store, copy);
+      if (id === null) return;
+      const count = this.store.sendSlidesToVariant(id, copy);
+      this.onStatus?.(count === 0 ? 'The destination already uses the selected slides.'
+        : `${copy ? 'Copied' : 'Shared'} ${count} ${count === 1 ? 'slide' : 'slides'}.`);
+    };
     const items: Array<MenuItem | 'separator'> = [
       { label: hidden ? 'Show slide' : 'Hide slide', action: () => this.toggleHidden() },
       'separator',
       { label: 'Add slide below', action: () => this.addSlide() },
       { label: 'Duplicate', action: () => this.duplicateSlide() },
+      ...(this.store.document.variants?.length && !this.store.editLocked ? [
+        { label: 'Share with variant…', action: () => void transfer(false) },
+        { label: 'Copy to variant…', action: () => void transfer(true) },
+        ...(targeted.some((item) => this.store.otherVariantUses(item.id)) ? [{
+          label: 'Make independent in this variant',
+          action: () => { this.store.detachVariantSlides(); },
+        }] : []),
+      ] : []),
       'separator',
       { label: 'Layout', heading: true },
       ...LAYOUT_LABELS.map(([layout, label]): MenuItem => ({
@@ -1214,21 +1248,20 @@ export class SlideRail {
       .filter(({ slide }) => chosen.has(slide.id));
     if (doomed.length === 0) return;
     // Nothing to gain from swapping the last slide for another empty one.
-    if (deck.slides.length === 1) return;
-    // Selecting the whole deck still has to leave a slide behind. The first
-    // row stays put and is emptied in place rather than deleted and re-added:
-    // the deck is never momentarily slide-less, which both the operation log
-    // and the collaboration merge refuse to replay.
+    if (deck.slides.length === 1 && !this.store.otherVariantUses(doomed[0].slide.id)) return;
+    // Leave a blank when deleting the entire order. An unshared first slide
+    // can be emptied in place. A shared slide must keep its content elsewhere.
     const wholeDeck = doomed.length >= deck.slides.length;
-    const survivor = wholeDeck ? doomed[0].slide.id : null;
+    const survivor = wholeDeck && !this.store.otherVariantUses(doomed[0].slide.id) ? doomed[0].slide.id : null;
 
     const ids = new Set(doomed.map(({ slide }) => slide.id));
     if (survivor) ids.delete(survivor);
     const first = Math.min(...doomed.map(({ index }) => index), slideIndex);
     this.store.commit((d) => {
       d.slides = d.slides.filter((slide) => !ids.has(slide.id));
-      if (!survivor) return;
-      const kept = { ...blankSlide(), id: survivor };
+      if (!wholeDeck) return;
+      const draft = blankSlide();
+      const kept = survivor ? { ...draft, id: survivor } : draft;
       d.slides[0] = kept;
       applySlideLayout(kept, 'standard', d.layoutMasters);
       applyDeckThemeToNewSlide(d, 0);

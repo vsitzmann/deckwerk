@@ -277,6 +277,7 @@ export interface DisplayInfo {
 }
 
 export interface PresentOptions {
+  variantId?: string;
   audienceDisplayId?: number;
   presenterDisplayId?: number;
   /** Open Speaker View even when audience and presenter resolve to one display. */
@@ -297,10 +298,12 @@ export type PdfBuildMode = 'initial' | 'final' | 'every';
 export type WebExportQuality = 'original' | 'balanced' | 'compact';
 
 export interface WebExportRequest {
+  variantIds?: string[];
   quality?: WebExportQuality;
 }
 
 export interface PdfExportRequest {
+  variantIds?: string[];
   mode?: PdfBuildMode;
   includeHidden?: boolean;
 }

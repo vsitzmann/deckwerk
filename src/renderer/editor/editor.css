@@ -1569,6 +1569,7 @@ body.panel-resizing iframe { pointer-events: none; }
   text-transform: uppercase;
   pointer-events: none;
 }
+.rail-shared-badge { top: auto; bottom: 10px; }
 /* Collapsed run of consecutive hidden slides: a normal-sized row whose
    thumbnail is the first hidden slide drawn as the top card of a stack. */
 .rail-collapsed { cursor: pointer; }
@@ -5733,4 +5734,19 @@ button.ghost:hover:not(:disabled) { color: var(--text); background: transparent;
   font-size: 12px;
   background-color: var(--panel);
   box-shadow: 0 2px 10px rgb(0 0 0 / 35%);
+}
+
+.variant-picker .shape-menu-trigger > span {
+  max-width: 11em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.variant-export-fields {
+  display: grid;
+  gap: 6px;
+  max-height: 30vh;
+  overflow: auto;
+  padding-block: 6px;
 }

@@ -1,3 +1,4 @@
+import { allDeckSlides } from '@shared/deckVariants.js';
 import { openContextMenu } from './contextMenuPlacement.js';
 import type { Deck, ShapeEl, Slide, SlideElement, TextEl } from '@shared/deck.js';
 import { NEW_MEDIA_FIT } from '@shared/deck.js';
@@ -8737,13 +8738,13 @@ export class EditorCanvas {
     asset: ImportedAsset,
   ): void {
     clearPending(token);
-    this.store.commit((d) => {
+    this.store.commitDocument((d) => {
       // Every element still holding this upload's placeholder src, not just
       // the one that was dropped. Duplicating (or copy-pasting) an element
       // mid-upload clones the `pending:` src under a fresh id, and resolving
       // by id alone left the copy a placeholder for good -- saved into the
       // deck, so it stayed broken after a reload too.
-      for (const slide of d.slides) {
+      for (const slide of allDeckSlides(d)) {
         for (const el of slide.elements) {
           if (el.type !== 'image' && el.type !== 'video') continue;
           if (pendingToken(el.src) !== token) continue;

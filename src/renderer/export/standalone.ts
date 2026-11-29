@@ -1,5 +1,6 @@
 import '../player/player.css';
-import { parseDeckForPlayback } from '@shared/deck.js';
+import './standalone.css';
+import { parseDeckForPlayback, type DeckVariant } from '@shared/deck.js';
 import { bindPresentKeys } from '../player/keys.js';
 import { Player } from '../player/player.js';
 import { eventOnInteractiveWeb, slideLinkFromEvent } from '../player/links.js';
@@ -18,6 +19,7 @@ import { eventOnInteractiveWeb, slideLinkFromEvent } from '../player/links.js';
 declare global {
   interface Window {
     __DECK__?: unknown;
+    __DECK_VARIANTS__?: DeckVariant[];
     /** Test/diagnostic handle for rendering an exact slide build state. */
     __SLIDE_PLAYER__?: Player;
   }
@@ -42,9 +44,16 @@ function boot(): void {
     throw error;
   }
   const { deck, dropped } = parsed;
+  const variants = window.__DECK_VARIANTS__ ?? [];
+  const slidesById = new Map(deck.slides.map((slide) => [slide.id, slide]));
+  const variantDeck = (variant: DeckVariant) => ({
+    ...deck,
+    slides: variant.slideIds.flatMap((id) => slidesById.get(id) ?? []),
+  });
+  let currentDeck = variants.length > 1 ? variantDeck(variants[0]) : deck;
   for (const what of dropped) console.warn(`Left out what this player cannot read: ${what}`);
   const player = new Player({
-    deck,
+    deck: currentDeck,
     container: root,
     // Assets sit next to index.html, so their deck-relative paths already work.
     resolveSrc: (src) => src,
@@ -52,6 +61,30 @@ function boot(): void {
   window.__SLIDE_PLAYER__ = player;
 
   bindPresentKeys(window, player);
+
+  if (variants.length > 1) {
+    const field = document.createElement('label');
+    field.className = 'export-variant-control';
+    const select = document.createElement('select');
+    select.setAttribute('aria-label', 'Presentation variant');
+    for (const variant of variants) {
+      const option = document.createElement('option');
+      option.value = variant.id;
+      option.textContent = variant.name;
+      select.append(option);
+    }
+    select.addEventListener('change', () => {
+      const variant = variants.find(({ id }) => id === select.value);
+      if (!variant) return;
+      const cursor = player.getCursor();
+      const currentId = currentDeck.slides[cursor.slide]?.id;
+      currentDeck = variantDeck(variant);
+      const match = currentDeck.slides.findIndex((slide) => slide.id === currentId);
+      player.setDeck(currentDeck, match < 0 ? { slide: cursor.slide, step: 0 } : { ...cursor, slide: match });
+    });
+    field.append(select);
+    document.body.append(field);
+  }
 
   // Deep-linking for humans and agents alike: index.html#7 opens slide 7.
   // With this, "render slide N" is one headless-chromium screenshot away —
@@ -66,6 +99,7 @@ function boot(): void {
   jumpToHash();
 
   window.addEventListener('mousedown', (e) => {
+    if (e.target instanceof Element && e.target.closest('.export-variant-control')) return;
     if (slideLinkFromEvent(e) || eventOnInteractiveWeb(e)) return;
     if (e.button === 0) player.next();
     else if (e.button === 2) player.prev();

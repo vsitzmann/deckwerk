@@ -1,4 +1,5 @@
-import { parseDeck, type Comment, type Deck, type Slide, type SlideElement } from './deck.js';
+import { allDeckSlides, compareIds } from './deckVariants.js';
+import { parseDeck, type Comment, type Deck, type DeckVariant, type Slide, type SlideElement } from './deck.js';
 import { contentOf, mergeComments, setComments } from './comments.js';
 import { jsonEqual } from './jsonData.js';
 import { slideTitle } from './deckDigest.js';
@@ -315,12 +316,37 @@ function withMergedComments(slide: Slide, base: Slide | undefined, local: Slide 
 
 const DECK_FIELDS = [
   'title', 'canvas', 'theme', 'themePreset', 'themeStyle', 'themeSelection',
-  'themeHistory', 'customThemes', 'layoutMasters', 'morphEasing',
+  'themeHistory', 'customThemes', 'layoutMasters', 'morphEasing', 'baseVariantName', 'variants',
 ] as const;
 
 function deckFields(deck: Deck): Record<string, unknown> {
-  const { slides: _slides, ...rest } = deck;
+  const { slides: _slides, variantSlides: _variantSlides, ...rest } = deck;
   return rest as Record<string, unknown>;
+}
+
+function mergeDeckField(key: string, base: unknown, local: unknown, remote: unknown): unknown {
+  if (key !== 'variants') return mergeValue(base, local, remote);
+  const byId = (value: unknown) => new Map((value as DeckVariant[] | undefined)?.map((variant) => [variant.id, variant]));
+  const b = byId(base);
+  const l = byId(local);
+  const r = byId(remote);
+  const result: DeckVariant[] = [];
+  for (const id of [...new Set([...l.keys(), ...r.keys()])].sort(compareIds)) {
+    const before = b.get(id);
+    const left = l.get(id);
+    const right = r.get(id);
+    const merged = mergeValue(before, left, right);
+    if (merged !== CONFLICT) {
+      if (merged) result.push(merged as DeckVariant);
+      continue;
+    }
+    if (!before || !left || !right) return CONFLICT;
+    const name = mergeValue(before.name, left.name, right.name);
+    const slideIds = mergeValue(before.slideIds, left.slideIds, right.slideIds);
+    if (name === CONFLICT || slideIds === CONFLICT) return CONFLICT;
+    result.push({ id, name: name as string, slideIds: slideIds as string[] });
+  }
+  return result.length ? result : undefined;
 }
 
 function describeSlide(local: SideChange, remote: SideChange, conflict: boolean, auto: MergeAuto | null, reason?: string): string {
@@ -343,13 +369,13 @@ function describeSlide(local: SideChange, remote: SideChange, conflict: boolean,
 export function planMerge(input: MergeInput): MergePlan {
   const { base, local, remote } = input;
   const items: MergeItem[] = [];
-  const baseById = new Map(base.slides.map((slide) => [slide.id, slide]));
-  const localById = new Map(local.slides.map((slide) => [slide.id, slide]));
-  const remoteById = new Map(remote.slides.map((slide) => [slide.id, slide]));
-  const localIndex = new Map(local.slides.map((slide, index) => [slide.id, index]));
-  const remoteIndex = new Map(remote.slides.map((slide, index) => [slide.id, index]));
+  const baseById = new Map(allDeckSlides(base).map((slide) => [slide.id, slide]));
+  const localById = new Map(allDeckSlides(local).map((slide) => [slide.id, slide]));
+  const remoteById = new Map(allDeckSlides(remote).map((slide) => [slide.id, slide]));
+  const localIndex = new Map(allDeckSlides(local).map((slide, index) => [slide.id, index]));
+  const remoteIndex = new Map(allDeckSlides(remote).map((slide, index) => [slide.id, index]));
 
-  const ids = [...new Set([...local.slides, ...remote.slides, ...base.slides].map((slide) => slide.id))];
+  const ids = [...new Set([...allDeckSlides(local), ...allDeckSlides(remote), ...allDeckSlides(base)].map((slide) => slide.id))];
   for (const id of ids) {
     const bs = baseById.get(id);
     const ls = localById.get(id);
@@ -418,7 +444,7 @@ export function planMerge(input: MergeInput): MergePlan {
   if (differing.length > 0) {
     const localChanged = differing.some((key) => !jsonEqual(bf[key], lf[key]));
     const remoteChanged = differing.some((key) => !jsonEqual(bf[key], rf[key]));
-    const conflict = differing.some((key) => mergeValue(bf[key], lf[key], rf[key]) === CONFLICT);
+    const conflict = differing.some((key) => mergeDeckField(key, bf[key], lf[key], rf[key]) === CONFLICT);
     const auto: MergeAuto | null = conflict ? null
       : localChanged && remoteChanged ? 'merged' : localChanged ? 'local' : 'remote';
     items.push({
@@ -483,9 +509,9 @@ export function unresolved(plan: MergePlan, choices: MergeChoices): MergeItem[] 
  */
 export function resolveMerge(plan: MergePlan, choices: MergeChoices = {}): MergeResult {
   const { base, local, remote } = plan.input;
-  const baseById = new Map(base.slides.map((slide) => [slide.id, slide]));
-  const localById = new Map(local.slides.map((slide) => [slide.id, slide]));
-  const remoteById = new Map(remote.slides.map((slide) => [slide.id, slide]));
+  const baseById = new Map(allDeckSlides(base).map((slide) => [slide.id, slide]));
+  const localById = new Map(allDeckSlides(local).map((slide) => [slide.id, slide]));
+  const remoteById = new Map(allDeckSlides(remote).map((slide) => [slide.id, slide]));
   const decisions = new Map<string, MergeAuto>();
   for (const item of plan.items) decisions.set(item.key, decisionFor(item, choices));
 
@@ -509,9 +535,16 @@ export function resolveMerge(plan: MergePlan, choices: MergeChoices = {}): Merge
     final.set(id, decision === 'merged' ? slide : withMergedComments(slide, bs, ls, rs));
   }
 
-  const keep = new Set(final.keys());
   const localOrder = local.slides.map((slide) => slide.id);
   const remoteOrder = remote.slides.map((slide) => slide.id);
+  const baseIds = new Set(base.slides.map((slide) => slide.id));
+  const localIds = new Set(localOrder);
+  const remoteIds = new Set(remoteOrder);
+  const keep = new Set([...final.keys()].filter((id) => {
+    if (!localById.has(id)) return remoteIds.has(id);
+    if (!remoteById.has(id)) return localIds.has(id);
+    return mergeValue(baseIds.has(id), localIds.has(id), remoteIds.has(id)) === true;
+  }));
   const orderDecision = decisions.get(ORDER_KEY) ?? 'remote';
   const order = orderDecision === 'local'
     ? interleave(localOrder, remoteOrder, keep)
@@ -526,14 +559,23 @@ export function resolveMerge(plan: MergePlan, choices: MergeChoices = {}): Merge
   if (deckDecision === 'local') Object.assign(props, lf);
   else if (deckDecision === 'merged') {
     for (const key of DECK_FIELDS) {
-      const value = mergeValue(bf[key], lf[key], rf[key]);
+      const value = mergeDeckField(key, bf[key], lf[key], rf[key]);
       if (value === CONFLICT) throw new Error(`Deck setting ${key} no longer merges cleanly`);
       props[key] = value;
     }
   }
 
   if (order.length === 0) throw new Error('The merge would leave the presentation with no slides');
-  const deck = parseDeck({ ...props, slides: order.map((id) => final.get(id)!) });
+  const variants = (props.variants as DeckVariant[] | undefined)?.map((variant) => ({
+    ...variant, slideIds: variant.slideIds.filter((id) => final.has(id)),
+  }));
+  const alternate = new Set(variants?.flatMap((variant) => variant.slideIds).filter((id) => !keep.has(id)));
+  const deck = parseDeck({
+    ...props,
+    slides: order.map((id) => final.get(id)!),
+    variants,
+    ...(alternate.size ? { variantSlides: [...alternate].sort(compareIds).map((id) => final.get(id)!) } : {}),
+  });
   const problems = validateDeckIntegrity(deck);
   if (problems.length > 0) throw new Error(`The merged deck is not valid: ${problems.slice(0, 3).join('; ')}`);
 

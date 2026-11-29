@@ -1,3 +1,4 @@
+import { assignVariant, VariantSlideStorage } from './deckVariants.js';
 import { CommentSchema, DeckSchema, ElementSchema, SlideSchema, type Deck, type Slide, type SlideElement } from './deck.js';
 import type { AgentOperation } from './agent.js';
 import { jsonEqual } from './jsonData.js';
@@ -73,11 +74,13 @@ export function applyOpsLenient(deck: Deck, ops: AgentOperation[]): LenientApply
  */
 class DraftDeck {
   readonly deck: Deck;
+  readonly storage: VariantSlideStorage;
   private readonly owned = new Set<Slide>();
   private propsTouched = false;
 
   constructor(private readonly base: Deck) {
-    this.deck = { ...base, slides: base.slides.slice() };
+    this.storage = new VariantSlideStorage(base);
+    this.deck = this.storage.draft;
   }
 
   get slides(): Slide[] {
@@ -130,7 +133,7 @@ class DraftDeck {
       const own = this.own(i);
       own.timeline = own.timeline.filter(live);
     }
-    if (!this.propsTouched) return this.deck;
+    if (!this.propsTouched) return this.storage.finish(this.deck, true);
     const { slides: _slides, ...props } = this.deck;
     const parsed = DeckSchema.parse({ ...props, slides: [] }) as unknown as Record<string, unknown>;
     // A property the update left as it was stays the input's object.
@@ -141,7 +144,7 @@ class DraftDeck {
       }
     }
     parsed.slides = slides;
-    return parsed as unknown as Deck;
+    return this.storage.finish(parsed as unknown as Deck, true);
   }
 }
 
@@ -185,10 +188,18 @@ function applyLenient(
     case 'deleteSlide': {
       const at = draft.indexOf(op.slideId);
       if (at === -1) return skip(op, `slide ${op.slideId} already deleted`);
-      if (draft.slides.length === 1) return skip(op, 'a deck must retain at least one slide');
-      draft.slides.splice(at, 1);
+      if (!draft.storage.deleteAt(draft.deck, at)) return skip(op, 'a deck must retain at least one slide');
       return;
     }
+    case 'setVariant':
+      assignVariant(draft.deck, op.variantId, op.variant, op.baseSlideIds);
+      return;
+    case 'setSlideStorage':
+      if (draft.indexOf(op.slideId) === -1) return skip(op, `slide ${op.slideId} no longer exists`);
+      if (!draft.storage.setAlternate(op.slideId, op.alternate)) {
+        return skip(op, 'a deck must retain at least one slide');
+      }
+      return;
     case 'moveSlide': {
       if (op.afterSlideId === op.slideId) return skip(op, 'slide cannot follow itself');
       const from = draft.indexOf(op.slideId);
@@ -254,6 +265,8 @@ function applyLenient(
       if (op.customThemes !== undefined) deck.customThemes = structuredClone(op.customThemes);
       if (op.layoutMasters !== undefined) deck.layoutMasters = structuredClone(op.layoutMasters);
       if (op.morphEasing !== undefined) deck.morphEasing = op.morphEasing;
+      if (op.baseVariantName === null) delete deck.baseVariantName;
+      else if (op.baseVariantName !== undefined) deck.baseVariantName = op.baseVariantName;
       draft.touchProps();
       return;
     }

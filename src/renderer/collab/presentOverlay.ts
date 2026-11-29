@@ -1,3 +1,4 @@
+import { BASE_VARIANT } from '@shared/deckVariants.js';
 /**
  * Presenting from the editor tab, without an intermediate window.
  *
@@ -43,6 +44,7 @@ export interface PresentSeed {
 }
 
 export interface PresentOptions {
+  variantId?: string;
   /** Inclusive last slide index when presenting a multi-slide rail selection. */
   endSlideIndex?: number;
   /**
@@ -164,7 +166,7 @@ export function isPresenting(): boolean {
 export function presentUrl(
   deckId: string,
   slideIndex: number,
-  extra: { endSlideIndex?: number; role?: 'speaker'; embed?: boolean } = {},
+  extra: { endSlideIndex?: number; role?: 'speaker'; embed?: boolean; variantId?: string } = {},
 ): string {
   const params = new URLSearchParams({
     deck: deckId,
@@ -174,6 +176,7 @@ export function presentUrl(
   if (extra.endSlideIndex !== undefined) {
     params.set('endSlide', String(extra.endSlideIndex + 1));
   }
+  if (extra.variantId && extra.variantId !== BASE_VARIANT) params.set('variant', extra.variantId);
   if (extra.role) params.set('role', extra.role);
   if (extra.embed) params.set('embed', '1');
   return `present.html?${params.toString()}`;
@@ -287,7 +290,7 @@ async function presentOnTwoScreens(
   }
   if (overlay !== frame) return;
   const speaker = window.open(
-    presentUrl(deckId, slideIndex, { endSlideIndex: options.endSlideIndex, role: 'speaker' }),
+    presentUrl(deckId, slideIndex, { endSlideIndex: options.endSlideIndex, variantId: options.variantId, role: 'speaker' }),
     `deckwerk-speaker-${deckId}`,
     speakerWindowFeatures(presenter),
   );
@@ -319,7 +322,7 @@ function presentOnThisScreen(
   let speakerView = false;
   if (options.speakerView) {
     const audience = window.open(
-      presentUrl(deckId, slideIndex, { endSlideIndex: options.endSlideIndex }),
+      presentUrl(deckId, slideIndex, { endSlideIndex: options.endSlideIndex, variantId: options.variantId }),
       `deckwerk-audience-${deckId}`,
       audienceWindowFeatures(thisScreen()),
     );
@@ -354,6 +357,7 @@ function mountOverlay(
   const frame = document.createElement('iframe');
   frame.src = presentUrl(deckId, slideIndex, {
     endSlideIndex: options.endSlideIndex,
+    variantId: options.variantId,
     role: role === 'speaker' ? 'speaker' : undefined,
     embed: true,
   });

@@ -1,3 +1,4 @@
+import { BASE_VARIANT, projectVariant } from '@shared/deckVariants.js';
 import '../player/player.css';
 import '../player/type.css';
 import '../appChrome.css';
@@ -95,6 +96,7 @@ window.addEventListener('keydown', (event) => {
 }, true);
 
 const params = new URLSearchParams(location.search);
+const variantId = params.get('variant') ?? BASE_VARIANT;
 const deckId = params.get('deck');
 if (!deckId) {
   document.body.textContent = 'Missing ?deck= parameter.';
@@ -448,6 +450,7 @@ function setRole(
 /* --- deck delivery --------------------------------------------------------- */
 
 function applyDeck(nextDeck: Deck, nextThemeCss: string | null, source: 'seed' | 'session'): void {
+  nextDeck = projectVariant(nextDeck, variantId);
   const first = deck === null;
   deck = nextDeck;
   if (nextThemeCss !== null) {
@@ -570,6 +573,7 @@ const remotes = agentViewer ? null : new PresenterRemotes({
   peers: () => [...peers.values()],
   exclude: () => new Set(hostClientId ? [hostClientId] : []),
   state: (): RemoteState => ({
+    ...(variantId === BASE_VARIANT ? {} : { variantId }),
     cursor: lastState.cursor,
     steps: lastState.steps,
     startedAt: lastState.startedAt,

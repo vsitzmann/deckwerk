@@ -1,3 +1,4 @@
+import { BASE_VARIANT } from '@shared/deckVariants.js';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { FSWatcher } from 'node:fs';
@@ -34,6 +35,7 @@ export interface DeckWindowState {
   present: BrowserWindow | null;
   presenter: BrowserWindow | null;
   presentationState: PresentationState | null;
+  presentationVariantId: string;
   presentationDisplays: { audienceDisplayId: number; presenterDisplayId: number } | null;
   trim: BrowserWindow | null;
   raster: BrowserWindow | null;
@@ -82,6 +84,7 @@ export function registerEditorWindow(editor: BrowserWindow): DeckWindowState {
     present: null,
     presenter: null,
     presentationState: null,
+    presentationVariantId: BASE_VARIANT,
     presentationDisplays: null,
     trim: null,
     raster: null,

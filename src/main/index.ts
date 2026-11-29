@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, watch } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { BASE_VARIANT, projectVariant, selectedVariants } from '@shared/deckVariants.js';
+import { constants, existsSync, mkdirSync, watch } from 'node:fs';
+import { copyFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { userInfo } from 'node:os';
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
@@ -189,7 +190,7 @@ function endShowWhenClosed(state: DeckWindowState, win: BrowserWindow): void {
       // started.
       const ended = state.presentationState?.cursor.slide;
       if (ended !== undefined && !state.editor.isDestroyed()) {
-        state.editor.webContents.send(IPC.presentEnded, ended);
+        state.editor.webContents.send(IPC.presentEnded, { slideIndex: ended, variantId: state.presentationVariantId });
       }
     }
     if (state.presenter === win) state.presenter = null;
@@ -656,12 +657,27 @@ function watchDeck(state: DeckWindowState): void {
   }
 }
 
+function variantFilename(name: string): string {
+  return name.replace(/[^\p{L}\p{N}_-]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 60) || 'variant';
+}
+
+const printDecks = new WeakMap<WebContents, Deck>();
+
+function sessionForWindow(state: DeckWindowState, sender: WebContents): DeckSession | null {
+  const session = state.session;
+  if (!session) return null;
+  const printDeck = printDecks.get(sender);
+  if (printDeck) return { ...session, deck: printDeck };
+  if (sender !== state.present?.webContents && sender !== state.presenter?.webContents) return session;
+  return { ...session, deck: projectVariant(session.deck, state.presentationVariantId) };
+}
+
 /** Push deck changes to one document's windows so they never show stale content. */
 function broadcastDeck(state: DeckWindowState, except?: BrowserWindow | null): void {
   if (!state.session) return;
   for (const win of windowsOf(state)) {
     if (win === except) continue;
-    win.webContents.send(IPC.deckState, state.session);
+    win.webContents.send(IPC.deckState, sessionForWindow(state, win.webContents));
   }
 }
 /**
@@ -879,7 +895,10 @@ function registerHandlers(): void {
   // deck itself, so it can't miss a broadcast that fired before it loaded.
   ipcMain.handle(
     IPC.deckGet,
-    (event): DeckSession | null => ownerOf(event.sender)?.session ?? null,
+    (event): DeckSession | null => {
+      const owner = ownerOf(event.sender);
+      return owner ? sessionForWindow(owner, event.sender) : null;
+    },
   );
   // Answered synchronously during preload: `assetUrl` is called on first paint.
   ipcMain.on(IPC.deckKeyGet, (event) => {
@@ -1314,6 +1333,8 @@ function registerHandlers(): void {
     );
 
     state.presentationState = null;
+    const session = requireSession(event);
+    state.presentationVariantId = selectedVariants(session.deck, [options.variantId ?? BASE_VARIANT])[0].id;
     state.presentationDisplays = {
       audienceDisplayId: audienceDisplay.id,
       presenterDisplayId: presenterDisplay.id,
@@ -1457,6 +1478,7 @@ function registerHandlers(): void {
     operationId?: string,
   ): Promise<string | null> => {
     const s = requireSession(event);
+    const variants = selectedVariants(s.deck, request.variantIds);
     const target = await showSaveDialog({
       title: 'Export as a standalone web page',
       buttonLabel: 'Export',
@@ -1467,8 +1489,8 @@ function registerHandlers(): void {
     const dir = deckFolderPath(target.filePath);
     await exportDeck(s.dir, s.deck, dir, (message, ratio) => {
       reportOperation(event, operationId, message, ratio);
-    }, { quality: request.quality ?? 'original', dropSkipped: true });
-    await writeExportThumbnail(s.dir, s.deck, dir, (message) => {
+    }, { quality: request.quality ?? 'original', dropSkipped: true, variantIds: variants.map(({ id }) => id) });
+    await writeExportThumbnail(s.dir, projectVariant(s.deck, variants[0].id), dir, (message) => {
       reportOperation(event, operationId, message, null);
     });
     return dir;
@@ -1482,53 +1504,96 @@ function registerHandlers(): void {
     const s = requireSession(event);
     const mode = request.mode ?? 'final';
     const includeHidden = request.includeHidden ?? false;
-    const target = await showSaveDialog({
-      title: 'Export PDF',
-      buttonLabel: 'Export',
-      defaultPath: `${basename(s.dir)}.pdf`,
-      filters: [{ name: 'PDF', extensions: ['pdf'] }],
-    });
-    if (target.canceled || !target.filePath) return null;
-
-    reportOperation(event, operationId, 'Rendering slide pages', null);
-    const jobId = randomUUID();
-    const ready = new Promise<void>((resolveReady, reject) => {
-      const timer = setTimeout(() => {
-        ipcMain.off(IPC.exportPdfReady, listener);
-        reject(new Error('PDF renderer timed out'));
-      }, 30_000);
-      const listener = (_readyEvent: Electron.IpcMainEvent, readyJobId: string) => {
-        if (readyJobId !== jobId) return;
-        clearTimeout(timer);
-        ipcMain.off(IPC.exportPdfReady, listener);
-        resolveReady();
-      };
-      ipcMain.on(IPC.exportPdfReady, listener);
-    });
-    const query = `?job=${encodeURIComponent(jobId)}&mode=${mode}&includeHidden=${includeHidden ? '1' : '0'}`;
-    const printWindow = createPdfWindow(query);
-    // The print page asks for "the" deck the same way any window does, so it
-    // has to belong to the document being exported.
-    attachWindow(requireOwner(event), printWindow);
-    try {
-      await ready;
-      reportOperation(event, operationId, 'Checking rendered pages', 0.6);
-      const renderError = await printWindow.webContents.executeJavaScript(
-        'document.documentElement.dataset.error || ""',
-      ) as string;
-      if (renderError) throw new Error(renderError);
-      reportOperation(event, operationId, 'Generating PDF data', 0.75);
-      const pdf = await printWindow.webContents.printToPDF({
-        printBackground: true,
-        preferCSSPageSize: true,
+    const variants = selectedVariants(s.deck, request.variantIds);
+    const multiple = variants.length > 1;
+    const owner = requireOwner(event);
+    let destination: string;
+    if (multiple) {
+      const target = await showOpenDialog({
+        title: 'Choose a folder for the variant PDFs',
+        buttonLabel: 'Export PDFs',
+        properties: ['openDirectory', 'createDirectory'],
       });
-      reportOperation(event, operationId, `Writing ${basename(target.filePath)}`, 0.95);
-      await writeFile(target.filePath, pdf);
-      reportOperation(event, operationId, 'PDF export complete', 1);
-      return target.filePath;
-    } finally {
-      if (!printWindow.isDestroyed()) printWindow.destroy();
+      if (target.canceled || !target.filePaths[0]) return null;
+      destination = target.filePaths[0];
+    } else {
+      const suffix = variants[0].id === BASE_VARIANT ? '' : `-${variantFilename(variants[0].name)}`;
+      const target = await showSaveDialog({
+        title: 'Export PDF',
+        buttonLabel: 'Export',
+        defaultPath: `${basename(s.dir)}${suffix}.pdf`,
+        filters: [{ name: 'PDF', extensions: ['pdf'] }],
+      });
+      if (target.canceled || !target.filePath) return null;
+      destination = target.filePath;
     }
+
+    const paths = variants.map(({ name }, index) => multiple
+      ? join(destination, `${index + 1}-${variantFilename(name)}.pdf`) : destination);
+    const existing = multiple ? paths.find((path) => existsSync(path)) : undefined;
+    if (existing) throw new Error(`${basename(existing)} already exists in the destination folder.`);
+
+    const staging = multiple ? await mkdtemp(join(destination, '.deckwerk-pdf-')) : null;
+    const published: string[] = [];
+    try {
+      for (const [index, variant] of variants.entries()) {
+        const filePath = paths[index];
+        const progress = (phase: string, ratio: number): void => {
+          reportOperation(event, operationId, multiple ? `${variant.name} · ${phase}` : phase,
+            (index + ratio) / variants.length);
+        };
+        progress('Rendering slide pages', 0);
+        const jobId = randomUUID();
+        let cleanup = (): void => {};
+        const ready = new Promise<void>((resolveReady, reject) => {
+          const listener = (_readyEvent: Electron.IpcMainEvent, readyJobId: string) => {
+            if (readyJobId === jobId) resolveReady();
+          };
+          const timer = setTimeout(() => reject(new Error('PDF renderer timed out')), 30_000);
+          ipcMain.on(IPC.exportPdfReady, listener);
+          cleanup = () => {
+            clearTimeout(timer);
+            ipcMain.off(IPC.exportPdfReady, listener);
+          };
+        });
+        const query = `?job=${encodeURIComponent(jobId)}&mode=${mode}&includeHidden=${includeHidden ? '1' : '0'}`;
+        const printWindow = createPdfWindow(query);
+        printDecks.set(printWindow.webContents, projectVariant(s.deck, variant.id));
+        attachWindow(owner, printWindow);
+        try {
+          await ready;
+          progress('Checking rendered pages', 0.6);
+          const renderError = await printWindow.webContents.executeJavaScript(
+            'document.documentElement.dataset.error || ""',
+          ) as string;
+          if (renderError) throw new Error(renderError);
+          progress('Generating PDF data', 0.75);
+          const pdf = await printWindow.webContents.printToPDF({
+            printBackground: true,
+            preferCSSPageSize: true,
+          });
+          progress(`Writing ${basename(filePath)}`, 0.95);
+          await writeFile(staging ? join(staging, basename(filePath)) : filePath, pdf);
+        } finally {
+          cleanup();
+          if (!printWindow.isDestroyed()) printWindow.destroy();
+        }
+      }
+      if (staging) {
+        reportOperation(event, operationId, 'Publishing the variant PDFs', 0.99);
+        for (const path of paths) {
+          await copyFile(join(staging, basename(path)), path, constants.COPYFILE_EXCL);
+          published.push(path);
+        }
+      }
+    } catch (error) {
+      await Promise.allSettled(published.map((path) => rm(path)));
+      throw error;
+    } finally {
+      if (staging) await rm(staging, { recursive: true, force: true }).catch(console.error);
+    }
+    reportOperation(event, operationId, 'PDF export complete', 1);
+    return destination;
   });
 
   /**

@@ -1,3 +1,5 @@
+import { allDeckSlides, BASE_VARIANT, variantOptions } from '@shared/deckVariants.js';
+import { createVariantControl } from './variantControls.js';
 import '../player/player.css';
 import '../appChrome.css';
 import './editor.css';
@@ -282,7 +284,8 @@ function queueMainSessionPersistence(
 }
 
 function syncMainSessionSnapshot(): Promise<void> {
-  const { dir, deck } = store.get();
+  const { dir } = store.get();
+  const deck = store.document;
   // Nothing is open on the welcome screen, so there is nothing to mirror.
   if (!dir) return Promise.resolve();
   return queueMainSessionPersistence(dir, deck, cssEditor.getValue(), true);
@@ -352,7 +355,7 @@ window.api.onHtmlEdit?.((file) => void applyHtmlEdit(file, { watched: true }).ca
 // apply it to every slide as one undoable edit. The autosave that follows
 // rewrites deck.json and the file itself in normalised form.
 window.api.onSpeakerNotesEdit?.((contents) => {
-  const { deck, changed, dropped } = applySpeakerNotes(store.get().deck, contents);
+  const { deck, changed, dropped } = applySpeakerNotes(store.document, contents);
   const ignored = dropped > 0
     ? ` — ${dropped} section${dropped === 1 ? '' : 's'} beyond the last slide ignored`
     : '';
@@ -407,14 +410,14 @@ function applyHtmlEdit(
         // so compile again rather than apply them to a document that moved.
         for (let attempt = 0; attempt < 3; attempt++) {
           operation.update(`Laying out slides from ${name}`);
-          const deck = store.get().deck;
+          const deck = store.document;
           const { transaction, slides, warnings } = await authoredHtmlSync(
             deck,
             file,
             cssEditor.getValue(),
             options,
           );
-          if (store.get().deck !== deck) continue;
+          if (store.document !== deck) continue;
           // Inline style the browser's parser dropped, or maths a `<` cut
           // short, would otherwise vanish silently: the page measured without
           // it, yet the apply reads as clean.
@@ -494,7 +497,7 @@ async function placeSyncedSlides(
   unplaced: { ids: string[]; outcome: HtmlSyncOutcome },
   after: string | null,
 ): Promise<HtmlSyncOutcome> {
-  const deck = store.get().deck;
+  const deck = store.document;
   const ids = unplaced.ids.filter((id) => deck.slides.some((slide) => slide.id === id));
   if (after !== null && (ids.includes(after) || !deck.slides.some((slide) => slide.id === after))) {
     throw new Error(`${name} was already saved and its slides added at the end; there is no slide ${after} to put them after`);
@@ -635,6 +638,7 @@ function buildToolbar(): void {
     barDivider(),
     fileActions,
     compactFile,
+    createVariantControl(store, () => canvas.endTextEditing()),
   );
 
   const mid = document.createElement('div');
@@ -707,6 +711,7 @@ async function startPresentation(speakerView = false): Promise<void> {
       await window.api.present(range?.start ?? slideIndex, {
         speakerView,
         endSlideIndex: range?.end,
+        variantId: store.activeVariantId,
       });
     } finally {
       if (store.get().dirty) scheduleSave();
@@ -716,7 +721,7 @@ async function startPresentation(speakerView = false): Promise<void> {
 }
 
 async function exportWeb(): Promise<void> {
-  const choice = await showWebExportDialog();
+  const choice = await showWebExportDialog({ options: variantOptions(store.document), activeId: store.activeVariantId });
   if (!choice) return;
   try {
     const dir = await runOperation('Preparing web export…', async (operation) => {
@@ -724,7 +729,7 @@ async function exportWeb(): Promise<void> {
       await cssEditor.flush();
       await save();
       operation.update('Waiting for an export folder');
-      return window.api.exportBundle({ quality: choice.quality }, operation.id);
+      return window.api.exportBundle({ quality: choice.quality, variantIds: choice.variantIds }, operation.id);
     });
     if (dir) setStatusMessage(`Exported to ${dir}`);
   } catch (err) {
@@ -733,7 +738,7 @@ async function exportWeb(): Promise<void> {
 }
 
 async function exportPdf(): Promise<void> {
-  const choice = await showPdfExportDialog();
+  const choice = await showPdfExportDialog({ options: variantOptions(store.document), activeId: store.activeVariantId });
   if (!choice) return;
   try {
     const result = await runOperation('Preparing PDF export…', async (operation) => {
@@ -743,6 +748,7 @@ async function exportPdf(): Promise<void> {
       operation.update('Waiting for a PDF destination');
       return window.api.exportPdf({
         mode: choice.includeEachBuildStage ? 'every' : 'final',
+        variantIds: choice.variantIds,
       }, operation.id);
     });
     if (result) setStatusMessage(`PDF saved to ${result}`);
@@ -907,7 +913,7 @@ function connectAgentSession(connection: AgentSessionConnection): void {
       if (agentSessionBridge !== bridge) return;
       setIdSuffix(welcome.clientId.slice(0, 4));
       agentSessionReady = true;
-      if (JSON.stringify(store.get().deck) !== JSON.stringify(welcome.deck)) {
+      if (JSON.stringify(store.document) !== JSON.stringify(welcome.deck)) {
         store.applyRemote(welcome.deck, 'Agent session synchronized', { coalesce: false });
       }
       store.markClean();
@@ -1114,7 +1120,7 @@ function connectRemoteDeck(binding: RemoteDeckBinding): void {
       if (!live()) return;
       setIdSuffix(welcome.clientId.slice(0, 4));
       remoteProblem = null;
-      if (JSON.stringify(store.get().deck) !== JSON.stringify(welcome.deck)) {
+      if (JSON.stringify(store.document) !== JSON.stringify(welcome.deck)) {
         store.applyRemote(welcome.deck, `Synchronized with ${binding.serverName}`, { coalesce: false });
       }
       if (welcome.themeCss !== cssEditor.getValue()) {
@@ -1128,10 +1134,10 @@ function connectRemoteDeck(binding: RemoteDeckBinding): void {
       lastCollaborationCursorKey = '';
       publishAgentPresence();
       queueAgentSessionSnapshot();
-      noteRemoteDeck(store.get().deck);
+      noteRemoteDeck(store.document);
       // Files made here while offline go up; files peers added come down.
       void window.api.syncRemoteFiles(binding.dir)
-        .then(() => fetchRemoteAssets(store.get().deck))
+        .then(() => fetchRemoteAssets(store.document))
         .catch((error) => console.error('Could not sync server deck files:', error));
       renderRemoteChip();
     },
@@ -1180,7 +1186,7 @@ function connectRemoteDeck(binding: RemoteDeckBinding): void {
       renderRemoteChip();
     },
   }, {
-    local: () => ({ deck: store.get().deck, themeCss: cssEditor.getValue() }),
+    local: () => ({ deck: store.document, themeCss: cssEditor.getValue() }),
     reconcile: async (input) => {
       renderRemoteChip();
       store.setEditLock(`Merging your offline changes with ${binding.serverName}…`);
@@ -1538,7 +1544,7 @@ async function save(opts: { flushHistory?: boolean } = {}): Promise<void> {
     clearTimeout(saveTimer);
     saveTimer = null;
   }
-  const deck = store.get().deck;
+  const deck = store.document;
   // Taken in the same tick as the deck: the baseline is a server state the
   // deck on screen already contains, so the next merge starts from it.
   const baseline = remoteBinding?.dir === dir ? agentSessionBridge?.baseline() ?? null : null;
@@ -1564,7 +1570,7 @@ async function save(opts: { flushHistory?: boolean } = {}): Promise<void> {
   // An edit made while this write was in flight belongs to a newer deck
   // object and still needs its own autosave. Never let an older completion
   // mark that newer state clean.
-  if (store.get().deck === deck) store.markClean();
+  if (store.document === deck) store.markClean();
 }
 
 function scheduleSave(): void {
@@ -1655,11 +1661,11 @@ const shellDeps: ShellDeps = {
   openRaster,
   downloadOriginal: { label: 'Download original…', run: (element) => void saveOriginalAsset(element.src) },
   undo: () => {
-    if (agentSessionReady && agentSessionBridge) agentSessionBridge.undo(store.get().deck);
+    if (agentSessionReady && agentSessionBridge) agentSessionBridge.undo(store.document);
     else store.undo();
   },
   redo: () => {
-    if (agentSessionReady && agentSessionBridge) agentSessionBridge.redo(store.get().deck);
+    if (agentSessionReady && agentSessionBridge) agentSessionBridge.redo(store.document);
     else store.redo();
   },
 };
@@ -1781,8 +1787,8 @@ window.api.onTrimDone((result) => {
   const targetId = pendingTrimElementId;
   pendingTrimElementId = null;
 
-  store.commit((deck) => {
-    for (const slide of deck.slides) {
+  store.commitDocument((deck) => {
+    for (const slide of allDeckSlides(deck)) {
       const element = slide.elements.find((e) => e.id === targetId);
       if (!element || element.type !== 'video') continue;
       element.src = result.src;
@@ -1802,14 +1808,14 @@ window.api.onTrimDone((result) => {
 // Raster paint writes a new PNG and reports the exact element that launched
 // it, so a later selection change cannot relink the wrong image.
 window.api.onRasterDone((result) => {
-  const targetExists = store.get().deck.slides.some((slide) =>
+  const targetExists = allDeckSlides(store.document).some((slide) =>
     slide.elements.some((element) => element.id === result.elementId && element.type === 'image'));
   if (!targetExists) {
     setStatusMessage(`Painted PNG saved as ${result.src}, but its image element no longer exists.`);
     return;
   }
-  store.commit((deck) => {
-    for (const slide of deck.slides) {
+  store.commitDocument((deck) => {
+    for (const slide of allDeckSlides(deck)) {
       const element = slide.elements.find((candidate) => candidate.id === result.elementId);
       if (element?.type === 'image') element.src = result.src;
     }
@@ -1820,7 +1826,10 @@ window.api.onRasterDone((result) => {
 
 // Ending a presentation returns to the slide it was showing, not the one it
 // started from.
-window.api.onPresentEnded?.((slideIndex) => store.selectSlide(slideIndex));
+window.api.onPresentEnded?.((slideIndex, variantId = BASE_VARIANT) => {
+  if (variantId !== store.activeVariantId) return;
+  store.selectSlide(slideIndex);
+});
 
 canvas.contextActions = makeContextActions(shellDeps, clipboard);
 
@@ -1828,10 +1837,10 @@ canvas.contextActions = makeContextActions(shellDeps, clipboard);
 // disk (an agent, a git checkout, hand editing) and broadcasts it here. Our
 // own saves echo back identical content and are ignored by comparison.
 window.api.onPresentNotesEdit(({ slideId, notes }) => {
-  const slide = store.get().deck.slides.find((item) => item.id === slideId);
+  const slide = allDeckSlides(store.document).find((item) => item.id === slideId);
   if (!slide || slide.notes === notes) return;
-  store.commit((deck) => {
-    const target = deck.slides.find((item) => item.id === slideId);
+  store.commitDocument((deck) => {
+    const target = allDeckSlides(deck).find((item) => item.id === slideId);
     if (target) target.notes = notes;
   }, { label: 'Edit speaker notes' });
 });
@@ -1843,7 +1852,7 @@ window.api.onDeckState((session) => {
   const state = store.get();
   if (
     session.dir === state.dir &&
-    JSON.stringify(session.deck) === JSON.stringify(state.deck)
+    JSON.stringify(session.deck) === JSON.stringify(store.document)
   ) return;
   // A different deck is a genuine open; the same deck rewritten underneath us
   // is an edit, and an edit should be undoable rather than a history wipe.
@@ -1857,12 +1866,12 @@ window.api.onDeckState((session) => {
     });
     return;
   }
-  const before = state.deck;
+  const before = store.document;
   store.replaceExternal(session.deck, session.dir);
   // In a server deck's mirror, a deck.json rewritten on disk (a local agent's
   // transaction with the editor's watcher in between) is this side's edit.
   if (remoteBinding?.dir === session.dir && agentSessionBridge) {
-    agentSessionBridge.localEdit(before, store.get().deck, 'Edited on disk');
+    agentSessionBridge.localEdit(before, store.document, 'Edited on disk');
   }
   welcome.setVisible(false);
   themePanel.refreshSwatches();

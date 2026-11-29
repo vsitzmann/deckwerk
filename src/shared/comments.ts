@@ -1,3 +1,4 @@
+import { allDeckSlides } from './deckVariants.js';
 import type { AgentOperation } from './agent.js';
 import type { Comment, Deck, Slide, SlideElement } from './deck.js';
 
@@ -73,8 +74,8 @@ export function findComment(deck: Deck, commentId: string): {
   slideIndex: number;
   thread: CommentThread;
 } | null {
-  for (let slideIndex = 0; slideIndex < deck.slides.length; slideIndex++) {
-    const slide = deck.slides[slideIndex];
+  const slides = allDeckSlides(deck);
+  for (const [slideIndex, slide] of slides.entries()) {
     const hit = (comments: Comment[] | undefined) =>
       commentThreads(comments).find((thread) =>
         thread.root.id === commentId || thread.replies.some((reply) => reply.id === commentId));
@@ -90,7 +91,7 @@ export function findComment(deck: Deck, commentId: string): {
 
 /** The comment list a target carries now; empty when the target is gone. */
 export function commentsAt(deck: Deck, target: CommentTarget): Comment[] {
-  const slide = deck.slides.find((candidate) => candidate.id === target.slideId);
+  const slide = allDeckSlides(deck).find((candidate) => candidate.id === target.slideId);
   if (!slide) return [];
   if (!target.elementId) return slide.comments ?? [];
   return slide.elements.find((element) => element.id === target.elementId)?.comments ?? [];
@@ -172,22 +173,25 @@ export function withoutCommentOps<T extends { op: string }>(ops: T[]): T[] {
  * never the review state it had then.
  */
 export function carryComments(from: Deck, into: Deck): Deck {
-  const slides = new Map(from.slides.map((slide) => [slide.id, slide]));
+  const all = allDeckSlides(from);
+  const slides = new Map(all.map((slide) => [slide.id, slide]));
   const elements = new Map<string, SlideElement>();
-  for (const slide of from.slides) for (const element of slide.elements) elements.set(element.id, element);
+  for (const slide of all) for (const element of slide.elements) elements.set(element.id, element);
+  const carrySlide = (slide: Deck['slides'][number]) => {
+    const now = slides.get(slide.id);
+    const carried = now ? keepComments(slide, now) : slide;
+    return {
+      ...carried,
+      elements: slide.elements.map((element) => {
+        const live = elements.get(element.id);
+        return live ? keepComments(element, live) : element;
+      }),
+    };
+  };
   return {
     ...into,
-    slides: into.slides.map((slide) => {
-      const now = slides.get(slide.id);
-      const carried = now ? keepComments(slide, now) : slide;
-      return {
-        ...carried,
-        elements: slide.elements.map((element) => {
-          const live = elements.get(element.id);
-          return live ? keepComments(element, live) : element;
-        }),
-      };
-    }),
+    slides: into.slides.map(carrySlide),
+    ...(into.variantSlides ? { variantSlides: into.variantSlides.map(carrySlide) } : {}),
   };
 }
 

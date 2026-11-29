@@ -444,12 +444,12 @@ export class Player {
   }
 
   /** Swap in a new deck, keeping the cursor where it still makes sense. */
-  setDeck(deck: Deck): void {
+  setDeck(deck: Deck, cursor = this.cursor): void {
     this.deck = deck;
     prepareCodeBlocks(deck);
-    const slide = Math.min(this.cursor.slide, Math.max(0, deck.slides.length - 1));
+    const slide = Math.min(cursor.slide, Math.max(0, deck.slides.length - 1));
     const steps = deck.slides[slide] ? stepCount(deck.slides[slide]) : 1;
-    this.goTo({ slide, step: Math.min(this.cursor.step, steps - 1) });
+    this.goTo({ slide, step: Math.min(cursor.step, steps - 1) });
   }
 
   next(): void {

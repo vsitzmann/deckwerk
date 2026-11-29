@@ -1,7 +1,9 @@
+import { allDeckSlides, assignVariant, VariantSlideStorage } from './deckVariants.js';
 import { z } from 'zod';
 import {
   CommentSchema,
   DeckSchema,
+  DeckVariantSchema,
   ElementSchema,
   SlideSchema,
   parseDeck,
@@ -155,6 +157,18 @@ const UpdateDeckOperation = z.object({
   customThemes: DeckSchema.shape.customThemes.removeDefault().optional(),
   layoutMasters: DeckSchema.shape.layoutMasters.removeDefault().optional(),
   morphEasing: z.enum(['ease-in-out', 'ease-out', 'linear']).optional(),
+  baseVariantName: DeckVariantSchema.shape.name.nullable().optional(),
+});
+const SetVariantOperation = z.object({
+  op: z.literal('setVariant'),
+  variantId: DeckVariantSchema.shape.id,
+  variant: DeckVariantSchema.omit({ id: true }).partial().nullable(),
+  baseSlideIds: DeckVariantSchema.shape.slideIds.optional(),
+});
+const SetSlideStorageOperation = z.object({
+  op: z.literal('setSlideStorage'),
+  slideId: z.string(),
+  alternate: z.boolean(),
 });
 /**
  * Replace every slide property except `elements`, so slide-level edits
@@ -237,6 +251,8 @@ export const AgentOperationSchema = z.preprocess(slidePropertiesIdFromSlideId, z
   ReplaceElementOperation,
   DeleteElementsOperation,
   UpdateDeckOperation,
+  SetVariantOperation,
+  SetSlideStorageOperation,
   SetSlidePropertiesOperation,
 ]));
 
@@ -306,18 +322,20 @@ export function applyAgentTransaction(deck: Deck, transaction: AgentTransaction)
 
 /** Apply a validated operation batch with one clone/validation boundary. */
 export function applyAgentOperations(deck: Deck, operations: AgentOperation[]): Deck {
-  const next = structuredClone(parseDeck(deck));
+  const storage = new VariantSlideStorage(parseDeck(deck));
+  const next = storage.draft;
 
   for (const operation of operations) {
-    applyOperation(next, AgentOperationSchema.parse(renameRetiredFields(operation)));
+    applyOperation(next, AgentOperationSchema.parse(renameRetiredFields(operation)), storage);
   }
-  const parsed = DeckSchema.parse(next);
+  const parsed = DeckSchema.parse(storage.finish(next));
+  if (deck.slides.length && !parsed.slides.length) throw new Error('A deck must retain at least one slide');
   const errors = validateDeckIntegrity(parsed);
   if (errors.length > 0) throw new Error(errors.join('\n'));
   return parsed;
 }
 
-function applyOperation(deck: Deck, operation: AgentOperation): void {
+function applyOperation(deck: Deck, operation: AgentOperation, storage: VariantSlideStorage): void {
   switch (operation.op) {
     case 'insertSlides': {
       const at = operation.afterSlideId === null
@@ -335,10 +353,20 @@ function applyOperation(deck: Deck, operation: AgentOperation): void {
       return;
     }
     case 'deleteSlide': {
-      if (deck.slides.length === 1) throw new Error('A deck must retain at least one slide');
-      deck.slides.splice(requireSlideIndex(deck, operation.slideId), 1);
+      if (!storage.deleteAt(deck, requireSlideIndex(deck, operation.slideId))) {
+        throw new Error('A deck must retain at least one slide');
+      }
       return;
     }
+    case 'setVariant':
+      assignVariant(deck, operation.variantId, operation.variant);
+      return;
+    case 'setSlideStorage':
+      requireSlideIndex(deck, operation.slideId);
+      if (!storage.setAlternate(operation.slideId, operation.alternate)) {
+        throw new Error('A deck must retain at least one slide');
+      }
+      return;
     case 'moveSlide': {
       if (operation.afterSlideId === operation.slideId) throw new Error('A slide cannot follow itself');
       const from = requireSlideIndex(deck, operation.slideId);
@@ -407,6 +435,8 @@ function applyOperation(deck: Deck, operation: AgentOperation): void {
         deck.customThemes = structuredClone(operation.customThemes);
       }
       if (operation.morphEasing !== undefined) deck.morphEasing = operation.morphEasing;
+      if (operation.baseVariantName === null) delete deck.baseVariantName;
+      else if (operation.baseVariantName !== undefined) deck.baseVariantName = operation.baseVariantName;
       return;
     case 'setSlideProperties': {
       const at = requireSlideIndex(deck, operation.slideId);
@@ -481,7 +511,7 @@ export function validateDeckIntegrity(deck: Deck, assetExists?: (src: string) =>
   const errors: string[] = [];
   const slideIds = new Set<string>();
   const elementIds = new Set<string>();
-  for (const slide of deck.slides) {
+  for (const slide of allDeckSlides(deck)) {
     if (slideIds.has(slide.id)) errors.push(`Duplicate slide id: ${slide.id}`);
     slideIds.add(slide.id);
     const local = new Set(slide.elements.map((element) => element.id));
@@ -505,6 +535,17 @@ export function validateDeckIntegrity(deck: Deck, assetExists?: (src: string) =>
       if (entry.trigger.ref && !local.has(entry.trigger.ref)) {
         errors.push(`Timeline ${entry.id} references missing element ${entry.trigger.ref}`);
       }
+    }
+  }
+  const variantIds = new Set<string>();
+  for (const variant of deck.variants ?? []) {
+    if (variantIds.has(variant.id)) errors.push(`Duplicate variant id: ${variant.id}`);
+    variantIds.add(variant.id);
+    const members = new Set<string>();
+    for (const id of variant.slideIds) {
+      if (!slideIds.has(id)) errors.push(`Variant "${variant.name}" references missing slide ${id}`);
+      if (members.has(id)) errors.push(`Variant "${variant.name}" repeats slide ${id}`);
+      members.add(id);
     }
   }
   return errors;

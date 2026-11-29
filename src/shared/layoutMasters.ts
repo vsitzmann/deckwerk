@@ -1,3 +1,4 @@
+import { allDeckSlides } from './deckVariants.js';
 import type { Deck, LayoutMaster, Slide, SlideElement, TextEl } from './deck.js';
 import { ROLE_TYPE_SCALE_PROPERTIES } from './themes.js';
 
@@ -348,7 +349,7 @@ export function realignElementToLayout(
 /** Synchronize every slide that uses one of the fixed layouts. */
 export function syncDeckWithLayoutMasters(deck: Deck): void {
   if (!deck.layoutMasters) return;
-  for (const slide of deck.slides) {
+  for (const slide of allDeckSlides(deck)) {
     const layout = (slide.layout ?? 'freeform') as FixedLayout;
     syncSlideWithLayoutMaster(slide, layout, deck.layoutMasters[layout]);
   }

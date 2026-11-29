@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, stat } from 'node:fs/promises';
 import { dirname, extname, join, relative, resolve } from 'node:path';
-import type { Deck, Slide } from '@shared/deck.js';
+import type { Deck, DeckVariant, Slide } from '@shared/deck.js';
+import { allDeckSlides, selectedVariants, withVariants } from '@shared/deckVariants.js';
 import type { WebExportQuality } from '@shared/ipc.js';
 import { loadTheme, resolveAsset } from './deckStore.js';
 import { encodeImageWebp, probeImage, probeMedia, transcodeVideoForWeb } from './ffmpeg.js';
@@ -37,6 +38,7 @@ export function webExportUnavailableReason(): string | null {
 
 export interface WebExportOptions {
   quality?: WebExportQuality;
+  variantIds?: readonly string[];
   /**
    * Leave skipped slides out of the export altogether, media included. The
    * player already walks past them; a web export has no reason to ship them.
@@ -120,9 +122,14 @@ export async function exportDeck(
   const quality = options.quality ?? 'original';
   const profile = PROFILES[quality];
 
-  const exported: Deck = options.dropSkipped
-    ? { ...deck, slides: deck.slides.filter((slide) => !slide.skipped) }
-    : deck;
+  const byId = new Map(allDeckSlides(deck).map((slide) => [slide.id, slide]));
+  const variants = selectedVariants(deck, options.variantIds).map((variant) => ({
+    ...variant,
+    slideIds: variant.slideIds.filter((id) => !options.dropSkipped || !byId.get(id)?.skipped),
+  }));
+  const ids = new Set(variants.flatMap((variant) => variant.slideIds));
+  const exported = withVariants({ ...deck, slides: [...ids].flatMap((id) => byId.get(id) ?? []) });
+  delete exported.baseVariantName;
   const wanted = referencedAssets(options.onlySlides
     ? { ...exported, slides: exported.slides.filter((slide) => options.onlySlides!.has(slide.id)) }
     : exported);
@@ -228,7 +235,7 @@ export async function exportDeck(
   const rewritten = renamed.size > 0 || trimmed.size > 0
     ? rewriteAssetReferences(exported, renamed, trimmed)
     : exported;
-  await writeFileNamed(join(outDir, 'index.html'), indexHtml(rewritten), 'utf8');
+  await writeFileNamed(join(outDir, 'index.html'), indexHtml(rewritten, variants), 'utf8');
   await writeFileNamed(
     join(outDir, 'export.json'),
     JSON.stringify({
@@ -236,6 +243,7 @@ export async function exportDeck(
       slides: rewritten.slides.length,
       canvas: deck.canvas,
       quality,
+      ...(variants.length > 1 ? { variants: variants.map(({ name, slideIds }) => ({ name, slides: slideIds.length })) } : {}),
       exportedAt: new Date().toISOString(),
     }, null, 2) + '\n',
     'utf8',
@@ -595,10 +603,13 @@ export function rewriteAssetReferences(
  * The generated page. The deck is inlined as JSON so the export works off
  * `file://`, where fetching a sibling .json is blocked by CORS.
  */
-function indexHtml(deck: Deck): string {
+function indexHtml(deck: Deck, variants: DeckVariant[]): string {
   // `</script>` inside the JSON would close the tag early; escaping the slash is
   // the standard defence and stays valid JSON.
   const json = JSON.stringify(deck).replace(/</g, '\\u003c');
+  const variantData = variants.length > 1
+    ? `window.__DECK_VARIANTS__ = ${JSON.stringify(variants).replace(/</g, '\\u003c')};`
+    : '';
   return `<!doctype html>
 <html lang="en">
   <head>
@@ -615,7 +626,7 @@ function indexHtml(deck: Deck): string {
   </head>
   <body>
     <div id="root"></div>
-    <script>window.__DECK__ = ${json};</script>
+    <script>window.__DECK__ = ${json};${variantData}</script>
     <script src="./player.js"></script>
   </body>
 </html>

@@ -144,6 +144,7 @@ export const RemoteCommandSchema = z.discriminatedUnion('type', [
 
 /** Where the show is, for the remote's view of it (PresentationState in ipc.ts). */
 export const RemoteStateSchema = z.object({
+  variantId: z.string().optional(),
   cursor: z.object({ slide: z.number().int().nonnegative(), step: z.number().int().nonnegative() }),
   steps: z.number().int().nonnegative(),
   startedAt: z.number(),

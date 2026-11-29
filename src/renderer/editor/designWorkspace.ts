@@ -305,7 +305,7 @@ export class DesignWorkspace {
     const close = (save: boolean): void => {
       if (save) {
         const edited = mastersFromEditingDeck(masterStore.get().deck);
-        this.deps.store.commit((deck) => {
+        this.deps.store.commitDocument((deck) => {
           deck.layoutMasters = edited;
           syncDeckWithLayoutMasters(deck);
         }, { label: 'Edit layout masters' });

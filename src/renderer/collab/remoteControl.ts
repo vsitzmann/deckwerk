@@ -8,6 +8,7 @@ import type {
   ServerRemoteMessage,
 } from '@shared/collab.js';
 import type { Deck } from '@shared/deck.js';
+import { BASE_VARIANT, projectVariant } from '@shared/deckVariants.js';
 import type { PresentationCommand } from '@shared/ipc.js';
 import { createSpeakerView, type SpeakerView } from '../presenter/speakerView.js';
 
@@ -282,6 +283,8 @@ export class RemoteReceiver {
   private offerDialog: { from: string; close: () => void } | null = null;
   private overlay: HTMLElement | null = null;
   private view: SpeakerView | null = null;
+  private variantId = BASE_VARIANT;
+  private shownDocument: Deck | null = null;
   private teardown: Array<() => void> = [];
   private wakeLock: { release: () => Promise<void> } | null = null;
   /** When this page last asked for the remote: an offer soon after is the answer, taken without asking. */
@@ -333,6 +336,11 @@ export class RemoteReceiver {
         return;
       case 'remote-state':
         if (message.from !== this.presenter) return;
+        if ((message.state.variantId ?? BASE_VARIANT) !== this.variantId) {
+          this.variantId = message.state.variantId ?? BASE_VARIANT;
+          this.shownDocument = null;
+          this.refreshDeck();
+        }
         this.view?.setState(message.state);
         return;
       case 'remote-end':
@@ -437,15 +445,9 @@ export class RemoteReceiver {
     });
     this.view = view;
     view.setTheme(this.options.themeCss());
-    let deck = this.options.deck();
-    view.setDeck(deck);
+    this.refreshDeck();
     // Edits land on the remote as they do on the projector; presence churn does not.
-    this.teardown.push(this.options.subscribeDeck(() => {
-      const next = this.options.deck();
-      if (next === deck) return;
-      deck = next;
-      view.setDeck(next);
-    }));
+    this.teardown.push(this.options.subscribeDeck(() => this.refreshDeck()));
 
     const onKey = (event: KeyboardEvent): void => {
       const type = REMOTE_KEYS[event.key];
@@ -465,6 +467,13 @@ export class RemoteReceiver {
     this.options.onActiveChange?.();
   }
 
+  private refreshDeck(): void {
+    const deck = this.options.deck();
+    if (!this.view || this.shownDocument === deck) return;
+    this.shownDocument = deck;
+    this.view.setDeck(projectVariant(deck, this.variantId));
+  }
+
   private command(command: PresentationCommand): void {
     if (!this.presenter) return;
     if (command.type === 'exit') {
@@ -482,6 +491,8 @@ export class RemoteReceiver {
 
   private close(): void {
     this.presenter = null;
+    this.variantId = BASE_VARIANT;
+    this.shownDocument = null;
     for (const undo of this.teardown.splice(0)) undo();
     this.view?.destroy();
     this.view = null;

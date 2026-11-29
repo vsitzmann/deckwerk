@@ -83,7 +83,8 @@ export function showConfirmDialog(options: ConfirmDialogOptions): Promise<boolea
       if (event.key === 'Enter' && !event.isComposing) {
         event.preventDefault();
         event.stopPropagation();
-        finish(event.target !== cancel);
+        if (event.target === cancel) finish(false);
+        else if (!confirm.disabled) finish(true);
         return;
       }
       // Nothing else typed here may reach the shortcuts behind the dialog:

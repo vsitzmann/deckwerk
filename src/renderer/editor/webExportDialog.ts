@@ -1,6 +1,8 @@
+import { variantExportFields, type VariantExportOptions } from './variantExportFields.js';
 import type { WebExportQuality } from '@shared/ipc.js';
 
 export interface WebExportChoice {
+  variantIds?: string[];
   quality: WebExportQuality;
 }
 
@@ -27,7 +29,7 @@ const QUALITIES: Array<{ value: WebExportQuality; label: string; detail: string 
 const STORAGE_KEY = 'deckwerk.webExport.quality';
 
 /** Ask how much to compress the media before choosing where the export goes. */
-export function showWebExportDialog(): Promise<WebExportChoice | null> {
+export function showWebExportDialog(variants?: VariantExportOptions): Promise<WebExportChoice | null> {
   return new Promise((resolve) => {
     const overlay = document.createElement('div');
     overlay.className = 'workflow-overlay';
@@ -74,6 +76,7 @@ export function showWebExportDialog(): Promise<WebExportChoice | null> {
     submit.className = 'primary';
     submit.textContent = 'Export';
     actions.append(cancel, submit);
+    const variantFields = variantExportFields(variants, submit);
 
     let finished = false;
     const finish = (choice: WebExportChoice | null): void => {
@@ -90,7 +93,7 @@ export function showWebExportDialog(): Promise<WebExportChoice | null> {
       } catch {
         // Storage can be unavailable; the choice simply is not remembered.
       }
-      finish({ quality });
+      finish({ quality, ...(variants ? { variantIds: variantFields.selected() } : {}) });
     });
     overlay.addEventListener('pointerdown', (event) => {
       if (event.target === overlay) finish(null);
@@ -100,7 +103,7 @@ export function showWebExportDialog(): Promise<WebExportChoice | null> {
       if (event.key === 'Enter' && event.target === select) submit.click();
     });
 
-    dialog.append(title, field, detail, actions);
+    dialog.append(title, field, detail, variantFields.element, actions);
     overlay.appendChild(dialog);
     document.body.appendChild(overlay);
     select.focus();

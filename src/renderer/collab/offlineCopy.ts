@@ -1,3 +1,4 @@
+import { allDeckSlides, BASE_VARIANT, slidesForVariant } from '@shared/deckVariants.js';
 import type { Deck } from '@shared/deck.js';
 import { deckReferencedAssets } from '@shared/mediaIndex.js';
 import { talkMediaOrder } from '../player/talkMediaOrder.js';
@@ -132,6 +133,7 @@ export interface OfflineCopyOptions {
   deckId: string;
   /** The deck as the editor holds it, and the slide it is on. */
   deck: () => Deck;
+  variantId?: () => string;
   slideIndex: () => number;
   themeCss: () => string;
   mediaVariants: () => Record<string, string>;
@@ -366,7 +368,8 @@ export class OfflineCopy {
   private replan(): void {
     if (this.disposed) return;
     const deck = this.options.deck();
-    const { urls } = talkMediaOrder(deck.slides, this.options.slideIndex(), this.options.resolveSrc);
+    const slides = slidesForVariant(deck, this.options.variantId?.() ?? BASE_VARIANT);
+    const { urls } = talkMediaOrder(slides, this.options.slideIndex(), this.options.resolveSrc);
     const plan = new Set(urls);
     const all = deckReferencedAssets(deck);
     // Everything else a slide shows: skipped slides, web pages, PDFs, layout
@@ -376,7 +379,7 @@ export class OfflineCopy {
     const waiting = new Set([...all].filter((src) => this.options.isPending(src)).map((src) => this.options.resolveSrc(src)));
     this.waiting = waiting.size;
     this.plan = [...plan].filter((url) => !waiting.has(url));
-    this.clips = new Set(deck.slides.flatMap((slide) => slide.elements)
+    this.clips = new Set(allDeckSlides(deck).flatMap((slide) => slide.elements)
       .flatMap((el) => (el.type === 'video' ? [this.options.resolveSrc(el.src)] : [])));
     this.planned = true;
     void this.recordDeck();

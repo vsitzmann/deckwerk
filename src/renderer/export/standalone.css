@@ -1,0 +1,26 @@
+.export-variant-control {
+  position: fixed;
+  z-index: 1;
+  top: 12px;
+  right: 12px;
+}
+
+.export-variant-control select {
+  max-width: min(280px, 70vw);
+  padding: 6px 8px;
+  border: 1px solid #777;
+  border-radius: 4px;
+  background: #202025;
+  color: #fff;
+  color-scheme: dark;
+  font: 14px system-ui, sans-serif;
+}
+
+.export-variant-control select:hover {
+  border-color: #ddd;
+}
+
+.export-variant-control select:focus-visible {
+  outline: 2px solid #afd1ff;
+  outline-offset: 2px;
+}

@@ -27,7 +27,7 @@ export interface ToolbarSplitButtonConfig {
  */
 export function createToolbarPicker(
   label: string,
-  entries: ToolbarPickerEntry[],
+  entries: ToolbarPickerEntry[] | (() => ToolbarPickerEntry[]),
   config: {
     deckOnly?: boolean;
     escapeClipping?: boolean;
@@ -104,7 +104,7 @@ export function createToolbarPicker(
       });
       parent.appendChild(item);
     };
-    for (const entry of entries) {
+    for (const entry of typeof entries === 'function' ? entries() : entries) {
       if (!('options' in entry)) {
         appendOption(entry, menu);
         continue;
