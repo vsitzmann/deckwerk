@@ -65,12 +65,6 @@ export function formatTemplateDate(date: Date, format: DateFormat): string {
   return new Intl.DateTimeFormat(undefined, { dateStyle: format }).format(date);
 }
 
-export function deckHasDateField(deck: Deck): boolean {
-  const containsDate = (slide: Pick<Slide, 'elements'>): boolean => slide.elements.some((element) =>
-    element.type === 'text' && /\{\{\s*date(?:[:}\s])/.test(element.html));
-  return deck.slides.some(containsDate) || Object.values(deck.layoutMasters ?? {}).some(containsDate);
-}
-
 function fieldValue(deck: Deck, field: string, index: number, date: Date): string {
   if (field === 'slideNumber') return index < 0 ? '' : String(index + deck.firstSlideNumber);
   if (field === 'date') return escapeText(formatTemplateDate(date, deck.dateFormat));

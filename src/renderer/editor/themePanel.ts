@@ -102,8 +102,9 @@ export interface ThemePanelDeps {
    * session and returns the canvas to the deck itself.
    */
   onThemePreview?: (theme: ThemePreset | null) => void;
-  /** Enter the explicit editor for the fixed layout masters. */
+  /** Enter the layout editor. */
   onEditLayouts?: (layout: string) => void;
+  onEditTemplateVariables?: () => void;
   /** Show a dry-run slide on the canvas in place of the real one; `null` clears it. */
   onPreviewSlide?: (slide: Slide | null, label: string) => void;
   /** Lay a theme draft's stylesheet over the editor; `null` removes it. */
@@ -727,6 +728,11 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
     mastersRow.append(editLayouts);
     const layoutsSection = panelSection('Layouts', 'layouts-section');
     layoutsSection.append(mastersHost, mastersRow);
+    if (deps.onEditTemplateVariables) {
+      const settings = barButton('Template settings…', deps.onEditTemplateVariables);
+      settings.classList.add('theme-section-action');
+      layoutsSection.append(settings);
+    }
 
     wrap.append(intro, themeSection, applySection, layoutsSection);
     refreshPreviousBadge();

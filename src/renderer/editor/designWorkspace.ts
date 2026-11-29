@@ -568,7 +568,7 @@ async function editVariables(existing: VariableSettings): Promise<VariableSettin
   if (!entries.size) add();
   let result: VariableSettings | null = null;
   const pending = showConfirmDialog({
-    title: 'Template variables',
+    title: 'Template settings',
     description: 'Insert a variable with the Field menu or type {{var:name}} into a text box.',
     confirmLabel: 'Save variables',
     body,

@@ -1448,6 +1448,7 @@ const themePanel = createThemePanel({
   saveThemeCss: (css) => void persistThemeCss(css),
   onThemePreview: (theme) => (theme ? designWorkspace.show(theme) : designWorkspace.hide()),
   onEditLayouts: (layout) => designWorkspace.openLayoutEditor(layout),
+  onEditTemplateVariables: () => void designWorkspace.openVariables(),
   onPreviewSlide: (slide, label) => designWorkspace.previewSlideOnCanvas(slide, label),
   onPreviewThemeDraft: (theme) => designWorkspace.previewThemeDraft(theme),
 });
