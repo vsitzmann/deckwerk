@@ -97,6 +97,12 @@ describe.skipIf(!electronBinary)('browser presentation pair', () => {
         html: text, align: 'center' as const, valign: 'middle' as const,
       }],
     }));
+    deck.variants = [{
+      id: 'variant-recap',
+      name: 'Recap',
+      slideIds: ['s3', 's1'],
+      textOverrides: [{ elementId: 't3', html: 'CHARLIE RECAP' }],
+    }];
     await saveDeck(deckDir, deck);
     await writeFile(join(deckDir, 'theme.css'), '/* pair */\n', 'utf8');
 
@@ -131,6 +137,11 @@ describe.skipIf(!electronBinary)('browser presentation pair', () => {
       browser.log,
     );
     speaker = await Cdp.connect(speakerTarget.webSocketDebuggerUrl!);
+    // A popup's default size differs by window manager. Use a full speaker
+    // viewport so the test can hit the notes and footer controls reliably.
+    await speaker.call('Emulation.setDeviceMetricsOverride', {
+      width: 1280, height: 900, deviceScaleFactor: 1, mobile: false,
+    });
 
     const opened = await eventually(
       async () => speaker!.evaluate<SpeakerReading>(SPEAKER_PROBE),
@@ -276,6 +287,19 @@ describe.skipIf(!electronBinary)('browser presentation pair', () => {
       'the swapped pair stopped driving each other',
       (value) => value.slide === 'CHARLIE SLIDE',
     );
+    await audience.choose('.speaker-variant', 'variant-recap');
+    await eventually(
+      async () => speaker!.evaluate<{ slide: string | null }>(AUDIENCE_PROBE),
+      'the audience did not switch to Recap on the matching slide',
+      (value) => value.slide === 'CHARLIE RECAP',
+    );
+    const recap = await eventually(
+      async () => audience!.evaluate<SpeakerReading>(SPEAKER_PROBE),
+      'Speaker View did not follow the variant change',
+      (value) => value.current === 'CHARLIE RECAP',
+    );
+    expect(recap.position).toBe('Slide 1 / 2 · Build 1 / 1');
+    expect(recap.next).toBe('ALPHA SLIDE');
   }, 90_000);
 });
 

@@ -1,3 +1,4 @@
+import { BASE_VARIANT } from '@shared/deckVariants.js';
 /**
  * Presenting from the editor tab, without an intermediate window.
  *
@@ -43,6 +44,7 @@ export interface PresentSeed {
 }
 
 export interface PresentOptions {
+  variantId?: string;
   /** Inclusive last slide index when presenting a multi-slide rail selection. */
   endSlideIndex?: number;
   /**
@@ -53,7 +55,7 @@ export interface PresentOptions {
   /** Somewhere to report a blocked pop-up or a screen question; presenting continues regardless. */
   onStatus?: (message: string) => void;
   /** The show ended, by any route, while showing this slide. */
-  onEnd?: (slideId: string) => void;
+  onEnd?: (slideId: string, variantId?: string) => void;
 }
 
 let overlay: HTMLIFrameElement | null = null;
@@ -84,8 +86,8 @@ let companionWindow: Window | null = null;
 /** Bumped by every Present, so one that was overtaken while it waited gives up. */
 let starts = 0;
 /** The slide the presentation last reported showing, and who wants it at the end. */
-let shownSlideId: string | null = null;
-let onEnd: ((slideId: string) => void) | null = null;
+let shownSlide: { slideId: string; variantId?: string } | null = null;
+let onEnd: PresentOptions['onEnd'] = undefined;
 
 function teardown(): void {
   // Ending the presentation must take both surfaces with it. The audience
@@ -100,12 +102,12 @@ function teardown(): void {
   overlay = null;
   seedProvider = null;
   const ended = onEnd;
-  const slideId = shownSlideId;
-  onEnd = null;
-  shownSlideId = null;
+  const slide = shownSlide;
+  onEnd = undefined;
+  shownSlide = null;
   window.removeEventListener('message', onMessage);
   document.removeEventListener('fullscreenchange', onFullscreenChange);
-  if (ended && slideId) ended(slideId);
+  if (ended && slide) ended(slide.slideId, slide.variantId);
 }
 
 function onMessage(event: MessageEvent): void {
@@ -133,8 +135,8 @@ function onMessage(event: MessageEvent): void {
     return;
   }
   if (type === 'present-at') {
-    const slideId = (event.data as { slideId?: unknown }).slideId;
-    if (typeof slideId === 'string') shownSlideId = slideId;
+    const { slideId, variantId } = event.data as { slideId?: unknown; variantId?: unknown };
+    if (typeof slideId === 'string') shownSlide = { slideId, variantId: typeof variantId === 'string' ? variantId : undefined };
     return;
   }
   if (type !== 'present-exit') return;
@@ -164,7 +166,7 @@ export function isPresenting(): boolean {
 export function presentUrl(
   deckId: string,
   slideIndex: number,
-  extra: { endSlideIndex?: number; role?: 'speaker'; embed?: boolean } = {},
+  extra: { endSlideIndex?: number; role?: 'speaker'; embed?: boolean; variantId?: string } = {},
 ): string {
   const params = new URLSearchParams({
     deck: deckId,
@@ -174,6 +176,7 @@ export function presentUrl(
   if (extra.endSlideIndex !== undefined) {
     params.set('endSlide', String(extra.endSlideIndex + 1));
   }
+  if (extra.variantId && extra.variantId !== BASE_VARIANT) params.set('variant', extra.variantId);
   if (extra.role) params.set('role', extra.role);
   if (extra.embed) params.set('embed', '1');
   return `present.html?${params.toString()}`;
@@ -287,7 +290,7 @@ async function presentOnTwoScreens(
   }
   if (overlay !== frame) return;
   const speaker = window.open(
-    presentUrl(deckId, slideIndex, { endSlideIndex: options.endSlideIndex, role: 'speaker' }),
+    presentUrl(deckId, slideIndex, { endSlideIndex: options.endSlideIndex, variantId: options.variantId, role: 'speaker' }),
     `deckwerk-speaker-${deckId}`,
     speakerWindowFeatures(presenter),
   );
@@ -319,7 +322,7 @@ function presentOnThisScreen(
   let speakerView = false;
   if (options.speakerView) {
     const audience = window.open(
-      presentUrl(deckId, slideIndex, { endSlideIndex: options.endSlideIndex }),
+      presentUrl(deckId, slideIndex, { endSlideIndex: options.endSlideIndex, variantId: options.variantId }),
       `deckwerk-audience-${deckId}`,
       audienceWindowFeatures(thisScreen()),
     );
@@ -350,10 +353,11 @@ function mountOverlay(
   role: 'audience' | 'speaker',
 ): HTMLIFrameElement {
   seedProvider = seed ?? null;
-  onEnd = options.onEnd ?? null;
+  onEnd = options.onEnd;
   const frame = document.createElement('iframe');
   frame.src = presentUrl(deckId, slideIndex, {
     endSlideIndex: options.endSlideIndex,
+    variantId: options.variantId,
     role: role === 'speaker' ? 'speaker' : undefined,
     embed: true,
   });

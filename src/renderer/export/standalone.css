@@ -1,0 +1,40 @@
+.export-variant-control {
+  position: fixed;
+  z-index: 10;
+  top: 0;
+  right: 0;
+  display: flex;
+  align-items: start;
+  flex-direction: row-reverse;
+  gap: 6px;
+  padding: 10px;
+}
+
+.export-variant-control :is(button, select) {
+  border: 1px solid #777;
+  border-radius: 4px;
+  background: #202025;
+  color: #fff;
+  color-scheme: dark;
+  font: 14px system-ui, sans-serif;
+  cursor: pointer;
+}
+
+.export-variant-trigger {
+  width: 34px;
+  height: 32px;
+  padding: 0;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.export-variant-control:focus-within .export-variant-trigger,
+.export-variant-trigger[aria-expanded="true"] { opacity: 1; }
+@media (hover: hover) {
+  .export-variant-control:hover .export-variant-trigger { opacity: 1; }
+}
+
+.export-variant-control select { max-width: min(280px, 70vw); padding: 6px 8px; }
+.export-variant-control select[hidden] { display: none; }
+.export-variant-control :is(button, select):hover { border-color: #ddd; }
+.export-variant-control :is(button, select):focus-visible { outline: 2px solid #afd1ff; outline-offset: 2px; }

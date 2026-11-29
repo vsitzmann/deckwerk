@@ -26,8 +26,9 @@ const view = createSpeakerView({
 });
 
 async function load(session: DeckSession): Promise<void> {
-  view.setTheme(await window.api.loadTheme());
   view.setDeck(session.deck);
+  view.setVariants(session.presentation?.variants ?? [], session.presentation?.variantId ?? '');
+  view.setTheme(await window.api.loadTheme());
 }
 
 window.api.onDeckState((session) => void load(session));

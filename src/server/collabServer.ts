@@ -1,3 +1,4 @@
+import { allDeckSlides, requireExportableVariants } from '../shared/deckVariants.js';
 import { renameRetiredFields } from '@shared/fieldAliases.js';
 import { spawn } from 'node:child_process';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
@@ -482,7 +483,7 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
   function deckPendingMedia(deckDir: string, deck: Deck): string[] {
     const pending = new Set<string>();
     if (!renditions) return [];
-    for (const slide of deck.slides) {
+    for (const slide of allDeckSlides(deck)) {
       for (const element of slide.elements) {
         if (element.type !== 'video' || pending.has(element.src)) continue;
         try {
@@ -3221,18 +3222,25 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       // A browser download cannot show an error once the bytes start, so the
       // client asks first and the answer decides whether it starts one at all.
       const unavailable = webExportUnavailableReason();
-      if (url.searchParams.get('probe') === '1') {
-        return unavailable
-          ? respondJson(response, 501, { error: unavailable })
-          : respondJson(response, 200, { ok: true });
-      }
       if (unavailable) return respondJson(response, 501, { error: unavailable });
       const room = await getRoom(deckParam);
+      const variantIds = url.searchParams.getAll('variant');
+      const quality = url.searchParams.get('quality');
+      try {
+        requireExportableVariants(room.session.deck, variantIds);
+      } catch (error) {
+        return respondJson(response, 400, { error: error instanceof Error ? error.message : String(error) });
+      }
+      if (url.searchParams.get('probe') === '1') return respondJson(response, 200, { ok: true });
       await room.session.flush();
       const staging = await mkdtemp(join(tmpdir(), 'deckwerk-web-'));
       const outDir = join(staging, sanitizeFilename(deckParam));
       try {
-        await exportDeck(deckDir, room.session.deck, outDir);
+        await exportDeck(deckDir, room.session.deck, outDir, undefined, {
+          variantIds,
+          quality: quality === 'balanced' || quality === 'compact' ? quality : 'original',
+          dropSkipped: true,
+        });
         // Collected from the staging root, so the archive unpacks into a
         // folder named after the deck rather than scattering player.js and
         // index.html into wherever the recipient double-clicked it.

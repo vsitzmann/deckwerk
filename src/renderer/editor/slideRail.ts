@@ -1,4 +1,7 @@
 import { openContextMenu } from './contextMenuPlacement.js';
+import { showSlideTransfer } from './variantControls.js';
+import { VariantCompareRail } from './variantCompareRail.js';
+import { variantOptions } from '@shared/deckVariants.js';
 import { makeId } from '@shared/geometry.js';
 import { recoverPreviewFrames } from '../player/previewFrameRecovery.js';
 import { freezePreviewVideos, releasePreviewVideos } from '../player/previewPoster.js';
@@ -188,6 +191,8 @@ export class SlideRail {
   onStatus?: (message: string) => void;
   /** A keyboard deletion waiting on its confirmation dialog. */
   private confirmingDelete = false;
+  private sharedBadge: HTMLElement | null = null;
+  private comparison: VariantCompareRail | null = null;
 
   constructor(host: HTMLElement, store: EditorStore, options: SlideRailOptions = {}) {
     this.host = host;
@@ -253,6 +258,11 @@ export class SlideRail {
    * change only needs the highlight moved.
    */
   private onStoreChange(): void {
+    if (this.comparison) {
+      if (this.store.isTransactionActive()) return;
+      if (!this.comparison.update()) this.closeComparison();
+      return;
+    }
     const { deck, slideIndex, slideSelection } = this.store.get();
     const activeSlide = deck.slides[slideIndex];
     if (
@@ -271,6 +281,10 @@ export class SlideRail {
     }
     if (deck.slides === this.renderedSlides || this.redrawInPlace(deck)) {
       this.highlight(slideIndex, slideSelection);
+      this.syncSharedBadge();
+      const visibility = this.host.querySelector('.rail-visibility-action');
+      const label = this.visibilityLabel(Boolean(activeSlide?.skipped), false);
+      if (visibility && visibility.textContent !== label) visibility.textContent = label;
       return;
     }
     this.render();
@@ -387,6 +401,10 @@ export class SlideRail {
   }
 
   render(): void {
+    if (this.comparison) {
+      if (!this.comparison.update()) this.closeComparison();
+      return;
+    }
     const { deck, slideIndex, slideSelection } = this.store.get();
     this.renderedSlides = deck.slides;
     this.highlightedSlideIndex = slideIndex;
@@ -446,17 +464,67 @@ export class SlideRail {
     }
     const actions = document.createElement('div');
     actions.className = 'rail-actions';
+    const visibility = railButton(this.visibilityLabel(Boolean(deck.slides[slideIndex]?.skipped), false),
+      () => this.toggleHidden());
+    visibility.classList.add('rail-visibility-action');
     actions.append(
       railButton('+ Slide', () => this.addSlide()),
       railButton('Duplicate', () => this.duplicateSlide()),
-      railButton(
-        deck.slides[slideIndex]?.skipped ? 'Show' : 'Hide',
-        () => this.toggleHidden(),
-      ),
+      visibility,
       railButton('Delete', () => this.deleteSlide()),
     );
     children.push(actions);
     this.patchChildren(children);
+    this.syncSharedBadge();
+  }
+
+  get isComparing(): boolean {
+    return this.comparison !== null;
+  }
+
+  toggleComparison(finishEditing: () => void): void {
+    if (this.comparison) {
+      this.closeComparison();
+      return;
+    }
+    if (this.readOnly || !this.store.document.variants?.length) return;
+    this.thumbVisibilityObserver?.disconnect();
+    for (const thumb of this.thumbCache.values()) {
+      this.thumbResizeObserver?.unobserve(thumb);
+      releasePreviewVideos(thumb);
+    }
+    this.thumbCache.clear();
+    this.rowCache.clear();
+    this.rowBySlideId.clear();
+    this.comparison = new VariantCompareRail(this.host, this.store, previewSurface, (variantId, index, event) => {
+      finishEditing();
+      this.store.switchVariant(variantId);
+      this.store.selectSlide(index);
+      this.host.focus({ preventScroll: true });
+      this.onSlideActivate?.(index);
+      if (event) this.onContextMenu(event, index);
+    }, () => this.closeComparison());
+  }
+
+  private closeComparison(): void {
+    this.comparison?.destroy();
+    this.comparison = null;
+    this.render();
+  }
+
+  private syncSharedBadge(): void {
+    const slide = this.store.slide;
+    const row = slide && this.store.otherVariantUses(slide.id) ? this.rowBySlideId.get(slide.id) : undefined;
+    if (!row) {
+      this.sharedBadge?.remove();
+      return;
+    }
+    if (!this.sharedBadge) {
+      this.sharedBadge = document.createElement('span');
+      this.sharedBadge.className = 'rail-skipped-badge rail-shared-badge';
+      this.sharedBadge.textContent = 'Shared';
+    }
+    if (this.sharedBadge.parentElement !== row) row.append(this.sharedBadge);
   }
 
   /**
@@ -890,11 +958,26 @@ export class SlideRail {
       .filter((s) => this.store.get().slideSelection.has(s.id));
     const layouts = new Set(targeted.map((s) => s.layout ?? 'freeform'));
     const current = layouts.size === 1 ? [...layouts][0] : null;
+    const transfer = async (copy: boolean): Promise<void> => {
+      const id = await showSlideTransfer(this.store, copy);
+      if (id === null) return;
+      const count = this.store.sendSlidesToVariant(id, copy);
+      this.onStatus?.(count === 0 ? 'The destination already uses the selected slides.'
+        : `${copy ? 'Copied' : 'Shared'} ${count} ${count === 1 ? 'slide' : 'slides'}.`);
+    };
     const items: Array<MenuItem | 'separator'> = [
-      { label: hidden ? 'Show slide' : 'Hide slide', action: () => this.toggleHidden() },
+      { label: this.visibilityLabel(hidden, true), action: () => this.toggleHidden() },
       'separator',
       { label: 'Add slide below', action: () => this.addSlide() },
       { label: 'Duplicate', action: () => this.duplicateSlide() },
+      ...(this.store.document.variants?.length && !this.store.editLocked ? [
+        { label: 'Share with variant…', action: () => void transfer(false) },
+        { label: 'Copy to variant…', action: () => void transfer(true) },
+        ...(targeted.some((item) => this.store.otherVariantUses(item.id)) ? [{
+          label: 'Make independent in this variant',
+          action: () => { this.store.detachVariantSlides(); },
+        }] : []),
+      ] : []),
       'separator',
       { label: 'Layout', heading: true },
       ...LAYOUT_LABELS.map(([layout, label]): MenuItem => ({
@@ -906,7 +989,9 @@ export class SlideRail {
       commentMenuItem(slide, () => this.rowBySlideId.get(slide.id)?.getBoundingClientRect()
         ?? new DOMRect(ev.clientX, ev.clientY, 0, 0), (anchor, compose) => this.openComments(slide.id, anchor, compose)),
       'separator',
-      { label: 'Delete', action: () => this.deleteSlide() },
+      { label: this.store.document.variants?.length
+        ? `Remove from ${variantOptions(this.store.document).find(({ id }) => id === this.store.activeVariantId)?.name ?? 'variant'}`
+        : 'Delete', action: () => this.deleteSlide() },
     ];
 
     const menu = document.createElement('div');
@@ -951,6 +1036,18 @@ export class SlideRail {
   private bindKeys(): void {
     this.host.tabIndex = 0;
     this.host.addEventListener('keydown', (e) => {
+      if (this.comparison) {
+        if (e.target instanceof HTMLSelectElement || (e.key === 'Enter' && e.target instanceof HTMLButtonElement)) {
+          e.stopPropagation();
+          return;
+        }
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          this.comparison.navigate(e.key === 'ArrowDown' ? 1 : -1);
+          return;
+        }
+      }
       if (this.readOnly && (e.key === 'Enter' || e.key === 'Backspace' || e.key === 'Delete')) return;
       if (e.key === 'Enter') {
         // Suppress the focused button's synthetic click: Return inserts once.
@@ -1191,11 +1288,15 @@ export class SlideRail {
       deck.slides.filter((s) => slideSelection.has(s.id)).map((s) => s.id),
     );
     if (ids.size === 0) ids.add(current.id);
-    this.store.commit((d) => {
-      for (const slide of d.slides) {
-        if (ids.has(slide.id)) slide.skipped = hide ? true : undefined;
-      }
-    }, { label: hide ? 'Hide slide' : 'Show slide' });
+    this.store.changeSlideVisibility(ids, hide);
+  }
+
+  private visibilityLabel(hidden: boolean, context: boolean): string {
+    const action = hidden ? 'Show' : 'Hide';
+    const deck = this.store.document;
+    if (!deck.variants?.length) return context ? `${action} slide` : action;
+    const name = variantOptions(deck).find(({ id }) => id === this.store.activeVariantId)?.name;
+    return `${action} in ${name}`;
   }
 
   /**
@@ -1214,21 +1315,20 @@ export class SlideRail {
       .filter(({ slide }) => chosen.has(slide.id));
     if (doomed.length === 0) return;
     // Nothing to gain from swapping the last slide for another empty one.
-    if (deck.slides.length === 1) return;
-    // Selecting the whole deck still has to leave a slide behind. The first
-    // row stays put and is emptied in place rather than deleted and re-added:
-    // the deck is never momentarily slide-less, which both the operation log
-    // and the collaboration merge refuse to replay.
+    if (deck.slides.length === 1 && !this.store.otherVariantUses(doomed[0].slide.id)) return;
+    // Leave a blank when deleting the entire order. An unshared first slide
+    // can be emptied in place. A shared slide must keep its content elsewhere.
     const wholeDeck = doomed.length >= deck.slides.length;
-    const survivor = wholeDeck ? doomed[0].slide.id : null;
+    const survivor = wholeDeck && !this.store.otherVariantUses(doomed[0].slide.id) ? doomed[0].slide.id : null;
 
     const ids = new Set(doomed.map(({ slide }) => slide.id));
     if (survivor) ids.delete(survivor);
     const first = Math.min(...doomed.map(({ index }) => index), slideIndex);
     this.store.commit((d) => {
       d.slides = d.slides.filter((slide) => !ids.has(slide.id));
-      if (!survivor) return;
-      const kept = { ...blankSlide(), id: survivor };
+      if (!wholeDeck) return;
+      const draft = blankSlide();
+      const kept = survivor ? { ...draft, id: survivor } : draft;
       d.slides[0] = kept;
       applySlideLayout(kept, 'standard', d.layoutMasters);
       applyDeckThemeToNewSlide(d, 0);

@@ -1,3 +1,4 @@
+import { projectVariant, requireExportableVariants } from '@shared/deckVariants.js';
 import '../player/player.css';
 import '../print/print.css';
 import './print.css';
@@ -85,6 +86,7 @@ void (async () => {
   ]);
   if (!deckResponse.ok) throw new Error(`could not load the deck (${deckResponse.status})`);
   const deck = await deckResponse.json() as Deck;
+  const variants = requireExportableVariants(deck, params.getAll('variant'), includeHidden);
   document.title = `${deck.title} — PDF`;
 
   const theme = document.createElement('style');
@@ -98,13 +100,13 @@ void (async () => {
   fitPreview(deck);
   window.addEventListener('resize', () => fitPreview(deck));
 
-  const pages = buildPrintPages(pagesRoot, {
-    deck,
+  const pages = variants.flatMap(({ id }) => buildPrintPages(pagesRoot, {
+    deck: projectVariant(deck, id),
     mode,
     includeHidden,
     slideFilter,
     resolveSrc: assetUrl,
-  });
+  }));
   printButton.addEventListener('click', () => window.print());
   hiddenTabHint();
 

@@ -1,3 +1,4 @@
+import { allDeckSlides } from '../shared/deckVariants.js';
 import type { Deck } from '../shared/deck.js';
 import { jsonEqual } from '../shared/jsonData.js';
 import { planMerge, resolveMerge, type MergeChoices } from '../shared/deckMerge.js';
@@ -60,18 +61,18 @@ export function mergeDiskChange(recent: readonly Deck[], live: Deck, disk: Deck)
 
 /** How many slides (and the order, and the deck's own settings) differ between two decks. */
 export function deckDistance(a: Deck, b: Deck): number {
-  const bById = new Map(b.slides.map((slide) => [slide.id, slide]));
+  const bById = new Map(allDeckSlides(b).map((slide) => [slide.id, slide]));
   let distance = 0;
-  for (const slide of a.slides) {
+  for (const slide of allDeckSlides(a)) {
     const other = bById.get(slide.id);
     if (!other || (other !== slide && !jsonEqual(other, slide))) distance += 1;
   }
-  const aIds = new Set(a.slides.map((slide) => slide.id));
-  for (const slide of b.slides) if (!aIds.has(slide.id)) distance += 1;
+  const aIds = new Set(allDeckSlides(a).map((slide) => slide.id));
+  for (const slide of allDeckSlides(b)) if (!aIds.has(slide.id)) distance += 1;
   const order = (deck: Deck) => deck.slides.map((slide) => slide.id).filter((id) => aIds.has(id) && bById.has(id));
   if (!jsonEqual(order(a), order(b))) distance += 1;
-  const { slides: _a, ...aRest } = a;
-  const { slides: _b, ...bRest } = b;
+  const { slides: _a, variantSlides: _av, ...aRest } = a;
+  const { slides: _b, variantSlides: _bv, ...bRest } = b;
   if (!jsonEqual(aRest, bRest)) distance += 1;
   return distance;
 }

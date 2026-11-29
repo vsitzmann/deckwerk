@@ -252,8 +252,8 @@ const api = {
     ipcRenderer.send(IPC.presentNotesEdit, { slideId, notes }),
   onPresentNotesEdit: (fn: (edit: { slideId: string; notes: string }) => void): (() => void) =>
     on(IPC.presentNotesEdit, fn),
-  onPresentEnded: (fn: (slideIndex: number) => void): (() => void) =>
-    on(IPC.presentEnded, fn),
+  onPresentEnded: (fn: (slideIndex: number, variantId?: string) => void): (() => void) =>
+    on(IPC.presentEnded, (state: { slideIndex: number; variantId: string }) => fn(state.slideIndex, state.variantId)),
 
   openTrim: (payload: { src: string; elementId: string }): Promise<void> =>
     ipcRenderer.invoke(IPC.trimOpen, payload),

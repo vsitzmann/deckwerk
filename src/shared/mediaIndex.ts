@@ -1,3 +1,4 @@
+import { allDeckSlides } from './deckVariants.js';
 import type { Deck, Slide, SlideElement } from './deck.js';
 import { isPendingSrc } from './media.js';
 
@@ -160,7 +161,10 @@ function collectSlideAssets(slide: Pick<Slide, 'background' | 'elements'>, into:
  */
 export function deckReferencedAssets(deck: Deck): Set<string> {
   const wanted = new Set<string>();
-  for (const slide of deck.slides) collectSlideAssets(slide, wanted);
+  for (const slide of allDeckSlides(deck)) collectSlideAssets(slide, wanted);
+  for (const variant of deck.variants ?? []) {
+    for (const override of variant.textOverrides ?? []) collectSourceAssets(override.html, wanted);
+  }
   if (deck.layoutMasters) {
     for (const master of Object.values(deck.layoutMasters)) collectSlideAssets(master, wanted);
   }

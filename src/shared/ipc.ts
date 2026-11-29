@@ -253,10 +253,12 @@ export type { AgentContextDraft, AgentRequest, AgentResponse };
 export type PresentationCommand =
   | { type: 'next' | 'prev' | 'toggleBlank' | 'swapDisplays' | 'exit' }
   | { type: 'goTo'; slide: number }
+  | { type: 'switchVariant'; variantId: string }
   /** The presenter's video speed for the current slide (`>` / `<` / `=`). */
   | { type: 'videoRate'; change: 'faster' | 'slower' | 'normal' };
 
 export interface PresentationState {
+  variantId?: string;
   cursor: { slide: number; step: number };
   steps: number;
   startedAt: number;
@@ -277,6 +279,7 @@ export interface DisplayInfo {
 }
 
 export interface PresentOptions {
+  variantId?: string;
   audienceDisplayId?: number;
   presenterDisplayId?: number;
   /** Open Speaker View even when audience and presenter resolve to one display. */
@@ -297,10 +300,12 @@ export type PdfBuildMode = 'initial' | 'final' | 'every';
 export type WebExportQuality = 'original' | 'balanced' | 'compact';
 
 export interface WebExportRequest {
+  variantIds?: string[];
   quality?: WebExportQuality;
 }
 
 export interface PdfExportRequest {
+  variantIds?: string[];
   mode?: PdfBuildMode;
   includeHidden?: boolean;
 }
@@ -322,6 +327,7 @@ export interface DeckSession {
   /** Absolute path to the deck folder containing deck.json. */
   dir: string;
   deck: Deck;
+  presentation?: { variantId: string; variants?: Array<{ id: string; name: string }> };
 }
 
 /**

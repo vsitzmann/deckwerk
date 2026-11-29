@@ -1,7 +1,9 @@
+import { BASE_VARIANT } from './deckVariants.js';
 import type { Deck, Slide } from './deck.js';
 
 /** The part of editor UI state that should survive a shell/window handoff. */
 export interface EditorViewSnapshot {
+  variantId?: string;
   activeSlideId: string | null;
   selectedSlideIds: string[];
   selectedElementIds: string[];
@@ -15,6 +17,8 @@ interface EditorViewStore {
     selection: Set<string>;
   };
   readonly slide: Slide | undefined;
+  readonly activeVariantId?: string;
+  switchVariant?: (id: string) => void;
   selectSlide: (index: number, extendRange?: boolean) => void;
   select: (ids: string[], additive?: boolean) => void;
 }
@@ -22,6 +26,7 @@ interface EditorViewStore {
 export function captureEditorView(store: EditorViewStore): EditorViewSnapshot {
   const { deck, slideIndex, slideSelection, selection } = store.get();
   return {
+    ...(store.activeVariantId && store.activeVariantId !== BASE_VARIANT ? { variantId: store.activeVariantId } : {}),
     activeSlideId: deck.slides[slideIndex]?.id ?? null,
     selectedSlideIds: [...slideSelection],
     selectedElementIds: [...selection],
@@ -31,6 +36,7 @@ export function captureEditorView(store: EditorViewStore): EditorViewSnapshot {
 /** Restore only ids that still exist; collaboration may have changed the deck. */
 export function restoreEditorView(store: EditorViewStore, snapshot: EditorViewSnapshot | null): void {
   if (!snapshot) return;
+  if (snapshot.variantId) store.switchVariant?.(snapshot.variantId);
   const { deck } = store.get();
   const activeIndex = snapshot.activeSlideId === null
     ? -1
@@ -70,6 +76,7 @@ export function decodeEditorView(value: string | null): EditorViewSnapshot | nul
   try {
     const parsed = JSON.parse(value) as Partial<EditorViewSnapshot>;
     return {
+      ...(typeof parsed.variantId === 'string' ? { variantId: parsed.variantId } : {}),
       activeSlideId: typeof parsed.activeSlideId === 'string' ? parsed.activeSlideId : null,
       selectedSlideIds: Array.isArray(parsed.selectedSlideIds)
         ? parsed.selectedSlideIds.filter((id): id is string => typeof id === 'string')

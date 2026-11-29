@@ -1,6 +1,7 @@
 import '../player/player.css';
 import type { DeckSession } from '@shared/ipc.js';
 import type { PresentationCommand } from '@shared/ipc.js';
+import { cursorForVariant } from '@shared/deckVariants.js';
 import {
   nextLeavesPresentationRange,
   prevLeavesPresentationRange,
@@ -70,6 +71,7 @@ function publish(): void {
   if (!player || settlingBeforeResume) return;
   const cursor = player.getCursor();
   window.api.publishPresentState({
+    variantId: session?.presentation?.variantId,
     cursor,
     steps: stepsOnSlide,
     startedAt,
@@ -94,17 +96,25 @@ async function applyTheme(): Promise<void> {
 }
 
 function start(nextSession: DeckSession): void {
+  const previous = session;
+  session = nextSession;
+  if (player && previous) {
+    if (previous.presentation?.variantId !== nextSession.presentation?.variantId) {
+      range = null;
+      timedSlide = -1;
+      const cursor = cursorForVariant(previous.deck.slides, nextSession.deck.slides, player.getCursor());
+      player.setDeck(nextSession.deck, cursor, { morph: false });
+    } else {
+      player.setDeck(nextSession.deck);
+    }
+    return;
+  }
   const params = new URLSearchParams(location.search);
   const startSlide = Number(params.get('slide') ?? 0);
   const endSlide = params.has('endSlide') ? Number(params.get('endSlide')) : null;
   range = Number.isFinite(startSlide) && endSlide !== null && Number.isFinite(endSlide)
     ? { start: startSlide, end: endSlide }
     : null;
-
-  if (player) {
-    player.setDeck(nextSession.deck);
-    return;
-  }
 
   player = new Player({
     deck: nextSession.deck,
@@ -198,7 +208,6 @@ window.api.onPresentCommand((command: PresentationCommand) => {
 
 // Live updates while presenting (editing on a second screen mid-rehearsal).
 window.api.onDeckState((nextSession) => {
-  session = nextSession;
   void applyTheme();
   start(nextSession);
 });
@@ -208,7 +217,7 @@ window.api.onDeckState((nextSession) => {
 void (async () => {
   const initialSession = await window.api.getDeck();
   if (!initialSession) return;
-  session = initialSession;
   await applyTheme();
+  if (session) return;
   start(initialSession);
 })();

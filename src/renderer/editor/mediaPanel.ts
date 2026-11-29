@@ -1,3 +1,4 @@
+import { allDeckSlides } from '@shared/deckVariants.js';
 import './mediaPanel.css';
 import type { Deck, SlideElement } from '@shared/deck.js';
 import { makeId } from '@shared/geometry.js';
@@ -534,20 +535,23 @@ export class MediaPanel {
       this.options.setStatusMessage('That file is no longer in the presentation.');
       return null;
     }
+    const { dir } = this.store.get();
     const natural = await this.naturalSize(item);
     const { deck } = this.store.get();
-    const slideIndex = deck.slides.findIndex((slide) => slide.id === slideId);
-    if (slideIndex < 0) return null;
+    if (this.store.get().dir !== dir || !allDeckSlides(this.store.document).some((slide) => slide.id === slideId)) return null;
     const id = makeId(item.kind);
     const element = reuseElement(item, deck, { id, center, natural });
-    this.store.commit((draft) => {
-      const slide = draft.slides[slideIndex];
+    this.store.commitDocument((draft) => {
+      const slide = allDeckSlides(draft).find((candidate) => candidate.id === slideId)!;
       element.z = slide.elements.reduce((max, el) => Math.max(max, el.z), 0) + 1;
       slide.elements.push(element);
     }, { label: `Add ${item.name}` });
-    if (this.store.get().slideIndex !== slideIndex) this.store.selectSlide(slideIndex);
-    this.store.select([id]);
-    this.options.setStatusMessage(`Added ${item.name} to slide ${slideIndex + 1}`);
+    const slideIndex = this.store.get().deck.slides.findIndex((slide) => slide.id === slideId);
+    if (slideIndex >= 0) {
+      if (this.store.get().slideIndex !== slideIndex) this.store.selectSlide(slideIndex);
+      this.store.select([id]);
+    }
+    this.options.setStatusMessage(slideIndex >= 0 ? `Added ${item.name} to slide ${slideIndex + 1}` : `Added ${item.name}`);
     return id;
   }
 
@@ -612,7 +616,7 @@ export class MediaPanel {
 
   unusedFiles(): UnusedAsset[] {
     if (!this.listing) return [];
-    const { deck } = this.store.get();
+    const deck = this.store.document;
     return findUnusedAssets(deck, this.listing, {
       deckText: () => JSON.stringify(deck),
       historyRefs: () => this.historyAssetRefs(),
@@ -697,7 +701,7 @@ export class MediaPanel {
       note(trash.note ?? 'There is no Trash here to move them to, so they are only listed.');
       return;
     }
-    const pending = this.store.get().deck.slides.some((slide) =>
+    const pending = allDeckSlides(this.store.document).some((slide) =>
       slide.elements.some((el) => 'src' in el && isPendingSrc(el.src)));
     const button = document.createElement('button');
     button.type = 'button';
@@ -735,7 +739,7 @@ export class MediaPanel {
     this.renderUnused();
     const operation = this.options.beginOperation?.(`Moving ${count} to ${where}…`);
     try {
-      const result = await call(files.map((file) => file.path), this.store.get().deck);
+      const result = await call(files.map((file) => file.path), this.store.document);
       const moved = result.moved.length;
       const parts = [moved > 0
         ? `Moved ${moved} unused ${moved === 1 ? 'file' : 'files'} (${formatBytes(result.bytes)}) to ${where}`
