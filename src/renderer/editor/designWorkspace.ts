@@ -1,6 +1,6 @@
 import { DATE_FORMATS, emptyDeck, type DateFormat, type Deck, type Slide, type SlideElement } from '@shared/deck.js';
 import { defaultLayoutMasters, detachSlideLayout, isBuiltinLayout, layoutChoices, syncDeckWithLayoutMasters } from '@shared/layoutMasters.js';
-import { formatTemplateDate, slideWithTemplateFields, VARIABLE_NAME } from '@shared/templateFields.js';
+import { formatTemplateDate, hasTemplateFields, slideWithTemplateFields, VARIABLE_NAME } from '@shared/templateFields.js';
 import { makeId } from '@shared/geometry.js';
 import { showConfirmDialog } from './confirmDialog.js';
 import { createToolbarPicker, type ToolbarPickerEntry } from './exportPicker.js';
@@ -66,6 +66,10 @@ export class DesignWorkspace {
     this.previewStyle = document.createElement('style');
     this.previewStyle.dataset.designThemePreview = 'true';
     document.head.appendChild(this.previewStyle);
+  }
+
+  openImportedSettings(): void {
+    if (hasTemplateFields(this.deps.store.get().deck)) void this.openVariables();
   }
 
   async openVariables(): Promise<void> {

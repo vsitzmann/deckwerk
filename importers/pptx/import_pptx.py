@@ -51,6 +51,10 @@ from pathlib import Path
 from typing import Any, Callable, Iterable
 from xml.etree import ElementTree as ET
 
+if not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from template_prompts import AUTHOR_PROMPTS, BUILTIN_PROMPTS, TEMPLATE_PROMPT, prompt_name
+
 warnings.simplefilter("ignore")
 
 # How the reported 0..1 completion is divided between the import's phases.
@@ -1480,26 +1484,6 @@ def _style_attr(css: dict[str, str]) -> str:
 def _ratio_css(ratio: float) -> str:
     """A unitless CSS line-height, to three decimals with no trailing zeros."""
     return f"{ratio:.3f}".rstrip("0").rstrip(".")
-
-
-# Template authors also use ordinary text prompts, including inside shaped
-# footers and custom OOXML placeholders. Limit recognition to known names or
-# declared document properties so bracketed text in a talk stays literal.
-TEMPLATE_PROMPT = re.compile(r"<([^<>\n]{1,64})>|\[([^\[\]\n]{1,64})\]")
-AUTHOR_PROMPTS = {
-    "author", "author name", "your name", "your full name", "presenter",
-    "presenter name", "speaker name", "name des autors", "autor", "autorenname",
-    "ihr name", "dein name", "vortragender",
-}
-BUILTIN_PROMPTS = {
-    **dict.fromkeys(("date", "current date", "today", "datum", "heutiges datum"), "{{date}}"),
-    **dict.fromkeys(("slide number", "page number", "foliennummer", "seitennummer"), "{{slideNumber}}"),
-    **dict.fromkeys(("section name", "section title", "abschnittsname"), "{{section}}"),
-}
-
-
-def prompt_name(text: str) -> str:
-    return " ".join(re.split(r"[\s_.-]+", text.casefold().strip())).strip()
 
 
 def replace_prompt_runs(

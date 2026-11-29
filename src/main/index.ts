@@ -403,6 +403,7 @@ function openDeckForRequester(
   dir: string,
   deck: Deck,
   event: IpcMainInvokeEvent,
+  editorQuery = '',
 ): DeckSession | null {
   // One document, one window. Two windows on one folder would be two debounced
   // whole-file writers racing each other over the same deck.json, so a deck
@@ -416,7 +417,7 @@ function openDeckForRequester(
   if (isEmptyEditor(state)) return openSession(state, dir, deck, event);
   const source = state.editor;
   const opened = createEditorState(
-    '',
+    editorQuery,
     source.isDestroyed() ? undefined : cascadedEditorBounds(source),
   );
   setSession(opened, dir, deck);
@@ -1436,7 +1437,7 @@ function registerHandlers(): void {
       reportOperation(event, operationId, message, ratio === null ? null : ratio * conversionShare);
     });
     reportOperation(event, operationId, 'Opening the imported presentation', conversionShare);
-    const adopted = openDeckForRequester(requireOwner(event), result.dir, result.deck, event);
+    const adopted = openDeckForRequester(requireOwner(event), result.dir, result.deck, event, '?imported=1');
     // A window that already held a presentation keeps it; the import went to
     // a window of its own, so the asking renderer must not adopt the deck.
     return { ...result, openedInNewWindow: adopted === null };

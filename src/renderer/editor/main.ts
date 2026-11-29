@@ -1428,6 +1428,7 @@ async function importPresentation(
       `Imported ${result.report.slides} slides, ${result.report.elements} elements` +
         (skipped > 0 ? ` — ${skipped} objects became placeholders` : ''),
     );
+    if (!result.openedInNewWindow && store.get().dir === result.dir) designWorkspace.openImportedSettings();
   } catch (err) {
     setStatusMessage(`Import failed: ${err instanceof Error ? err.message : err}`);
   }
@@ -1889,9 +1890,16 @@ window.api.onAgentSessionState?.((state) => {
 
 // Reopen the deck the main process already has, if any.
 void (async () => {
+  const url = new URL(location.href);
+  const imported = url.searchParams.has('imported');
+  if (imported) {
+    url.searchParams.delete('imported');
+    history.replaceState(history.state, '', url);
+  }
   await runOperation('Opening presentation…', async (operation) => {
     const session = await window.api.getDeck();
     if (session) await adopt(session.dir, session.deck, operation);
   });
   themePanel.refreshSwatches();
+  if (imported) designWorkspace.openImportedSettings();
 })();

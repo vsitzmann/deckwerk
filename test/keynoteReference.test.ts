@@ -14,6 +14,7 @@ import { applySlideLayout } from '../src/renderer/editor/slideLayouts.js';
 import { parseDeck } from '../src/shared/deck.js';
 import { suggestMorphPairs, unchangedMorphPairs } from '../src/shared/morph.js';
 import { initiallyHidden } from '../src/shared/timeline.js';
+import { slideWithTemplateFields } from '../src/shared/templateFields.js';
 
 /**
  * The Keynote importer against test/fixtures/keynote/reference.key.
@@ -796,25 +797,21 @@ describe('the Keynote reference deck', () => {
       expect(movies.filter((name) => !used.has(`assets/${name}`))).toEqual([]);
     });
 
-    it('drops slide-number fields, and keeps any other field a marked, reported gap', () => {
-      // BUG: a slide-number field imported as a bare U+FFFC, and the report
-      // said nothing; a theme's slide-number box became a text box showing
-      // only that character on every slide that had one. DeckWerk has no
-      // slide-number field, and a typed-in number would go stale when slides
-      // move, so the field is removed and its box with it when nothing is left.
+    it('keeps slide numbers and recognized prompts dynamic and unknown fields marked', () => {
       const texts = ofType('slide-number-fields', 'text');
-      expect(texts.map((el) => plain(el.html).trim())).toEqual(['Section', 'Count \ufffc here']);
-      // The theme's slide-number placeholder leaves nothing behind, not even
-      // an empty "Text" slot.
-      expect(texts.filter((el) => el.y > 900)).toEqual([]);
-      // A filled badge that held only the number keeps its paint.
-      expect(shapesFilled('slide-number-fields', GREEN)).toMatchObject([{ x: 1700, y: 150, w: 120, h: 120 }]);
-      expect(objects('slide-number-fields')).toHaveLength(3);
-      // The slide count stays visible as U+FFFC and is listed as unsupported
-      // (above); the dropped slide numbers are counted in a warning.
-      expect(report.warnings.filter((w: string) => /slide-number field/.test(w))).toEqual([
-        'Dropped 3 slide-number fields; DeckWerk has no slide-number field',
+      expect(texts.map((el) => plain(el.html).trim())).toEqual([
+        '{{slideNumber}}', 'Section {{slideNumber}}', '{{slideNumber}}',
+        'Count \ufffc here', '{{var:author}} | {{date}} [ordinary text]',
       ]);
+      expect(texts.find((el) => el.y > 900)).toMatchObject({ x: 1680, y: 1014 });
+      expect(shapesFilled('slide-number-fields', GREEN)).toMatchObject([{ x: 1700, y: 150, w: 120, h: 120 }]);
+      expect(deck.templateVariables).toEqual({ author: '' });
+      const numbered = slide('slide-number-fields');
+      const reordered = { ...deck, slides: [numbered, ...deck.slides.filter((item) => item !== numbered)],
+        dateFormat: 'dmy' as const, templateVariables: { author: 'Ada' } };
+      const resolved = slideWithTemplateFields(reordered, numbered, new Date(2026, 10, 23));
+      const labels = resolved.elements.flatMap((el) => el.type === 'text' ? [plain(el.html).trim()] : []);
+      expect(labels).toEqual(expect.arrayContaining(['1', 'Section 1', 'Ada | 23.11.2026 [ordinary text]']));
     });
 
     it('keeps the box of an object it cannot convert', () => {

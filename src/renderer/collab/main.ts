@@ -229,7 +229,13 @@ async function fetchServerConfig(deck?: string | null): Promise<ServerConfig> {
 
 /* --- deck selection -------------------------------------------------------- */
 
-const deckId = new URLSearchParams(location.search).get('deck');
+const deckUrl = new URL(location.href);
+const deckId = deckUrl.searchParams.get('deck');
+let importSettingsPending = deckUrl.searchParams.has('imported');
+if (importSettingsPending) {
+  deckUrl.searchParams.delete('imported');
+  history.replaceState(history.state, '', deckUrl);
+}
 // A phone opens a deck in the phone client, unless its person chose this editor.
 if (deckId && wantsMobileShell()) {
   location.replace(shellUrl('mobile'));
@@ -742,6 +748,10 @@ const bridge = new CollabBridge(wsUrl, undefined, {
     document.documentElement.dataset.collabWelcomes = String(Number(document.documentElement.dataset.collabWelcomes ?? 0) + 1);
     startOffline();
     offline?.deckChanged();
+    if (importSettingsPending) {
+      importSettingsPending = false;
+      designWorkspace.openImportedSettings();
+    }
   },
   onDeckReplaced: (deck, label, options) => {
     store.applyRemote(deck, label, options);

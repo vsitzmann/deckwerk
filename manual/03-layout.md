@@ -46,9 +46,13 @@ Importing a PowerPoint presentation or template brings its layouts into
 **Design**, including editable text slots and shared master objects.
 PowerPoint section names and standard slide number and date fields remain
 dynamic. Common text prompts such as `<DATE>`, `<YOUR NAME>`, and
-`[Author Name]` also become fields. Prompts matching a custom document
-property start with that property's value. Use **Design → Layouts →
-Template settings…** to set a name once for the entire deck.
+`[Author Name]` also become fields. Prompts matching a custom PowerPoint
+document property start with that property's value. Keynote imports also
+recognize these common text prompts and keep native slide numbers dynamic.
+
+When an import finds fields, **Template settings** opens on the imported
+deck. Open it again from **Design → Layouts → Template settings…** to change
+the shared values.
 
 The date format picker shows examples of each format. A PowerPoint field
 with an explicit date format keeps that format. Change its expression to

@@ -5,6 +5,14 @@ export const VARIABLE_NAME = /^[A-Za-z][\w.-]*$/;
 const FIELD = /\{\{\s*(slideNumber|section|date(?::(?:iso|dmy|short|medium|long|full|office(?:[1-9]|1[0-3])))?|var:[A-Za-z][\w.-]*)\s*\}\}/g;
 const HTML_TAG = /<!--[^]*?-->|<\/?[a-zA-Z](?:[^>"']|"[^"]*"|'[^']*')*>/g;
 
+export function hasTemplateFields(deck: Deck): boolean {
+  const layouts = Object.values(deck.layoutMasters ?? {});
+  return [...deck.slides, ...layouts].some(({ elements }) => elements.some(
+    (element) => element.type === 'text' && element.html.includes('{{')
+      && element.html.replace(HTML_TAG, '\0').search(FIELD) !== -1,
+  ));
+}
+
 function escapeText(text: string): string {
   return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\$/g, '\\$');
 }

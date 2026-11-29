@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { parseDeck, type Deck, type Slide, type SlideElement } from '../src/shared/deck.js';
-import { slideWithTemplateFields } from '../src/shared/templateFields.js';
+import { hasTemplateFields, slideWithTemplateFields } from '../src/shared/templateFields.js';
 import { syncSlideWithLayoutMaster } from '../src/shared/layoutMasters.js';
 import { importPowerPoint } from '../src/main/pptxImport.js';
 import { loadDeck, loadTheme } from '../src/main/deckStore.js';
@@ -242,6 +242,8 @@ with ZipFile(sys.argv[2], "w") as target:
       if (caption?.type !== 'text') throw new Error('missing imported footer');
       expect(caption.html).toContain('{{slideNumber}}');
       expect(caption.html).toContain('{{date:office1}}');
+      expect(hasTemplateFields({ ...deck, slides: [] })).toBe(true);
+      expect(hasTemplateFields({ ...deck, slides: [], layoutMasters: null })).toBe(false);
       const display = (slide = first) => slideWithTemplateFields(deck, slide, new Date(2026, 10, 28)).elements
         .find((element) => element.type === 'text' && element.layoutMasterId);
       expect(display()).toMatchObject({ html: '10 / 11/28/2026 / Ada' });

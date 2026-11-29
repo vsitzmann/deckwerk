@@ -53,10 +53,11 @@ export interface PickerAccess {
   deckRole?: 'owner' | 'edit' | 'view' | null;
 }
 
-function goTo(deckId: string): void {
+function goTo(deckId: string, imported = false): void {
   const params = new URLSearchParams(location.search);
   params.delete('folder');
   params.set('deck', deckId);
+  if (imported) params.set('imported', '1');
   location.search = params.toString();
 }
 
@@ -208,7 +209,7 @@ export function importToServer(
         () => report(`Converting “${upload.name}”… this can take a minute for a large deck.`),
       );
       progress.finish();
-      goTo(id);
+      goTo(id, true);
     })().catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
       onStatus(`Import failed: ${message}`);

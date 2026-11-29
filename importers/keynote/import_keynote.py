@@ -46,6 +46,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterable
 
+if not getattr(sys, "frozen", False):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from template_prompts import AUTHOR_PROMPTS, BUILTIN_PROMPTS, TEMPLATE_PROMPT, prompt_name
+
 warnings.simplefilter("ignore")
 
 try:
@@ -530,8 +534,7 @@ def equation_tex(source: str) -> tuple[str | None, str]:
 # slide-number box, a KN.PlaceholderArchive of kind kKindSlideNumberPlaceholder)
 # is a field: a U+FFFC whose attachment is a TSWP.NumberAttachmentArchive of
 # TextualAttachmentArchive kind kKindPageNumber, or in older saves a
-# KN.SlideNumberAttachmentArchive. DeckWerk has no slide-number field and a
-# number written in would go stale when slides move, so the field is removed.
+# KN.SlideNumberAttachmentArchive.
 TEXTUAL_KIND_PAGE_NUMBER = 0  # TSWP.TextualAttachmentArchive.Kind.kKindPageNumber
 
 
@@ -600,16 +603,18 @@ def attachment_positions(text: str, attachments: list[TextAttachment]) -> list[i
     return [i for i, c in enumerate(text) if c == OBJECT_REPLACEMENT][: len(attachments)]
 
 
-def attachment_inserts(text: str, attachments: list[TextAttachment], render) -> dict[int, str]:
+def attachment_inserts(
+    text: str, attachments: list[TextAttachment], render, slide_number: str,
+) -> dict[int, str]:
     """What to write at each U+FFFC of `text`: an equation's TeX, rendered,
-    or nothing for a slide-number field. Every other attachment is left out,
+    or the supplied slide-number text. Every other attachment is left out,
     so its U+FFFC stays in the text, a visible gap."""
     if not attachments:
         return {}
     out = {}
     for at, attachment in zip(attachment_positions(text, attachments), attachments):
         if attachment.slide_number:
-            out[at] = ""
+            out[at] = slide_number
         elif attachment.tex is not None:
             out[at] = render(attachment.tex)
     return out
@@ -2269,8 +2274,7 @@ class Importer:
     _instant_alpha_cache: dict[tuple[str, str], str | None] = field(default_factory=dict)
     _mirror_cache: dict[tuple[str, bool, bool], str] = field(default_factory=dict)
     _counter: int = 0
-    #  Slide-number fields removed from text, for one warning at the end.
-    _dropped_slide_numbers: int = 0
+    template_variables: dict[str, str] = field(default_factory=dict)
 
     def next_id(self, prefix: str) -> str:
         self._counter += 1
@@ -3076,14 +3080,7 @@ class Importer:
         # tiny "Text" labels floating mid-slide.
         if not text.strip() and _is_text_box(obj) and box["w"] <= 1 and box["h"] <= 1:
             return out
-        # A box that holds only a slide number (the theme's slide-number box,
-        # bottom right) holds nothing once the field is gone: it is dropped,
-        # not kept as an empty slot. Its paint, if any, stays.
-        remaining, fields = self._without_slide_numbers(obj, text)
-        if fields and not remaining.strip():
-            self._dropped_slide_numbers += fields
-            text = ""
-        elif not text.strip() and _is_text_box(obj):
+        if not text.strip() and _is_text_box(obj):
             style = resolve_text_style(self.objects, obj)
             font_size = style.font_size or DEFAULT_FONT_SIZE
             box = self._size_text_box(
@@ -3176,7 +3173,7 @@ class Importer:
 
             element = self._base(box, z, "text")
             element["opacity"] = shape_paint.opacity
-            inserts = self._inline_equations(obj, text)
+            inserts = self._text_inserts(obj, text)
             markup = styled_text_to_html(self.objects, obj, style, inserts) or text_to_html(text, inserts)
             element.update(
                 {
@@ -3202,9 +3199,8 @@ class Importer:
 
         return out
 
-    def _inline_equations(self, obj: Any, text: str) -> dict[int, str]:
-        """`$…$` for each equation in a shape's text, keyed by its U+FFFC, and
-        nothing for each slide-number field.
+    def _text_inserts(self, obj: Any, text: str) -> dict[int, str]:
+        """Render attachments and field prompts at their original text positions.
 
         Whatever stays a U+FFFC — an equation with no TeX, a picture placed
         in the text, a field DeckWerk has no equivalent for — is reported, so
@@ -3212,10 +3208,7 @@ class Importer:
         """
         attachments = inline_equation_markup(self.objects, _storage_of(self.objects, obj))
         for attachment in attachments:
-            if attachment.tex is not None:
-                continue
-            if attachment.slide_number:
-                self._dropped_slide_numbers += 1
+            if attachment.tex is not None or attachment.slide_number:
                 continue
             source = equation_source(attachment.drawable)
             if source is None:
@@ -3227,26 +3220,18 @@ class Importer:
             self.report.warnings.append(
                 f"An equation in a text box has no TeX ({attachment.why}) and is left as U+FFFC: {shown}"
             )
-        return attachment_inserts(text, attachments, inline_tex_html)
-
-    def _without_slide_numbers(self, obj: Any, text: str) -> tuple[str, int]:
-        """`text` with its slide-number fields taken out, and how many there were."""
-        attachments = inline_equation_markup(self.objects, _storage_of(self.objects, obj))
-        fields = {
-            at for at, attachment in zip(attachment_positions(text, attachments), attachments)
-            if attachment.slide_number
-        }
-        if not fields:
-            return text, 0
-        return "".join(c for i, c in enumerate(text) if i not in fields), len(fields)
-
-    def finish_report(self) -> None:
-        """Warnings that sum up the whole deck."""
-        if self._dropped_slide_numbers:
-            count = self._dropped_slide_numbers
-            self.report.warnings.append(
-                f"Dropped {count} slide-number field{'s' if count != 1 else ''}; DeckWerk has no slide-number field"
-            )
+        inserts = attachment_inserts(text, attachments, inline_tex_html, "{{slideNumber}}")
+        for match in TEMPLATE_PROMPT.finditer(_normalise_breaks(text)):
+            name = prompt_name(match[1] or match[2])
+            token = BUILTIN_PROMPTS.get(name)
+            if name in AUTHOR_PROMPTS:
+                self.template_variables.setdefault("author", "")
+                token = "{{var:author}}"
+            if token is not None:
+                # Keep the field together at the opening delimiter's style.
+                inserts[match.start()] = token
+                inserts.update(dict.fromkeys(range(match.start() + 1, match.end()), ""))
+        return inserts
 
     def _size_text_box(
         self,
@@ -4074,7 +4059,7 @@ class Importer:
             storage = self.objects.get(int(storage_ref.identifier)) if storage_ref is not None and storage_ref.identifier else None
             # A slide-number field in them reads as nothing.
             inserts = attachment_inserts(
-                text, inline_equation_markup(self.objects, storage), lambda tex: f"${tex}$"
+                text, inline_equation_markup(self.objects, storage), lambda tex: f"${tex}$", ""
             )
             for index in sorted(inserts, reverse=True):
                 text = text[:index] + inserts[index] + text[index + 1:]
@@ -5018,7 +5003,6 @@ def import_key(
                     }
                 )
 
-        importer.finish_report()
         progress.phase("Classifying text roles", SLIDE_SPAN[1])
         _classify_text_roles(slides)
 
@@ -5032,6 +5016,8 @@ def import_key(
             "theme": "theme.css",
             "slides": slides,
         }
+        if importer.template_variables:
+            deck["templateVariables"] = importer.template_variables
 
         if write:
             progress.phase(f"Writing {out_dir.name}/deck.json", 0.97)
