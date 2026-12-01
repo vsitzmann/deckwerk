@@ -18,7 +18,7 @@ import { applyTableColumnWidths } from './paragraphs.js';
 import { normalizeHtmlLineHeights, normalizeStyleLineHeight } from './lineHeight.js';
 import { compareDataAttrs, compareFromDataset, syncLengthFromDataset } from './compare.js';
 import { mediaFragmentTrim, withoutFragment } from './mediaFragment.js';
-import { AUDIO_BOX, decodePeaks, encodePeaks } from './audio.js';
+import { AUDIO_BOX, decodeWaveform, encodeWaveform } from './audio.js';
 import { layoutMaster, placeNewPlaceholders, syncSlideWithLayoutMaster, type FixedLayout } from './layoutMasters.js';
 import {
   cssMediaBorder,
@@ -1942,7 +1942,7 @@ function elementFromMeasured(
     // A sliver (a bare `<audio>` the measuring walk had to open up) takes the
     // box a clip of its kind is born with, where it stood.
     const sized = base.w >= 8 && base.h >= 8 ? {} : { w: AUDIO_BOX[display].w, h: AUDIO_BOX[display].h };
-    const peaks = decodePeaks(node.dataset.peaks);
+    const waveform = decodeWaveform(node.dataset.waveform);
     return {
       ...base,
       ...sized,
@@ -1955,7 +1955,7 @@ function elementFromMeasured(
       start,
       end,
       ...playbackRateFrom(node.dataset.playbackRate),
-      ...(peaks ? { peaks } : {}),
+      ...(waveform ? { waveform } : {}),
       ...(node.dataset.color ? { color: node.dataset.color } : {}),
     };
   }
@@ -2449,7 +2449,7 @@ function elementToHtml(
         + (element.start > 0 || element.end !== null ? ` data-trim="${element.start},${element.end ?? ''}"` : '')
         + (element.playbackRate !== undefined ? ` data-playback-rate="${element.playbackRate}"` : '')
         + attr('data-color', element.color ?? null)
-        + (element.peaks?.length ? ` data-peaks="${encodePeaks(element.peaks)}"` : '')
+        + (element.waveform?.max.length ? ` data-waveform="${encodeWaveform(element.waveform)}"` : '')
         + ` ${styleAttr(position, inline)}>`
         + notAnObject(`<audio controls preload="none" src="${escape(element.src)}" style="display:block;width:100%;"></audio>`)
         + '</div>';

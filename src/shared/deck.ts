@@ -340,6 +340,8 @@ const VideoElement = BaseElement.extend({
 export const AUDIO_DISPLAYS = ['waveform', 'icon'] as const;
 export type AudioDisplay = (typeof AUDIO_DISPLAYS)[number];
 
+const WaveLevel = z.number().int().min(0).max(63);
+
 /**
  * A sound: music, a voice, a sonified signal. It plays from a build (a new
  * clip gets a click build that plays it) or from its own play button.
@@ -362,12 +364,19 @@ const AudioElement = BaseElement.extend({
   /** As on a video: a multiple of normal speed, absent meaning 1. Read it through `videoSpeed`. */
   playbackRate: z.number().positive().optional(),
   /**
-   * The waveform as drawn: the loudest sample in each of a run of equal
-   * slices of the file, in whole steps from 0 to 63 (the loudest slice is
-   * 63), measured when the clip was added (shared/audio.ts). Absent, the
-   * renderers measure it from the file themselves.
+   * The waveform as drawn, measured when the clip was added (shared/audio.ts
+   * `Waveform`): for each of a run of equal slices of the file, how far the
+   * signal reaches above and below the centre line and its RMS loudness, in
+   * whole steps 0..63, the loudest sample being 63. Absent, the renderers
+   * measure it from the file themselves.
    */
-  peaks: z.array(z.number().int().min(0).max(63)).optional(),
+  waveform: z.object({
+    max: z.array(WaveLevel),
+    min: z.array(WaveLevel),
+    rms: z.array(WaveLevel),
+  }).refine((wave) => wave.min.length === wave.max.length && wave.rms.length === wave.max.length, {
+    message: 'waveform max, min and rms must be the same length',
+  }).optional(),
   /** Colour of the waveform's played part and of its button; absent, the deck's accent. */
   color: z.string().nullable().optional(),
 });

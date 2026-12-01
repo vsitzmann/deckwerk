@@ -386,7 +386,7 @@ export function reuseElement(item: MediaItem, deck: Deck, options: ReuseOptions)
     return {
       id: options.id, x: at.x, y: at.y, w: box.w, h: box.h, rot: 0, z: 0, opacity: 1, class: [], style: {},
       src: item.src,
-      ...newAudioFields(audio?.peaks),
+      ...newAudioFields(audio?.waveform),
       ...(audio ? {
         display: audio.display, controls: audio.controls, autoplay: audio.autoplay, loop: audio.loop,
         start: audio.start, end: audio.end,

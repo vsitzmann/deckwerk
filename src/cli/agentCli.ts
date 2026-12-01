@@ -49,7 +49,7 @@ import {
 } from '../main/agentRuntime.js';
 import { adoptAuthoredIds, htmlSyncSummary, insertionAnchor, pageStampOf, stampPage, type PageStamp } from '@shared/htmlSlides.js';
 import { DECK_FILE, importAsset, importWebPage, loadDeck, loadTheme, saveDeck, saveTheme } from '../main/deckStore.js';
-import { AUDIO_BOX, encodePeaks } from '@shared/audio.js';
+import { AUDIO_BOX, encodeWaveform } from '@shared/audio.js';
 import { listDeckVersions, readDeckVersion, VERSIONS_DIR, writeDeckVersion } from '../main/deckVersions.js';
 import { injectWebBridgeRuntime } from '@shared/webBridge.js';
 import { measureBuiltTextOverflows } from './compileHtml.js';
@@ -866,12 +866,12 @@ async function assetCommand(argv: string[], io: CliIo): Promise<number> {
     try {
       const asset = await importAsset(deckDir, resolve(io.cwd, path));
       if (asset.kind === 'audio') {
-        // The waveform rides on the markup to paste, not as 240 numbers.
-        const { peaks, ...rest } = asset;
+        // The waveform rides on the markup to paste, not as thousands of numbers.
+        const { waveform, ...rest } = asset;
         assets.push({
           ...rest,
           markup: `<div data-element="audio" data-src="${rest.src}"`
-            + (peaks?.length ? ` data-peaks="${encodePeaks(peaks)}"` : '')
+            + (waveform?.max.length ? ` data-waveform="${encodeWaveform(waveform)}"` : '')
             + ` style="width:${AUDIO_BOX.waveform.w}px;height:${AUDIO_BOX.waveform.h}px"></div>`,
         });
       } else {

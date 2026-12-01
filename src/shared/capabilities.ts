@@ -285,7 +285,7 @@ export function capabilities(): Capability[] {
         'controls (default true) lets the presenter play, pause and seek it by hand; clicks on it never advance the slide.',
         'A clip plays from a build: add `{trigger: click, action: play}` (the editor adds one for every sound it imports), or set autoplay: true to start when the slide appears. Leaving the slide stops it; stepping back onto a slide never plays a sound.',
         'start/end trim it non-destructively and loop honours them; playbackRate (data-playback-rate) changes speed, keeping the pitch. A `mediaEnd` build on the clip waits for it to finish.',
-        'peaks (data-peaks) is the measured waveform, written by the importer; leave it alone. Without it the waveform is measured from the file when shown.',
+        'waveform (data-waveform) is the measured waveform, written by the importer (asset import hands back markup carrying it); leave it alone. Without it the waveform is measured from the file when shown.',
       ],
       elements: [
         text('cap-audio-title', 'A sound, played on a click', TITLE, { class: ['role-title'] }),

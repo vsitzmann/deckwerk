@@ -8797,7 +8797,7 @@ export class EditorCanvas {
           if (pendingToken(el.src) !== token) continue;
           el.src = asset.src;
           if (el.type === 'audio') {
-            if (asset.peaks?.length) el.peaks = asset.peaks;
+            if (asset.waveform?.max.length) el.waveform = asset.waveform;
             continue;
           }
           // If the box is untouched and the real dimensions differ from the

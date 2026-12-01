@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { MediaInfo, TrimRequest } from '@shared/ipc.js';
-import { AUDIO_PEAK_COUNT, normalizePeaks } from '@shared/audio.js';
+import { AUDIO_WAVE_SLICES, WaveformMeter, type Waveform } from '@shared/audio.js';
 
 /**
  * All ffmpeg/ffprobe use goes through here.
@@ -146,33 +146,30 @@ async function encodeWithProgress(
 }
 
 /**
- * The waveform of a sound file: the loudest sample in each of `count` equal
- * slices of it, 0 to 1. The file is decoded to mono at a low rate and read as
- * it streams, so a long recording costs no more memory than a short one.
- * Null when it holds no sound ffmpeg can read.
+ * The waveform of a sound file (shared/audio.ts `Waveform`). The file is
+ * decoded to two channels at 16 kHz — enough to keep the peaks of speech and
+ * most music — and read as it streams, so a long recording costs no more
+ * memory than a short one. Null when it holds no sound ffmpeg can read.
  */
-export async function audioPeaks(input: string, count = AUDIO_PEAK_COUNT): Promise<number[] | null> {
+export async function audioWaveform(input: string, slices = AUDIO_WAVE_SLICES): Promise<Waveform | null> {
   const duration = (await probeMedia(input)).duration;
   if (!duration || duration <= 0) return null;
-  const rate = 4000;
-  const total = Math.max(count, Math.ceil(duration * rate));
-  const perSlice = total / count;
-  const peaks = new Array<number>(count).fill(0);
+  const rate = 16000;
+  const channels = 2;
+  const meter = new WaveformMeter(Math.max(slices, Math.ceil(duration * rate)), slices);
   let sample = 0;
   let carry: Buffer | null = null;
   try {
     await new Promise<void>((resolvePromise, reject) => {
       const child = spawn(getFfmpegPath(), [
         '-hide_banner', '-loglevel', 'error', '-i', input,
-        '-vn', '-ac', '1', '-ar', String(rate), '-f', 's16le', '-acodec', 'pcm_s16le', 'pipe:1',
+        '-vn', '-ac', String(channels), '-ar', String(rate), '-f', 's16le', '-acodec', 'pcm_s16le', 'pipe:1',
       ]);
       child.stdout.on('data', (chunk: Buffer) => {
         const bytes: Buffer = carry ? Buffer.concat([carry, chunk]) : chunk;
         const whole = bytes.length - (bytes.length % 2);
         for (let at = 0; at < whole; at += 2) {
-          const slice = Math.min(count - 1, Math.floor(sample / perSlice));
-          const level = Math.abs(bytes.readInt16LE(at)) / 32768;
-          if (level > peaks[slice]) peaks[slice] = level;
+          meter.add(Math.floor(sample / channels), bytes.readInt16LE(at) / 32768);
           sample += 1;
         }
         carry = whole < bytes.length ? bytes.subarray(whole) : null;
@@ -184,7 +181,7 @@ export async function audioPeaks(input: string, count = AUDIO_PEAK_COUNT): Promi
   } catch {
     return null;
   }
-  return normalizePeaks(peaks);
+  return meter.finish();
 }
 
 

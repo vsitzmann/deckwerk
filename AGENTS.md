@@ -311,7 +311,7 @@ turns into, not a list of things to opt into.
   entry on a click (`data-build` on it, or the timeline block), or
   `data-autoplay="true"` — and stops when the slide is left. `data-trim`,
   `data-loop` and `data-playback-rate` work as on a video. Leave
-  `data-peaks` (the measured waveform) as exported.
+  `data-waveform` (the measured waveform) as exported.
 - **Crops** — `object-fit: cover/contain` with an `object-position` that is
   not the default is a crop, and it is measured into the deck's own
   `sourceBox`, so the framing you chose is what the crop tool picks up when
@@ -978,7 +978,7 @@ It returns deck-relative `src` paths ready to drop into an element. One
 unsupported file does not lose the rest of a batch — check `failures`. Sound
 files import the same way (mp3, wav, m4a, flac as they are; AIFF, Ogg, Opus
 and WMA re-encoded to AAC, which Safari and Chromium both play); each comes
-back with its duration and a `markup` line to paste, whose `data-peaks` is the
+back with its duration and a `markup` line to paste, whose `data-waveform` is the
 measured waveform.
 
 Research, figure extraction and citation lookup are yours, not the editor's. A

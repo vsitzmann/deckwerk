@@ -1,6 +1,6 @@
 import type { AudioEl } from '@shared/deck.js';
 import { videoSpeed } from '@shared/deck.js';
-import { AUDIO_PEAK_COUNT, AUDIO_PEAK_LEVELS, formatClock, peaksOfChannels } from '@shared/audio.js';
+import { AUDIO_WAVE_LEVELS, formatClock, waveformOfChannels, type Waveform } from '@shared/audio.js';
 import { isPendingSrc } from '@shared/media.js';
 
 /**
@@ -104,7 +104,7 @@ export function patchAudioBody(body: HTMLElement, el: AudioEl, opts: AudioRender
   applyAudioAccent(body, el);
   applyAudioPlaybackState(audio, el);
   const wave = body.querySelector<HTMLElement>(':scope > .audio-wave');
-  if (wave && wave.dataset.peaksKey !== peaksKey(el)) drawWaveform(wave, el, opts);
+  if (wave && wave.dataset.waveKey !== waveKey(el)) drawWaveform(wave, el, opts);
   updateProgress(body, audio, el);
   return true;
 }
@@ -149,62 +149,85 @@ function controlBar(): HTMLElement {
   return bar;
 }
 
-function peaksKey(el: AudioEl): string {
-  return el.peaks ? `p${el.peaks.length}:${el.peaks.slice(0, 8).join(',')}` : `src:${el.src}`;
+function waveKey(el: AudioEl): string {
+  const wave = el.waveform;
+  return wave ? `w${wave.max.length}:${wave.max.slice(0, 12).join(',')}:${wave.rms.slice(0, 12).join(',')}` : `src:${el.src}`;
 }
 
-/** Draw the waveform: from the element's stored peaks, or measured from the file. */
+/** No waveform yet: a centre line, until the file has been measured. */
+const FLAT: Waveform = { max: [0, 0], min: [0, 0], rms: [0, 0] };
+
+/** Draw the waveform: from the element's stored one, or measured from the file. */
 function drawWaveform(wave: HTMLElement, el: AudioEl, opts: AudioRenderOptions): void {
-  wave.dataset.peaksKey = peaksKey(el);
-  if (el.peaks && el.peaks.length > 1) {
-    wave.replaceChildren(...waveformLayers(el.peaks));
+  wave.dataset.waveKey = waveKey(el);
+  if (el.waveform && el.waveform.max.length > 1) {
+    wave.replaceChildren(...waveformLayers(el.waveform));
     return;
   }
   // A flat line until the file has been measured (or for good, where it
   // cannot be: a pending upload, a page opened from disk).
-  wave.replaceChildren(...waveformLayers(new Array(AUDIO_PEAK_COUNT).fill(0)));
+  wave.replaceChildren(...waveformLayers(FLAT));
   if (isPendingSrc(el.src)) return;
   const url = opts.resolveSrc(el.src);
-  void measuredPeaks(url).then((peaks) => {
-    if (!peaks || wave.dataset.peaksKey !== peaksKey(el)) return;
-    wave.replaceChildren(...waveformLayers(peaks));
+  void measuredWaveform(url).then((measured) => {
+    if (!measured || wave.dataset.waveKey !== waveKey(el)) return;
+    wave.replaceChildren(...waveformLayers(measured));
   });
 }
 
-/** Two copies of the shape: the whole clip in grey, and the played part over it, clipped. */
-function waveformLayers(peaks: readonly number[]): SVGSVGElement[] {
-  const d = waveformPath(peaks);
+/**
+ * Two copies of the drawing: the whole clip in grey, and the played part over
+ * it in the clip's colour, clipped to the progress. Each is drawn as an audio
+ * editor draws a recording: the band the signal swings through, and its RMS
+ * loudness as a darker core.
+ */
+function waveformLayers(waveform: Waveform): SVGSVGElement[] {
+  const { peak, rms } = waveformPaths(waveform);
   return ['audio-wave-rest', 'audio-wave-played'].map((name) => {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     svg.setAttribute('class', name);
-    svg.setAttribute('viewBox', `0 0 ${peaks.length} 100`);
+    svg.setAttribute('viewBox', `0 0 ${waveform.max.length} 100`);
     svg.setAttribute('preserveAspectRatio', 'none');
     svg.setAttribute('aria-hidden', 'true');
-    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
-    path.setAttribute('d', d);
-    svg.appendChild(path);
+    for (const [part, d] of [['audio-wave-peak', peak], ['audio-wave-rms', rms]] as const) {
+      const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+      path.setAttribute('class', part);
+      path.setAttribute('d', d);
+      svg.appendChild(path);
+    }
     return svg;
   });
 }
 
 /**
- * The waveform as one closed shape, mirrored about the middle: along the top
- * through each slice's peak, and back along the bottom. A hairline stays even
- * where the clip is silent, so a quiet stretch still reads as part of it.
+ * The two shapes of a waveform, in a box `slices` wide and 100 high with the
+ * centre line at 50. Each is one closed outline stepping slice by slice --
+ * along the top through how far each slice reaches up, back along the bottom
+ * through how far it reaches down -- rather than a column per slice, whose
+ * shared edges would show as seams once the box is scaled. The RMS core is
+ * the same each way, but never past the band. A hairline stays where the clip
+ * is silent, so a quiet stretch still reads as part of it.
  */
-export function waveformPath(peaks: readonly number[]): string {
-  const reach = (peak: number): number => Math.max(0.6, (peak / AUDIO_PEAK_LEVELS) * 48);
-  const last = peaks.length;
-  const edge = reach(peaks[last - 1] ?? 0);
-  const top = peaks.map((peak, i) => `${i === 0 ? 'M' : 'L'}${i} ${(50 - reach(peak)).toFixed(2)}`).join('');
-  const bottom = peaks.map((peak, i) => `L${i} ${(50 + reach(peak)).toFixed(2)}`).reverse().join('');
-  return `${top}L${last} ${(50 - edge).toFixed(2)}L${last} ${(50 + edge).toFixed(2)}${bottom}Z`;
+export function waveformPaths(waveform: Waveform): { peak: string; rms: string } {
+  const reach = (level: number): number => Math.max(0.5, (level / AUDIO_WAVE_LEVELS) * 49);
+  const outline = (up: readonly number[], down: readonly number[]): string => {
+    let d = '';
+    up.forEach((level, i) => {
+      const y = (50 - reach(level)).toFixed(1);
+      d += i === 0 ? `M0 ${y}H1` : `V${y}H${i + 1}`;
+    });
+    for (let i = down.length - 1; i >= 0; i--) d += `V${(50 + reach(down[i])).toFixed(1)}H${i}`;
+    return `${d}Z`;
+  };
+  const coreUp = waveform.rms.map((level, i) => Math.min(level, waveform.max[i]));
+  const coreDown = waveform.rms.map((level, i) => Math.min(level, waveform.min[i]));
+  return { peak: outline(waveform.max, waveform.min), rms: outline(coreUp, coreDown) };
 }
 
-const measured = new Map<string, Promise<number[] | null>>();
+const measured = new Map<string, Promise<Waveform | null>>();
 
-/** Peaks measured in the page from the file itself, once per URL. */
-function measuredPeaks(url: string): Promise<number[] | null> {
+/** A waveform measured in the page from the file itself, once per URL. */
+function measuredWaveform(url: string): Promise<Waveform | null> {
   let pending = measured.get(url);
   if (!pending) {
     pending = measure(url);
@@ -213,7 +236,7 @@ function measuredPeaks(url: string): Promise<number[] | null> {
   return pending;
 }
 
-async function measure(url: string): Promise<number[] | null> {
+async function measure(url: string): Promise<Waveform | null> {
   const Context = typeof window === 'undefined'
     ? undefined
     : (window.OfflineAudioContext ?? (window as unknown as { webkitOfflineAudioContext?: typeof OfflineAudioContext }).webkitOfflineAudioContext);
@@ -225,7 +248,7 @@ async function measure(url: string): Promise<number[] | null> {
     const context = new Context(1, 1, 44100);
     const decoded = await context.decodeAudioData(bytes);
     const channels = Array.from({ length: decoded.numberOfChannels }, (_, i) => decoded.getChannelData(i));
-    return peaksOfChannels(channels);
+    return waveformOfChannels(channels);
   } catch {
     return null;
   }

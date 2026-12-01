@@ -250,7 +250,7 @@ function normalize(node: HTMLElement): HTMLElement {
     for (const live of body.querySelectorAll('.audio-wave, .audio-play, .audio-clock')) {
       live.replaceChildren();
       live.removeAttribute('aria-label');
-      live.removeAttribute('data-peaks-key');
+      live.removeAttribute('data-wave-key');
     }
   }
   const autoFitting = clone.dataset.autoFit === 'true';

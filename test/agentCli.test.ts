@@ -732,8 +732,8 @@ describe('slide-agent CLI', { timeout: 60_000 }, () => {
       const [asset] = json.assets;
       expect(asset).toMatchObject({ kind: 'audio', width: null, height: null });
       expect(asset.duration).toBeCloseTo(3, 0);
-      expect(asset.peaks).toBeUndefined();
-      expect(asset.markup).toMatch(new RegExp(`^<div data-element="audio" data-src="${asset.src}" data-peaks="[A-Za-z0-9_-]{240}"`));
+      expect(asset.waveform).toBeUndefined();
+      expect(asset.markup).toMatch(new RegExp(`^<div data-element="audio" data-src="${asset.src}" data-waveform="[A-Za-z0-9_-]{1000}\\.[A-Za-z0-9_-]{1000}\\.[A-Za-z0-9_-]{1000}"`));
     }, 60_000);
 
     it('keeps a web-safe video as-is and transcodes one the browser cannot play', async () => {

@@ -1698,7 +1698,7 @@ function insertClipboardMedia(
   if (asset.kind === 'audio') {
     store.commit((deck) => {
       const slide = deck.slides[store.get().slideIndex];
-      if (slide) addAudioClip(deck, slide, { id, src: asset.src, peaks: asset.peaks });
+      if (slide) addAudioClip(deck, slide, { id, src: asset.src, waveform: asset.waveform });
     }, { label: 'Paste sound' });
     store.select([id]);
     return { kind: 'elements', count: 1 };

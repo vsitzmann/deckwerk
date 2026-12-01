@@ -11,7 +11,7 @@ import { serializeSpeakerNotes, SPEAKER_NOTES_FILE } from '@shared/speakerNotes.
 import { HISTORY_FILES } from '@shared/editHistory.js';
 import { VERSIONS_DIR } from './deckVersions.js';
 import {
-  audioPeaks, convertImageToPng, isWebSafeCodec, probeMedia, transcodeToAac, transcodeToH264, videoCodec,
+  audioWaveform, convertImageToPng, isWebSafeCodec, probeMedia, transcodeToAac, transcodeToH264, videoCodec,
 } from './ffmpeg.js';
 import { needsFastStart, writeFastStart } from './mp4FastStart.js';
 import { copyFileStreamed } from './copyFileStreamed.js';
@@ -335,7 +335,7 @@ export async function importAsset(
       width: null,
       height: null,
       duration: info.duration,
-      peaks: await audioPeaks(finalPath),
+      waveform: await audioWaveform(finalPath),
     };
   }
 

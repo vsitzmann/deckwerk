@@ -62,16 +62,32 @@
   overflow: visible;
 }
 
-.audio-wave-rest path {
-  fill: var(--audio-rest);
+/* As an audio editor draws a recording: the band the signal swings through,
+   lighter, and its RMS loudness as the solid core. */
+.audio-wave-rest .audio-wave-peak {
+  fill: rgba(128, 128, 128, 0.42);
 }
 
-.audio-wave-played path {
+.audio-wave-rest .audio-wave-rms {
+  fill: rgba(128, 128, 128, 0.78);
+}
+
+.audio-wave-played .audio-wave-peak {
+  fill: color-mix(in srgb, var(--audio-accent) 55%, transparent);
+}
+
+.audio-wave-played .audio-wave-rms {
   fill: var(--audio-accent);
 }
 
 .audio-wave-played {
   clip-path: inset(0 calc((1 - var(--audio-progress)) * 100%) 0 0);
+}
+
+/* The grey stops where the colour starts, so the played part's lighter band
+   is the colour alone rather than colour over grey. */
+.audio-wave-rest {
+  clip-path: inset(0 0 0 calc(var(--audio-progress) * 100%));
 }
 
 .audio-show-waveform > .audio-clock {

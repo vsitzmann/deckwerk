@@ -8,27 +8,52 @@ import { makeId } from './geometry.js';
  * path that puts a clip on a slide.
  */
 
-/** How many slices an audio clip's waveform is measured in (`AudioEl.peaks`). */
-export const AUDIO_PEAK_COUNT = 240;
+/**
+ * How many slices an audio clip's waveform is measured in (`AudioEl.waveform`):
+ * finer than a slide's waveform is wide in pixels, even projected, so it is
+ * drawn as an audio editor draws a whole recording, not as a smooth outline.
+ */
+export const AUDIO_WAVE_SLICES = 1000;
 
 /**
- * The loudest a peak is stored as: peaks are whole steps 0..63, so a clip's
- * waveform costs a few hundred bytes in deck.json and one character a slice
- * in authored HTML (`encodePeaks`), and survives either round trip exactly.
+ * The loudest a slice is stored as: every value is a whole step 0..63, so a
+ * clip's waveform costs a few kilobytes in deck.json and one character a
+ * value in authored HTML (`encodeWaveform`), and survives either round trip
+ * exactly.
  */
-export const AUDIO_PEAK_LEVELS = 63;
+export const AUDIO_WAVE_LEVELS = 63;
 
-const PEAK_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
-
-/** Peaks as authored HTML carries them (`data-peaks`): one character a slice. */
-export function encodePeaks(peaks: readonly number[]): string {
-  return peaks.map((peak) => PEAK_ALPHABET[Math.min(AUDIO_PEAK_LEVELS, Math.max(0, Math.round(peak)))]).join('');
+/**
+ * A clip's waveform, as an audio editor shows a whole recording: for each of
+ * a run of equal slices of the file, how far the signal reaches above the
+ * centre line (`max`) and below it (`min`, as a distance), and its RMS
+ * loudness (`rms`), the darker core. All in steps of `AUDIO_WAVE_LEVELS`,
+ * the loudest sample of the file being the top step.
+ */
+export interface Waveform {
+  max: number[];
+  min: number[];
+  rms: number[];
 }
 
-/** `data-peaks` read back; null when it is not a waveform this app wrote. */
-export function decodePeaks(text: string | undefined): number[] | null {
-  if (!text || !/^[A-Za-z0-9_-]+$/.test(text)) return null;
-  return [...text].map((char) => PEAK_ALPHABET.indexOf(char));
+const WAVE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
+
+function encodeLevels(values: readonly number[]): string {
+  return values.map((value) => WAVE_ALPHABET[Math.min(AUDIO_WAVE_LEVELS, Math.max(0, Math.round(value)))]).join('');
+}
+
+/** A waveform as authored HTML carries it (`data-waveform`): `max.min.rms`, one character a value. */
+export function encodeWaveform(waveform: Waveform): string {
+  return [waveform.max, waveform.min, waveform.rms].map(encodeLevels).join('.');
+}
+
+/** `data-waveform` read back; null when it is not a waveform this app wrote. */
+export function decodeWaveform(text: string | undefined): Waveform | null {
+  const parts = text?.split('.') ?? [];
+  if (parts.length !== 3 || parts.some((part) => !/^[A-Za-z0-9_-]+$/.test(part))) return null;
+  if (parts[1].length !== parts[0].length || parts[2].length !== parts[0].length) return null;
+  const [max, min, rms] = parts.map((part) => [...part].map((char) => WAVE_ALPHABET.indexOf(char)));
+  return { max, min, rms };
 }
 
 /** The box a new audio clip gets, by how it shows. */
@@ -38,40 +63,66 @@ export const AUDIO_BOX = {
 } as const;
 
 /**
- * Peaks scaled so the loudest slice is `AUDIO_PEAK_LEVELS`, in whole steps
- * (as deck.json stores them). A silent file stays flat rather than dividing
- * by zero.
+ * Measures a waveform from samples as they stream past, in any order of
+ * channels: each sample lands in the slice of the frame it belongs to.
+ * Memory is a few numbers per slice however long the recording is, which is
+ * what lets the importer read an hour of audio from ffmpeg's pipe.
  */
-export function normalizePeaks(peaks: readonly number[]): number[] {
-  let loudest = 0;
-  for (const peak of peaks) if (peak > loudest) loudest = peak;
-  if (loudest <= 0) return peaks.map(() => 0);
-  return peaks.map((peak) => Math.round((peak / loudest) * AUDIO_PEAK_LEVELS));
+export class WaveformMeter {
+  private readonly high: Float64Array;
+  private readonly low: Float64Array;
+  private readonly squares: Float64Array;
+  private readonly counts: Float64Array;
+
+  constructor(private readonly frames: number, private readonly slices = AUDIO_WAVE_SLICES) {
+    this.high = new Float64Array(slices).fill(-Infinity);
+    this.low = new Float64Array(slices).fill(Infinity);
+    this.squares = new Float64Array(slices);
+    this.counts = new Float64Array(slices);
+  }
+
+  /** One sample, -1..1, of frame `frame` (0-based) of the `frames` the meter was made for. */
+  add(frame: number, value: number): void {
+    const slice = Math.min(this.slices - 1, Math.max(0, Math.floor((frame * this.slices) / this.frames)));
+    if (value > this.high[slice]) this.high[slice] = value;
+    if (value < this.low[slice]) this.low[slice] = value;
+    this.squares[slice] += value * value;
+    this.counts[slice] += 1;
+  }
+
+  /**
+   * The waveform, scaled so the loudest sample is the top step. A silent
+   * file stays flat rather than dividing by zero; a slice no sample reached
+   * (a file shorter than its slices) is silence.
+   */
+  finish(): Waveform {
+    let loudest = 0;
+    for (let i = 0; i < this.slices; i++) {
+      if (this.counts[i] === 0) continue;
+      loudest = Math.max(loudest, this.high[i], -this.low[i]);
+    }
+    const step = (value: number): number => (loudest > 0
+      ? Math.min(AUDIO_WAVE_LEVELS, Math.round((Math.max(0, value) / loudest) * AUDIO_WAVE_LEVELS))
+      : 0);
+    const waveform: Waveform = { max: [], min: [], rms: [] };
+    for (let i = 0; i < this.slices; i++) {
+      const any = this.counts[i] > 0;
+      waveform.max.push(any ? step(this.high[i]) : 0);
+      waveform.min.push(any ? step(-this.low[i]) : 0);
+      waveform.rms.push(any ? step(Math.sqrt(this.squares[i] / this.counts[i])) : 0);
+    }
+    return waveform;
+  }
 }
 
-/**
- * The waveform of decoded samples (one channel or several, as Web Audio
- * hands them over): the loudest sample of any channel in each of `count`
- * equal slices, normalised.
- */
-export function peaksOfChannels(channels: readonly Float32Array[], count = AUDIO_PEAK_COUNT): number[] {
-  const length = channels[0]?.length ?? 0;
-  const peaks = new Array<number>(count).fill(0);
-  if (length === 0) return peaks;
-  const perSlice = length / count;
+/** The waveform of decoded samples, one array per channel, as Web Audio hands them over. */
+export function waveformOfChannels(channels: readonly Float32Array[], slices = AUDIO_WAVE_SLICES): Waveform {
+  const frames = channels[0]?.length ?? 0;
+  const meter = new WaveformMeter(Math.max(1, frames), slices);
   for (const data of channels) {
-    for (let slice = 0; slice < count; slice++) {
-      const from = Math.floor(slice * perSlice);
-      const to = Math.min(length, Math.max(from + 1, Math.floor((slice + 1) * perSlice)));
-      let loudest = peaks[slice];
-      for (let i = from; i < to; i++) {
-        const level = Math.abs(data[i]);
-        if (level > loudest) loudest = level;
-      }
-      peaks[slice] = loudest;
-    }
+    for (let i = 0; i < data.length; i++) meter.add(i, data[i]);
   }
-  return normalizePeaks(peaks);
+  return meter.finish();
 }
 
 /**
@@ -83,7 +134,7 @@ export function peaksOfChannels(channels: readonly Float32Array[], count = AUDIO
 export function addAudioClip(
   deck: Deck,
   slide: Slide,
-  clip: { id: string; src: string; peaks?: number[] | null; at?: { x: number; y: number }; z?: number },
+  clip: { id: string; src: string; waveform?: Waveform | null; at?: { x: number; y: number }; z?: number },
 ): AudioEl {
   const box = AUDIO_BOX.waveform;
   const at = clip.at ?? { x: deck.canvas.w / 2, y: deck.canvas.h * 0.62 };
@@ -99,7 +150,7 @@ export function addAudioClip(
     class: [],
     style: {},
     src: clip.src,
-    ...newAudioFields(clip.peaks),
+    ...newAudioFields(clip.waveform),
     ...(deck.themeStyle?.colors.accent ? { color: deck.themeStyle.colors.accent } : {}),
   };
   slide.elements.push(element);
@@ -117,10 +168,10 @@ export function audioPlayBuild(target: string): TimelineEntry {
 }
 
 /** The fields a new audio element starts with, beyond its box and source. */
-export function newAudioFields(peaks?: number[] | null): Pick<
+export function newAudioFields(waveform?: Waveform | null): Pick<
   AudioEl,
   'type' | 'display' | 'controls' | 'autoplay' | 'loop' | 'start' | 'end'
-> & Partial<Pick<AudioEl, 'peaks'>> {
+> & Partial<Pick<AudioEl, 'waveform'>> {
   return {
     type: 'audio',
     display: 'waveform',
@@ -129,7 +180,7 @@ export function newAudioFields(peaks?: number[] | null): Pick<
     loop: false,
     start: 0,
     end: null,
-    ...(peaks && peaks.length > 0 ? { peaks } : {}),
+    ...(waveform && waveform.max.length > 0 ? { waveform } : {}),
   };
 }
 

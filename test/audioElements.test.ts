@@ -2,13 +2,14 @@
 import { describe, expect, it } from 'vitest';
 import {
   addAudioClip,
-  AUDIO_PEAK_COUNT,
-  AUDIO_PEAK_LEVELS,
-  decodePeaks,
-  encodePeaks,
+  AUDIO_WAVE_LEVELS,
+  AUDIO_WAVE_SLICES,
+  decodeWaveform,
+  encodeWaveform,
   formatClock,
-  normalizePeaks,
-  peaksOfChannels,
+  waveformOfChannels,
+  WaveformMeter,
+  type Waveform,
 } from '../src/shared/audio.js';
 import { emptyDeck, parseDeck, videoSpeed, type AudioEl, type Deck, type SlideElement } from '../src/shared/deck.js';
 import { classifyMediaName, mediaFileName, originalAssetCandidates } from '../src/shared/media.js';
@@ -17,13 +18,15 @@ import { elementFromNode, slideToHtml, type MeasuredNode } from '../src/shared/h
 import { collectAssetSrcs, rewriteAssetSrcs } from '../src/shared/clipboard.js';
 import { assetPathsIn, buildMediaIndex, reuseElement } from '../src/shared/mediaIndex.js';
 import { renderElement } from '../src/renderer/player/render.js';
-import { patchAudioBody, waveformPath } from '../src/renderer/player/audioRender.js';
+import { patchAudioBody, waveformPaths } from '../src/renderer/player/audioRender.js';
 import { mountAudioControls } from '../src/renderer/player/audioControls.js';
 
 /**
  * Sound clips: what a dropped or pasted sound becomes, how it round-trips
  * through the agent's HTML, and how each surface draws it.
  */
+
+const WAVE: Waveform = { max: [0, 30, 63, 10], min: [0, 25, 60, 12], rms: [0, 12, 30, 4] };
 
 function clip(over: Partial<AudioEl> = {}): AudioEl {
   return {
@@ -79,7 +82,7 @@ describe('the audio element', () => {
     });
     expect(() => parseDeck({
       version: 1,
-      slides: [{ id: 's', elements: [{ id: 'a', type: 'audio', x: 0, y: 0, w: 1, h: 1, src: 'a.mp3', peaks: [0.5] }] }],
+      slides: [{ id: 's', elements: [{ id: 'a', type: 'audio', x: 0, y: 0, w: 1, h: 1, src: 'a.mp3', waveform: { max: [1, 2], min: [1], rms: [0, 0] } }] }],
     })).toThrow();
   });
 
@@ -87,10 +90,10 @@ describe('the audio element', () => {
     const deck = emptyDeck('Sound');
     deck.themeStyle = { ...(deck.themeStyle ?? {}), colors: { background: '#fff', text: '#111', muted: '#666', accent: '#c96442' } } as Deck['themeStyle'];
     const slide = deck.slides[0];
-    const added = addAudioClip(deck, slide, { id: 'voice', src: 'assets/v.mp3', peaks: [0, 63], at: { x: 960, y: 540 } });
+    const added = addAudioClip(deck, slide, { id: 'voice', src: 'assets/v.mp3', waveform: WAVE, at: { x: 960, y: 540 } });
     expect(added).toMatchObject({
       type: 'audio', display: 'waveform', controls: true, autoplay: false,
-      x: 600, y: 460, w: 720, h: 160, color: '#c96442', peaks: [0, 63],
+      x: 600, y: 460, w: 720, h: 160, color: '#c96442', waveform: WAVE,
     });
     expect(slide.timeline).toEqual([expect.objectContaining({
       trigger: expect.objectContaining({ on: 'click' }),
@@ -116,36 +119,53 @@ describe('the audio element', () => {
   });
 });
 
-describe('waveform peaks', () => {
-  it('are whole steps with the loudest slice at the top, and silence stays flat', () => {
-    expect(normalizePeaks([0, 0.25, 0.5])).toEqual([0, 32, AUDIO_PEAK_LEVELS]);
-    expect(normalizePeaks([0, 0, 0])).toEqual([0, 0, 0]);
+describe('waveforms', () => {
+  it('keep each slice\'s reach up, reach down and RMS, the loudest sample at the top step', () => {
+    const meter = new WaveformMeter(4, 2);
+    for (const [frame, value] of [[0, 0.5], [1, -0.25], [2, 0.1], [3, -1]] as const) meter.add(frame, value);
+    const wave = meter.finish();
+    expect(wave.max).toEqual([32, 6]);
+    expect(wave.min).toEqual([16, AUDIO_WAVE_LEVELS]);
+    expect(wave.rms).toEqual([Math.round(Math.sqrt((0.25 + 0.0625) / 2) * 63), Math.round(Math.sqrt((0.01 + 1) / 2) * 63)]);
+    // Silence stays flat, and a slice no sample reached is silence.
+    expect(new WaveformMeter(1, 3).finish()).toEqual({ max: [0, 0, 0], min: [0, 0, 0], rms: [0, 0, 0] });
   });
 
   it('are measured from decoded channels, the louder channel winning', () => {
     const left = new Float32Array(480).fill(0.1);
     const right = new Float32Array(480).fill(0);
     right.fill(-0.5, 0, 240);
-    const peaks = peaksOfChannels([left, right], 2);
-    expect(peaks).toEqual([AUDIO_PEAK_LEVELS, Math.round((0.1 / 0.5) * AUDIO_PEAK_LEVELS)]);
-    expect(peaksOfChannels([new Float32Array(0)])).toHaveLength(AUDIO_PEAK_COUNT);
+    const wave = waveformOfChannels([left, right], 2);
+    expect(wave.min).toEqual([AUDIO_WAVE_LEVELS, 0]);
+    expect(wave.max).toEqual([Math.round((0.1 / 0.5) * 63), Math.round((0.1 / 0.5) * 63)]);
+    expect(waveformOfChannels([new Float32Array(0)]).max).toHaveLength(AUDIO_WAVE_SLICES);
   });
 
   it('survive the trip through authored HTML exactly', () => {
-    const peaks = Array.from({ length: AUDIO_PEAK_COUNT }, (_, i) => i % (AUDIO_PEAK_LEVELS + 1));
-    const text = encodePeaks(peaks);
-    expect(text).toHaveLength(AUDIO_PEAK_COUNT);
-    expect(decodePeaks(text)).toEqual(peaks);
-    expect(decodePeaks('not peaks!')).toBeNull();
+    const wave: Waveform = {
+      max: Array.from({ length: AUDIO_WAVE_SLICES }, (_, i) => i % 64),
+      min: Array.from({ length: AUDIO_WAVE_SLICES }, (_, i) => (i * 7) % 64),
+      rms: Array.from({ length: AUDIO_WAVE_SLICES }, (_, i) => (i * 3) % 32),
+    };
+    const text = encodeWaveform(wave);
+    expect(text).toHaveLength(AUDIO_WAVE_SLICES * 3 + 2);
+    expect(decodeWaveform(text)).toEqual(wave);
+    expect(decodeWaveform('not a waveform')).toBeNull();
+    expect(decodeWaveform('AB.A.AB')).toBeNull();
   });
 
-  it('draw one closed, mirrored shape across the whole clip', () => {
-    const d = waveformPath([0, 63, 0]);
-    expect(d.startsWith('M0 ')).toBe(true);
-    expect(d.endsWith('Z')).toBe(true);
-    // The loudest slice reaches near the top and the bottom.
-    expect(d).toContain('L1 2.00');
-    expect(d).toContain('L1 98.00');
+  it('draw as an audio editor does: a band reaching up and down, and an RMS core inside it', () => {
+    const { peak, rms } = waveformPaths({ max: [0, 63, 0], min: [0, 63, 0], rms: [0, 20, 0] });
+    // One closed outline each, stepping slice by slice; silence keeps a hairline.
+    expect(peak.startsWith('M0 49.5H1')).toBe(true);
+    expect(peak.endsWith('Z')).toBe(true);
+    expect(peak).toContain('V1.0H2');
+    expect(peak).toContain('V99.0H1');
+    const core = (50 - (20 / 63) * 49).toFixed(1);
+    expect(rms).toContain(`V${core}H2`);
+    // The core never reaches past the band: an RMS above a slice's reach is cut to it.
+    expect(waveformPaths({ max: [10], min: [5], rms: [30] }).rms)
+      .toBe(waveformPaths({ max: [10], min: [5], rms: [0] }).peak);
   });
 
   it('reads a clock the way a player does', () => {
@@ -157,10 +177,10 @@ describe('waveform peaks', () => {
 
 describe('authored HTML', () => {
   it('exports every field and reads it back unchanged', () => {
-    const peaks = [0, 10, 63, 20];
+    const waveform = WAVE;
     const element = clip({
       display: 'icon', controls: false, autoplay: true, loop: true, start: 1.5, end: 4,
-      playbackRate: 0.75, color: '#ff3366', peaks,
+      playbackRate: 0.75, color: '#ff3366', waveform,
     });
     const html = slideToHtml(deckWith(element).slides[0], { w: 1920, h: 1080 });
     expect(html).toMatch(/data-element="audio"/);
@@ -168,28 +188,28 @@ describe('authored HTML', () => {
     expect(html).toMatch(/data-controls="false"/);
     expect(html).toMatch(/data-trim="1.5,4"/);
     expect(html).toMatch(/data-playback-rate="0.75"/);
-    expect(html).toMatch(new RegExp(`data-peaks="${encodePeaks(peaks)}"`));
+    expect(html).toContain(`data-waveform="${encodeWaveform(waveform)}"`);
     // The page can still play the file in a plain browser.
     expect(html).toMatch(/<audio data-element="none" controls/);
 
     const back = elementFromNode(node({
       dataset: {
         element: 'audio', src: element.src, display: 'icon', controls: 'false', autoplay: 'true', loop: 'true',
-        trim: '1.5,4', playbackRate: '0.75', color: '#ff3366', peaks: encodePeaks(peaks),
+        trim: '1.5,4', playbackRate: '0.75', color: '#ff3366', waveform: encodeWaveform(waveform),
       },
     }), 'sound', 2) as AudioEl;
     expect(back).toMatchObject({
       type: 'audio', src: element.src, display: 'icon', controls: false, autoplay: true, loop: true,
-      start: 1.5, end: 4, playbackRate: 0.75, color: '#ff3366', peaks,
+      start: 1.5, end: 4, playbackRate: 0.75, color: '#ff3366', waveform,
     });
   });
 
   it('stores nothing for what a plain page never says', () => {
     const html = slideToHtml(deckWith(clip()).slides[0], { w: 1920, h: 1080 });
-    expect(html).not.toMatch(/data-trim|data-playback-rate|data-peaks|data-autoplay|data-loop/);
+    expect(html).not.toMatch(/data-trim|data-playback-rate|data-waveform|data-autoplay|data-loop/);
     const back = elementFromNode(node({ dataset: { element: 'audio', src: 'assets/a.mp3' } }), 'a', 2) as AudioEl;
     expect(back).toMatchObject({ display: 'waveform', controls: true, autoplay: false, loop: false, start: 0, end: null });
-    expect(back.peaks).toBeUndefined();
+    expect(back.waveform).toBeUndefined();
     expect(back.playbackRate).toBeUndefined();
   });
 
@@ -205,7 +225,7 @@ describe('rendering', () => {
   const resolveSrc = (src: string) => `deck://${src}`;
 
   it('draws a waveform beside a play button, with the played part clipped by progress', () => {
-    const element = clip({ peaks: [0, 30, 63, 10], color: '#123456' });
+    const element = clip({ waveform: WAVE, color: '#123456' });
     const wrapper = renderElement(element, { resolveSrc, mediaPreload: 'metadata' });
     const body = wrapper.querySelector<HTMLElement>('.audio-body')!;
     expect(body.classList.contains('audio-show-waveform')).toBe(true);
@@ -217,7 +237,8 @@ describe('rendering', () => {
     expect(audio.getAttribute('src')).toBe('deck://assets/voice.1a2b3c4d.mp3');
     expect(body.querySelector('.audio-play')).not.toBeNull();
     expect(body.querySelectorAll('.audio-wave svg')).toHaveLength(2);
-    expect(body.querySelector('.audio-wave-played path')?.getAttribute('d')).toBe(waveformPath([0, 30, 63, 10]));
+    expect(body.querySelector('.audio-wave-played .audio-wave-peak')?.getAttribute('d')).toBe(waveformPaths(WAVE).peak);
+    expect(body.querySelector('.audio-wave-rest .audio-wave-rms')?.getAttribute('d')).toBe(waveformPaths(WAVE).rms);
     expect(body.style.getPropertyValue('--audio-accent')).toBe('#123456');
     expect(body.style.getPropertyValue('--audio-progress')).toBe('0');
   });
@@ -286,11 +307,11 @@ describe('asset bookkeeping', () => {
   });
 
   it('is listed in the Media tab as audio, and its file never counts as unused', () => {
-    const deck = deckWith(clip({ display: 'icon', playbackRate: 1.25, peaks: [1, 2, 3] }));
+    const deck = deckWith(clip({ display: 'icon', playbackRate: 1.25, waveform: WAVE }));
     const [item] = buildMediaIndex(deck);
     expect(item).toMatchObject({ kind: 'audio', src: clip().src });
     expect(assetPathsIn(deck)).toContain(clip().src);
     const reused = reuseElement(item, deck, { id: 'again', center: { x: 960, y: 540 } });
-    expect(reused).toMatchObject({ type: 'audio', display: 'icon', w: 720, h: 160, playbackRate: 1.25, peaks: [1, 2, 3] });
+    expect(reused).toMatchObject({ type: 'audio', display: 'icon', w: 720, h: 160, playbackRate: 1.25, waveform: WAVE });
   });
 });

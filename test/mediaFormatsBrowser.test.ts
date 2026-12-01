@@ -260,16 +260,16 @@ describe.skipIf(!electronBinary)('media formats in the browser', () => {
     const pasted = landed[landed.length - 1];
     expect(pasted.type).toBe('audio');
     expect(pasted.src).toMatch(fixture(name).src!);
-    const saved = await editor!.evaluate<{ display: string; controls: boolean; peaks: number; build: string | null }>(`(() => {
+    const saved = await editor!.evaluate<{ display: string; controls: boolean; slices: number; build: string | null }>(`(() => {
       const slide = window.store.get().deck.slides[0];
       const el = slide.elements.find((e) => e.id === ${JSON.stringify(pasted.id)});
       const entry = slide.timeline.find((t) => t.action.target === el.id);
       return {
-        display: el.display, controls: el.controls, peaks: el.peaks?.length ?? 0,
+        display: el.display, controls: el.controls, slices: el.waveform?.max.length ?? 0,
         build: entry ? entry.trigger.on + ':' + entry.action.type : null,
       };
     })()`);
-    expect(saved).toEqual({ display: 'waveform', controls: true, peaks: 240, build: 'click:play' });
+    expect(saved).toEqual({ display: 'waveform', controls: true, slices: 1000, build: 'click:play' });
     const painted = await eventually(
       async () => editor!.evaluate<Painted[]>(`${PAINT_READER}(["${pasted.id}"])`),
       'the pasted sound did not decode in the page',

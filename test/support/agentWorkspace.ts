@@ -212,7 +212,7 @@ export function agentFixtureDeck(): Deck {
           {
             id: 'details-sound', type: 'audio', x: 120, y: 560, w: 360, h: 100, src: 'assets/tone.mp3',
             display: 'icon', controls: false, loop: true, start: 0.5, end: 2.5, playbackRate: 1.5,
-            color: '#cc5533', peaks: [0, 20, 63, 40, 10],
+            color: '#cc5533', waveform: { max: [0, 20, 63, 40, 10], min: [0, 18, 60, 44, 9], rms: [0, 8, 30, 20, 4] },
           },
           { id: 'details-curve', type: 'shape', shape: 'line', x: 120, y: 800, w: 600, h: 4, control: null, stroke: '#333333' },
           // A rotated brace pointing to its own −y: its depth rides on a data attribute.

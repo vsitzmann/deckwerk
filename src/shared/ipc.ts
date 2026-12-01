@@ -1,3 +1,4 @@
+import type { Waveform } from './audio.js';
 import type { Deck } from './deck.js';
 import type { DeckHistoryDocument } from './deckHistory.js';
 import type { AgentContextDraft, AgentRequest, AgentResponse } from './agent.js';
@@ -369,8 +370,8 @@ export interface ImportedAsset {
   height: number | null;
   /** Seconds, for video and audio. */
   duration: number | null;
-  /** For audio: its waveform, as `AudioEl.peaks` stores it. */
-  peaks?: number[] | null;
+  /** For audio: its waveform, as `AudioEl.waveform` stores it. */
+  waveform?: Waveform | null;
 }
 
 /**
