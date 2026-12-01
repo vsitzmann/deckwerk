@@ -3,7 +3,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDeck, importAsset, originalAssetPath } from '../src/main/deckStore.js';
-import { probeMedia, videoCodec } from '../src/main/ffmpeg.js';
+import { getFfprobePath, probeMedia, run, videoCodec } from '../src/main/ffmpeg.js';
+import { AUDIO_PEAK_COUNT, AUDIO_PEAK_LEVELS } from '../src/shared/audio.js';
 import { classifyMediaName, originalDownloadName } from '../src/shared/media.js';
 import { MEDIA_FIXTURES, writeMediaFixtures } from './support/mediaFixtures.js';
 
@@ -105,6 +106,29 @@ describe('media import formats', () => {
     // The playable one is untouched, not re-encoded on the way past.
     expect(h264.src).toMatch(/\.mp4$/);
     expect(h264.src).not.toContain('.h264.');
+  }, 60_000);
+
+  it('measures a sound\'s length and waveform, and re-encodes what Safari cannot play', async () => {
+    const deckDir = join(root, 'deck-sound');
+    await createDeck(deckDir);
+
+    const mp3 = await importAsset(deckDir, files.get('voice.mp3')!);
+    expect(mp3).toMatchObject({ kind: 'audio', width: null, height: null });
+    expect(mp3.duration).toBeGreaterThan(0.4);
+    expect(mp3.duration).toBeLessThan(0.7);
+    // The tone swells from silence, so the waveform rises to its loudest at the end.
+    expect(mp3.peaks).toHaveLength(AUDIO_PEAK_COUNT);
+    expect(Math.max(...mp3.peaks!)).toBe(AUDIO_PEAK_LEVELS);
+    expect(mp3.peaks![5]).toBeLessThan(mp3.peaks![AUDIO_PEAK_COUNT - 20]);
+
+    const aiff = await importAsset(deckDir, files.get('mix.aiff')!);
+    expect(aiff.src).toMatch(/\.aac\.m4a$/);
+    expect(aiff.peaks).toHaveLength(AUDIO_PEAK_COUNT);
+    const codec = await run(getFfprobePath(), [
+      '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0',
+      join(deckDir, aiff.src),
+    ]);
+    expect(codec.stdout.trim()).toBe('aac');
   }, 60_000);
 
   it('substitutes a page-shaped box for a PDF, which nothing can probe', async () => {

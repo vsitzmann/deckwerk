@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { MediaInfo, TrimRequest } from '@shared/ipc.js';
+import { AUDIO_PEAK_COUNT, normalizePeaks } from '@shared/audio.js';
 
 /**
  * All ffmpeg/ffprobe use goes through here.
@@ -87,14 +88,40 @@ export async function transcodeToH264(
   output: string,
   onProgress?: (ratio: number | null) => void,
 ): Promise<void> {
+  await encodeWithProgress(input, output, [
+    '-c:v', 'libx264', '-crf', '20', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart',
+  ], onProgress);
+}
+
+/**
+ * Re-encode a sound Safari or Chromium cannot play (AIFF, Ogg, Opus, WMA) as
+ * AAC in an `.m4a`, which both play. Cover art and any other stream are left
+ * behind: the element is a sound.
+ */
+export async function transcodeToAac(
+  input: string,
+  output: string,
+  onProgress?: (ratio: number | null) => void,
+): Promise<void> {
+  await encodeWithProgress(input, output, [
+    '-vn', '-map', '0:a:0', '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart',
+  ], onProgress);
+}
+
+async function encodeWithProgress(
+  input: string,
+  output: string,
+  codecArgs: string[],
+  onProgress?: (ratio: number | null) => void,
+): Promise<void> {
   // Duration bounds the progress ratio; without it we can still report that
   // work is happening (null ratio → indeterminate spinner).
   const duration = onProgress ? (await probeMedia(input)).duration : null;
   await new Promise<void>((resolvePromise, reject) => {
     const child = spawn(getFfmpegPath(), [
       '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats', '-y', '-i', input,
-      '-c:v', 'libx264', '-crf', '20', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', output,
+      ...codecArgs, output,
     ]);
     let stderr = '';
     child.stdout.setEncoding('utf8');
@@ -117,6 +144,49 @@ export async function transcodeToH264(
     );
   });
 }
+
+/**
+ * The waveform of a sound file: the loudest sample in each of `count` equal
+ * slices of it, 0 to 1. The file is decoded to mono at a low rate and read as
+ * it streams, so a long recording costs no more memory than a short one.
+ * Null when it holds no sound ffmpeg can read.
+ */
+export async function audioPeaks(input: string, count = AUDIO_PEAK_COUNT): Promise<number[] | null> {
+  const duration = (await probeMedia(input)).duration;
+  if (!duration || duration <= 0) return null;
+  const rate = 4000;
+  const total = Math.max(count, Math.ceil(duration * rate));
+  const perSlice = total / count;
+  const peaks = new Array<number>(count).fill(0);
+  let sample = 0;
+  let carry: Buffer | null = null;
+  try {
+    await new Promise<void>((resolvePromise, reject) => {
+      const child = spawn(getFfmpegPath(), [
+        '-hide_banner', '-loglevel', 'error', '-i', input,
+        '-vn', '-ac', '1', '-ar', String(rate), '-f', 's16le', '-acodec', 'pcm_s16le', 'pipe:1',
+      ]);
+      child.stdout.on('data', (chunk: Buffer) => {
+        const bytes: Buffer = carry ? Buffer.concat([carry, chunk]) : chunk;
+        const whole = bytes.length - (bytes.length % 2);
+        for (let at = 0; at < whole; at += 2) {
+          const slice = Math.min(count - 1, Math.floor(sample / perSlice));
+          const level = Math.abs(bytes.readInt16LE(at)) / 32768;
+          if (level > peaks[slice]) peaks[slice] = level;
+          sample += 1;
+        }
+        carry = whole < bytes.length ? bytes.subarray(whole) : null;
+      });
+      child.stderr.resume();
+      child.on('error', reject);
+      child.on('close', (code) => (code === 0 ? resolvePromise() : reject(new Error(`ffmpeg exited ${code}`))));
+    });
+  } catch {
+    return null;
+  }
+  return normalizePeaks(peaks);
+}
+
 
 /**
  * Cut one frame of `input` at `seconds` to a JPEG at `output`.

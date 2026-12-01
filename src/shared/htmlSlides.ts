@@ -18,6 +18,7 @@ import { applyTableColumnWidths } from './paragraphs.js';
 import { normalizeHtmlLineHeights, normalizeStyleLineHeight } from './lineHeight.js';
 import { compareDataAttrs, compareFromDataset, syncLengthFromDataset } from './compare.js';
 import { mediaFragmentTrim, withoutFragment } from './mediaFragment.js';
+import { AUDIO_BOX, decodePeaks, encodePeaks } from './audio.js';
 import { layoutMaster, placeNewPlaceholders, syncSlideWithLayoutMaster, type FixedLayout } from './layoutMasters.js';
 import {
   cssMediaBorder,
@@ -1935,6 +1936,30 @@ function elementFromMeasured(
   // else rides on data attributes, because the page itself never enters the
   // measuring frame (the sanitizer strips frames, and nothing inside one is a
   // slide object anyway).
+  if (node.dataset.element === 'audio') {
+    const [start, end] = trimOf(node.dataset.trim, node.dataset.src ?? '');
+    const display = node.dataset.display === 'icon' ? 'icon' as const : 'waveform' as const;
+    // A sliver (a bare `<audio>` the measuring walk had to open up) takes the
+    // box a clip of its kind is born with, where it stood.
+    const sized = base.w >= 8 && base.h >= 8 ? {} : { w: AUDIO_BOX[display].w, h: AUDIO_BOX[display].h };
+    const peaks = decodePeaks(node.dataset.peaks);
+    return {
+      ...base,
+      ...sized,
+      type: 'audio',
+      src: withoutFragment(node.dataset.src ?? ''),
+      display,
+      controls: node.dataset.controls !== 'false',
+      autoplay: node.dataset.autoplay === 'true',
+      loop: node.dataset.loop === 'true',
+      start,
+      end,
+      ...playbackRateFrom(node.dataset.playbackRate),
+      ...(peaks ? { peaks } : {}),
+      ...(node.dataset.color ? { color: node.dataset.color } : {}),
+    };
+  }
+
   if (node.dataset.element === 'web') {
     return {
       ...base,
@@ -2411,6 +2436,22 @@ function elementToHtml(
           : `<div style="width:100%;height:100%;display:flex;align-items:center;justify-content:center;`
             + `font:24px system-ui,sans-serif;color:#667;background:#eef0f3;border:2px dashed #99a;box-sizing:border-box;">`
             + `web page: ${escape(element.title || element.src)}</div>`)
+        + '</div>';
+    case 'audio':
+      // The player draws the waveform or the icon; a page shows the browser's
+      // own player in the box instead, so the file can be listened to. The
+      // data attributes are the element: edit those.
+      return `  <div ${attrs} data-element="audio" data-src="${escape(element.src)}"`
+        + ` data-display="${element.display}"`
+        + ` data-controls="${element.controls}"`
+        + `${element.autoplay ? ' data-autoplay="true"' : ''}`
+        + `${element.loop ? ' data-loop="true"' : ''}`
+        + (element.start > 0 || element.end !== null ? ` data-trim="${element.start},${element.end ?? ''}"` : '')
+        + (element.playbackRate !== undefined ? ` data-playback-rate="${element.playbackRate}"` : '')
+        + attr('data-color', element.color ?? null)
+        + (element.peaks?.length ? ` data-peaks="${encodePeaks(element.peaks)}"` : '')
+        + ` ${styleAttr(position, inline)}>`
+        + notAnObject(`<audio controls preload="none" src="${escape(element.src)}" style="display:block;width:100%;"></audio>`)
         + '</div>';
     case 'code':
       return codeElementToHtml(element, attrs, styleAttr, position, inline, lineBuilds);

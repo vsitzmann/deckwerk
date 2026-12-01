@@ -816,6 +816,21 @@ export function measureSlides(doc: Document): MeasuredSlide[] {
     return result;
   };
 
+  const declareAudio = (node: HTMLElement): void => {
+    const audio = node as HTMLAudioElement;
+    node.dataset.element = 'audio';
+    node.dataset.src ??= audio.getAttribute('src') ?? audio.querySelector('source')?.getAttribute('src') ?? '';
+    node.dataset.controls ??= String(audio.hasAttribute('controls') || node.dataset.display !== 'icon');
+    if (audio.hasAttribute('loop')) node.dataset.loop ??= 'true';
+    if (audio.hasAttribute('autoplay')) node.dataset.autoplay ??= 'true';
+    // Without controls an `<audio>` lays out as nothing; its CSS box is where
+    // it goes, and a box it never sized is the one a new clip gets.
+    if (computed(node).display === 'none') node.style.display = 'block';
+    const box = node.getBoundingClientRect();
+    if (box.width < 8) node.style.width = '720px';
+    if (box.height < 8) node.style.height = '160px';
+  };
+
   const decideContent = (node: HTMLElement): boolean => {
     if (node.dataset.element === 'none') return false;
     // A styled equation wrapper (padding/background/accent border around one
@@ -829,6 +844,9 @@ export function measureSlides(doc: Document): MeasuredSlide[] {
     // through it, the accessible MathML tree and painted HTML tree become
     // separate slide objects and the equation is visibly duplicated.
     if (node.classList.contains('katex-display')) return true;
+    // A hand-written `<audio>` is a sound on the slide, as the exported
+    // `<div data-element="audio">` is; its attributes become the data ones.
+    if (!node.dataset.element && node.tagName.toLowerCase() === 'audio') declareAudio(node);
     // Any declared element — html, shape, image, video, unsupported — is one
     // object no matter what markup it carries inside.
     if (node.dataset.element) return true;

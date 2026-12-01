@@ -363,12 +363,14 @@ export interface DeckHistorySession {
 export interface ImportedAsset {
   /** Deck-relative path, e.g. "assets/demo.mp4". */
   src: string;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'audio';
   /** Natural dimensions in px; null when they could not be determined. */
   width: number | null;
   height: number | null;
-  /** Seconds, for video only. */
+  /** Seconds, for video and audio. */
   duration: number | null;
+  /** For audio: its waveform, as `AudioEl.peaks` stores it. */
+  peaks?: number[] | null;
 }
 
 /**

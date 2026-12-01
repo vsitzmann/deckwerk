@@ -25,6 +25,7 @@ import { makeId } from '@shared/geometry.js';
 import { codeLines } from '@shared/codeBlocks.js';
 import { pastedTableData } from '@shared/paragraphs.js';
 import { classifyMediaName } from '@shared/media.js';
+import { addAudioClip } from '@shared/audio.js';
 import type {
   DeckHistoryDocument,
 } from '@shared/deckHistory.js';
@@ -1662,9 +1663,10 @@ export async function pasteMediaFilesFromClipboard(
   return asset ? insertClipboardMedia(store, asset) : null;
 }
 
-/** The name to import a pasted file under: a video keeps its own name. */
+/** The name to import a pasted file under: a video or a sound keeps its own name. */
 function clipboardMediaName(file: { name: string; type: string }): string | null {
-  if (classifyMediaName(file.name) === 'video') return file.name;
+  const kind = classifyMediaName(file.name);
+  if (kind === 'video' || kind === 'audio') return file.name;
   return clipboardImageName(file);
 }
 
@@ -1693,6 +1695,14 @@ function insertClipboardMedia(
   asset: Extract<ClipboardReadResult, { kind: 'external-image' }>['asset'],
 ): { kind: 'elements'; count: number } {
   const id = makeId(asset.kind);
+  if (asset.kind === 'audio') {
+    store.commit((deck) => {
+      const slide = deck.slides[store.get().slideIndex];
+      if (slide) addAudioClip(deck, slide, { id, src: asset.src, peaks: asset.peaks });
+    }, { label: 'Paste sound' });
+    store.select([id]);
+    return { kind: 'elements', count: 1 };
+  }
   store.commit((deck) => {
     const slide = deck.slides[store.get().slideIndex];
     if (!slide) return;

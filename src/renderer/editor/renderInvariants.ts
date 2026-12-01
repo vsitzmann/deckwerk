@@ -241,6 +241,18 @@ function normalize(node: HTMLElement): HTMLElement {
   for (const svg of clone.querySelectorAll('svg')) {
     if (svg.querySelector('filter')) svg.remove();
   }
+  // A sound's playback state (progress, the button's icon, the clock) is the
+  // `<audio>` drawing itself as it plays, and its waveform may still be on its
+  // way from the file: neither is the model's to decide.
+  for (const body of clone.querySelectorAll<HTMLElement>('.audio-body')) {
+    body.classList.remove('audio-playing', 'audio-started');
+    body.style.removeProperty('--audio-progress');
+    for (const live of body.querySelectorAll('.audio-wave, .audio-play, .audio-clock')) {
+      live.replaceChildren();
+      live.removeAttribute('aria-label');
+      live.removeAttribute('data-peaks-key');
+    }
+  }
   const autoFitting = clone.dataset.autoFit === 'true';
   const walk = (el: Element): void => {
     if (autoFitting && el.classList.contains('text-content')) {

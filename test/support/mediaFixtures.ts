@@ -27,6 +27,8 @@ const FIXTURE_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'fixture
 
 /** A 64×48 test pattern, small enough that a full matrix encodes in a second. */
 const SOURCE = ['-f', 'lavfi', '-i', 'testsrc2=size=64x48:rate=10'];
+/** Half a second of a swelling tone, for the sound formats. */
+const SOUND = ['-f', 'lavfi', '-i', "aevalsrc='0.8*sin(2*PI*440*t)*t*2':s=48000:d=0.5"];
 
 export interface MediaFixture {
   /** File name as it would arrive from a drop or a clipboard paste. */
@@ -34,7 +36,7 @@ export interface MediaFixture {
   /** MIME type the OS puts on the DataTransfer item, for drop/paste tests. */
   mime: string;
   /** What `classifyMediaName` must say about it. */
-  kind: 'image' | 'video' | null;
+  kind: 'image' | 'video' | 'audio' | null;
   /**
    * Pattern the deck-relative src must match after import, or null when the
    * importer is expected to refuse the file outright.
@@ -48,6 +50,8 @@ export interface MediaFixture {
   why: string;
   /** How to produce it; absent means "committed fixture, copied in". */
   encode?: string[];
+  /** Encoded from the tone rather than the test pattern. */
+  sound?: boolean;
 }
 
 export const MEDIA_FIXTURES: readonly MediaFixture[] = [
@@ -242,6 +246,76 @@ export const MEDIA_FIXTURES: readonly MediaFixture[] = [
     encode: ['-t', '0.5', '-c:v', 'mpeg4'],
   },
 
+  // --- sound played as it is ---
+  {
+    name: 'voice.mp3',
+    mime: 'audio/mpeg',
+    kind: 'audio',
+    src: /^assets\/voice\.[0-9a-f]{8}\.mp3$/,
+    converted: false,
+    sized: false,
+    why: 'What a recorder, a podcast or a download hands over.',
+    sound: true,
+    encode: ['-c:a', 'libmp3lame', '-b:a', '64k'],
+  },
+  {
+    name: 'result.wav',
+    mime: 'audio/wav',
+    kind: 'audio',
+    src: /^assets\/result\.[0-9a-f]{8}\.wav$/,
+    converted: false,
+    sized: false,
+    why: 'What a model writes its audio out as (scipy, soundfile, torchaudio).',
+    sound: true,
+    encode: ['-c:a', 'pcm_s16le'],
+  },
+  {
+    name: 'memo.m4a',
+    mime: 'audio/mp4',
+    kind: 'audio',
+    src: /^assets\/memo\.[0-9a-f]{8}\.m4a$/,
+    converted: false,
+    sized: false,
+    why: 'AAC, as Voice Memos and iPhone recordings are.',
+    sound: true,
+    encode: ['-c:a', 'aac', '-b:a', '64k'],
+  },
+  {
+    name: 'take.flac',
+    mime: 'audio/flac',
+    kind: 'audio',
+    src: /^assets\/take\.[0-9a-f]{8}\.flac$/,
+    converted: false,
+    sized: false,
+    why: 'Lossless, and played natively by Chromium and Safari alike.',
+    sound: true,
+    encode: ['-c:a', 'flac'],
+  },
+
+  // --- sound that must be re-encoded ---
+  {
+    name: 'mix.aiff',
+    mime: 'audio/aiff',
+    kind: 'audio',
+    src: /^assets\/mix\.[0-9a-f]{8}\.aac\.m4a$/,
+    converted: true,
+    sized: false,
+    why: 'What Logic and GarageBand bounce to; Chromium cannot play AIFF.',
+    sound: true,
+    encode: ['-c:a', 'pcm_s16be'],
+  },
+  {
+    name: 'sample.ogg',
+    mime: 'audio/ogg',
+    kind: 'audio',
+    src: /^assets\/sample\.[0-9a-f]{8}\.aac\.m4a$/,
+    converted: true,
+    sized: false,
+    why: 'Datasets ship Ogg Vorbis, which Safari, where talks are given, cannot play.',
+    sound: true,
+    encode: ['-c:a', 'libvorbis'],
+  },
+
   // --- refused ---
   {
     name: 'scan.tiff',
@@ -314,7 +388,7 @@ export async function writeMediaFixtures(
 async function writeFixture(entry: MediaFixture, path: string): Promise<void> {
   if (entry.encode) {
     await execFileAsync(getFfmpegPath(), [
-      '-hide_banner', '-loglevel', 'error', '-y', ...SOURCE, ...entry.encode, path,
+      '-hide_banner', '-loglevel', 'error', '-y', ...(entry.sound ? SOUND : SOURCE), ...entry.encode, path,
     ]);
     return;
   }

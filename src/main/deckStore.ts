@@ -5,12 +5,14 @@ import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { type Deck, emptyDeck, parseDeck } from '@shared/deck.js';
 import type { ImportedAsset } from '@shared/ipc.js';
 import {
-  capAssetStem, classifyMediaName, CONVERTED_IMAGE_EXTS, importedAssetName, importedVideoExtension, originalAssetCandidates,
+  capAssetStem, classifyMediaName, CONVERTED_IMAGE_EXTS, WEB_SAFE_AUDIO_EXTS, importedAssetName, importedVideoExtension, originalAssetCandidates,
 } from '@shared/media.js';
 import { serializeSpeakerNotes, SPEAKER_NOTES_FILE } from '@shared/speakerNotes.js';
 import { HISTORY_FILES } from '@shared/editHistory.js';
 import { VERSIONS_DIR } from './deckVersions.js';
-import { convertImageToPng, isWebSafeCodec, probeMedia, transcodeToH264, videoCodec } from './ffmpeg.js';
+import {
+  audioPeaks, convertImageToPng, isWebSafeCodec, probeMedia, transcodeToAac, transcodeToH264, videoCodec,
+} from './ffmpeg.js';
 import { needsFastStart, writeFastStart } from './mp4FastStart.js';
 import { copyFileStreamed } from './copyFileStreamed.js';
 import { convertHeicToPng } from './heic.js';
@@ -238,7 +240,7 @@ export async function saveTheme(
   await writeFile(join(dir, theme), css, 'utf8');
 }
 
-export function classifyMedia(path: string): 'image' | 'video' | null {
+export function classifyMedia(path: string): 'image' | 'video' | 'audio' | null {
   return classifyMediaName(path);
 }
 
@@ -312,7 +314,30 @@ export async function importAsset(
       finalName = relocated;
     }
   }
+  // AIFF out of Logic, an Ogg from a dataset: neither plays everywhere a
+  // talk is given, so they go in as AAC, the original kept beside it.
+  if (kind === 'audio' && !WEB_SAFE_AUDIO_EXTS.has(ext)) {
+    const converted = importedAssetName.aac(stem, hash);
+    const convertedPath = join(assetsDir, converted);
+    if (!(await hasContent(convertedPath))) {
+      await produceAtomically(convertedPath, (tmp) => transcodeToAac(dest, tmp, onProgress));
+    }
+    finalName = converted;
+  }
   const finalPath = join(assetsDir, finalName);
+
+  if (kind === 'audio') {
+    onProgress?.(null);
+    const info = await probeMedia(finalPath);
+    return {
+      src: `${ASSETS_DIR}/${finalName}`,
+      kind,
+      width: null,
+      height: null,
+      duration: info.duration,
+      peaks: await audioPeaks(finalPath),
+    };
+  }
 
   const info = await probeMedia(finalPath);
   const fallback = ext === '.pdf' ? { width: 1400, height: 1000 } : { width: null, height: null };

@@ -275,6 +275,40 @@ export function capabilities(): Capability[] {
       ],
     },
     {
+      id: 'audio',
+      what: 'Sound clips: a waveform with a play button, or a Keynote/PowerPoint-style speaker icon.',
+      when: 'A voice, music, a sonified signal, an audio result to play to the room.',
+      notes: [
+        'Import the file first (`asset import`); mp3, wav, m4a, flac play as they are, AIFF/Ogg/Opus/WMA are re-encoded to AAC.',
+        'In HTML it is `<div data-element="audio" data-src="assets/…" data-display="waveform|icon" data-controls="true">` with its box in the style, like any object. A bare `<audio src controls>` with a box works too.',
+        'display "waveform" (default) draws the clip’s waveform with a play button beside it; the played part fills in with `color`. "icon" is a speaker icon; while presenting it gets a small control bar, or is hidden altogether when controls is false.',
+        'controls (default true) lets the presenter play, pause and seek it by hand; clicks on it never advance the slide.',
+        'A clip plays from a build: add `{trigger: click, action: play}` (the editor adds one for every sound it imports), or set autoplay: true to start when the slide appears. Leaving the slide stops it; stepping back onto a slide never plays a sound.',
+        'start/end trim it non-destructively and loop honours them; playbackRate (data-playback-rate) changes speed, keeping the pitch. A `mediaEnd` build on the clip waits for it to finish.',
+        'peaks (data-peaks) is the measured waveform, written by the importer; leave it alone. Without it the waveform is measured from the file when shown.',
+      ],
+      elements: [
+        text('cap-audio-title', 'A sound, played on a click', TITLE, { class: ['role-title'] }),
+        {
+          id: 'cap-audio', type: 'audio', x: 600, y: 420, w: 720, h: 160, rot: 0, z: 2,
+          opacity: 1, class: [], style: {}, src: 'assets/tone.mp3', display: 'waveform',
+          controls: true, autoplay: false, loop: false, start: 0, end: null, color: '#3d7de0',
+        },
+        {
+          id: 'cap-audio-icon', type: 'audio', x: 900, y: 680, w: 120, h: 120, rot: 0, z: 3,
+          opacity: 1, class: [], style: {}, src: 'assets/tone.mp3', display: 'icon',
+          controls: true, autoplay: false, loop: false, start: 0, end: null, playbackRate: 1.5,
+        },
+      ],
+      timeline: [
+        {
+          id: 'cap-audio-t1',
+          trigger: { on: 'click', ref: null, delay: 0 },
+          action: { type: 'play', target: 'cap-audio', value: null },
+        },
+      ],
+    },
+    {
       id: 'video-compare',
       what: 'Videos that play in sync, with a shared scrubber, and a before/after wipe.',
       when: 'Real vs. simulated, before vs. after: two clips (or stills) the audience must compare frame for frame.',

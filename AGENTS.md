@@ -302,6 +302,16 @@ turns into, not a list of things to opt into.
   `data-trim` lands as `src: "x.mp4"`, `start: 15`, `end: 20`. A clip's
   speed is `data-playback-rate="2"` (`playbackRate` in `deck.json`; absent
   means normal speed), so don't re-encode a clip just to speed it up.
+- **Sound** — `<div data-element="audio" data-src="assets/voice.mp3"
+  data-display="waveform">` with its box in the style (a bare `<audio src
+  controls>` with a box works too). `data-display="icon"` shows a speaker
+  icon instead of the waveform, as Keynote and PowerPoint do;
+  `data-controls="false"` takes away the presenter's play button (an icon is
+  then hidden while presenting). It plays from a build — give it a `play`
+  entry on a click (`data-build` on it, or the timeline block), or
+  `data-autoplay="true"` — and stops when the slide is left. `data-trim`,
+  `data-loop` and `data-playback-rate` work as on a video. Leave
+  `data-peaks` (the measured waveform) as exported.
 - **Crops** — `object-fit: cover/contain` with an `object-position` that is
   not the default is a crop, and it is measured into the deck's own
   `sourceBox`, so the framing you chose is what the crop tool picks up when
@@ -965,7 +975,11 @@ slide-agent asset import ~/talks/millivid ~/Downloads/teaser.mov
 ```
 
 It returns deck-relative `src` paths ready to drop into an element. One
-unsupported file does not lose the rest of a batch — check `failures`.
+unsupported file does not lose the rest of a batch — check `failures`. Sound
+files import the same way (mp3, wav, m4a, flac as they are; AIFF, Ogg, Opus
+and WMA re-encoded to AAC, which Safari and Chromium both play); each comes
+back with its duration and a `markup` line to paste, whose `data-peaks` is the
+measured waveform.
 
 Research, figure extraction and citation lookup are yours, not the editor's. A
 reference is an ordinary text element ("SIREN, Sitzmann et al."); there is no

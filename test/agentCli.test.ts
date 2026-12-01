@@ -724,6 +724,18 @@ describe('slide-agent CLI', { timeout: 60_000 }, () => {
       expect(json.failures[0].message).toMatch(/Unsupported media type/);
     }, 60_000);
 
+    it('imports a sound with its length and a markup line carrying its waveform', async () => {
+      const mp3 = join(dir, 'voice.mp3');
+      await copyFile(join(process.cwd(), 'test', 'fixtures', 'media', 'tone.mp3'), mp3);
+      const { code, json } = await parsed('asset', 'import', dir, mp3);
+      expect(code).toBe(EXIT_OK);
+      const [asset] = json.assets;
+      expect(asset).toMatchObject({ kind: 'audio', width: null, height: null });
+      expect(asset.duration).toBeCloseTo(3, 0);
+      expect(asset.peaks).toBeUndefined();
+      expect(asset.markup).toMatch(new RegExp(`^<div data-element="audio" data-src="${asset.src}" data-peaks="[A-Za-z0-9_-]{240}"`));
+    }, 60_000);
+
     it('keeps a web-safe video as-is and transcodes one the browser cannot play', async () => {
       const playable = join(dir, 'clip.mp4');
       await copyFile(join(fixtures, 'testclip.mp4'), playable);

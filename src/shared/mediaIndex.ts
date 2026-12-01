@@ -1,5 +1,6 @@
 import type { Deck, Slide, SlideElement } from './deck.js';
 import { isPendingSrc } from './media.js';
+import { AUDIO_BOX, newAudioFields } from './audio.js';
 
 /**
  * The deck's media as a first-class list: every image, video and web page
@@ -16,11 +17,12 @@ import { isPendingSrc } from './media.js';
  * picture missing from somebody's talk.
  */
 
-export type MediaKind = 'image' | 'video' | 'web';
+export type MediaKind = 'image' | 'video' | 'audio' | 'web';
 
 export const MEDIA_KIND_LABELS: Record<MediaKind, string> = {
   image: 'Image',
   video: 'Video',
+  audio: 'Audio',
   web: 'Web page',
 };
 
@@ -59,6 +61,7 @@ export function assetFileName(src: string): string {
 function kindOf(el: SlideElement): MediaKind | null {
   if (el.type === 'image') return 'image';
   if (el.type === 'video') return 'video';
+  if (el.type === 'audio') return 'audio';
   if (el.type === 'web') return 'web';
   return null;
 }
@@ -142,7 +145,7 @@ function collectSourceAssets(source: string, into: Set<string>): void {
 function collectSlideAssets(slide: Pick<Slide, 'background' | 'elements'>, into: Set<string>): void {
   if (slide.background.image) into.add(slide.background.image);
   for (const el of slide.elements) {
-    if (el.type === 'image' || el.type === 'video' || el.type === 'web') into.add(el.src);
+    if (el.type === 'image' || el.type === 'video' || el.type === 'web' || el.type === 'audio') into.add(el.src);
     if ((el.type === 'video' || el.type === 'web') && el.poster) into.add(el.poster);
     if (el.type === 'html') {
       collectSourceAssets(el.html, into);
@@ -372,6 +375,26 @@ export function reuseElement(item: MediaItem, deck: Deck, options: ReuseOptions)
   const share = options.maxShare ?? 0.6;
   let w: number;
   let h: number;
+  if (item.kind === 'audio') {
+    // A sound has no picture to size it by: the box the deck already shows it in.
+    const audio = sample?.type === 'audio' ? sample : null;
+    const box = audio ? { w: audio.w, h: audio.h } : AUDIO_BOX.waveform;
+    const at = {
+      x: Math.round(Math.min(Math.max(0, options.center.x - box.w / 2), Math.max(0, canvas.w - box.w))),
+      y: Math.round(Math.min(Math.max(0, options.center.y - box.h / 2), Math.max(0, canvas.h - box.h))),
+    };
+    return {
+      id: options.id, x: at.x, y: at.y, w: box.w, h: box.h, rot: 0, z: 0, opacity: 1, class: [], style: {},
+      src: item.src,
+      ...newAudioFields(audio?.peaks),
+      ...(audio ? {
+        display: audio.display, controls: audio.controls, autoplay: audio.autoplay, loop: audio.loop,
+        start: audio.start, end: audio.end,
+        ...(audio.playbackRate !== undefined ? { playbackRate: audio.playbackRate } : {}),
+        ...(audio.color ? { color: audio.color } : {}),
+      } : {}),
+    };
+  }
   if (item.kind === 'web') {
     const box = sample ? { w: sample.w, h: sample.h } : { w: canvas.w * 0.8, h: canvas.h * 0.8 };
     const scale = Math.min(1, canvas.w / box.w, canvas.h / box.h);
