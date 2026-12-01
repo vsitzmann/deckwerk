@@ -69,7 +69,7 @@ const TRIGGER_CHOICES: Array<{
   { value: 'click', label: 'On click', title: 'Waits for a click', sentence: 'Waits for your click', short: '' },
   { value: 'afterPrev', label: 'After previous', title: 'Starts when the build before it has finished', sentence: 'Starts when the build before it has finished', short: 'after' },
   { value: 'withPrev', label: 'With previous', title: 'Starts at the same moment as the build before it', sentence: 'Starts together with the build before it', short: 'with' },
-  { value: 'mediaEnd', label: 'After video ends', title: 'Starts when the video the build before it plays has ended', sentence: 'Starts when the video before it has played to its end', short: 'after video' },
+  { value: 'mediaEnd', label: 'After it ends', title: 'Starts when the video or sound the build before it plays has ended', sentence: 'Starts when the clip before it has played to its end', short: 'after clip' },
 ];
 
 /** Every effect the menu can offer, under the heading it is grouped by and saying what it does. */
@@ -89,11 +89,11 @@ const EFFECT_LABELS: Record<string, { group: string; label: string; short: strin
   pop: { group: 'Emphasis', label: 'Pop — a quick bump in size', short: 'Pop' },
   'terms:appear': { group: 'Equation', label: 'Build terms — one marked term per click', short: 'Build terms' },
   'terms:color': { group: 'Equation', label: 'Colour terms — tints the marked terms', short: 'Colour terms' },
-  play: { group: 'Video', label: 'Play — starts the video', short: 'Play' },
-  pause: { group: 'Video', label: 'Pause — stops the video', short: 'Pause' },
+  play: { group: 'Media', label: 'Play — starts the clip', short: 'Play' },
+  pause: { group: 'Media', label: 'Pause — stops the clip', short: 'Pause' },
   ...CODE_EFFECT_LABELS,
 };
-const EFFECT_GROUPS = ['Code lines', 'Appear', 'Disappear', 'Emphasis', 'Equation', 'Video'];
+const EFFECT_GROUPS = ['Code lines', 'Appear', 'Disappear', 'Emphasis', 'Equation', 'Media'];
 
 /** The effect menu's value for an entry: what it does and how. */
 function effectValue(entry: TimelineEntry, slide: Slide): string {
@@ -354,7 +354,7 @@ export class TimelinePanel {
       const hint = document.createElement('p');
       hint.className = 'insp-hint';
       hint.textContent =
-        'No build steps. Everything is visible when the slide appears, and videos with autoplay start immediately.';
+        'No build steps. Everything is visible when the slide appears, and clips with autoplay start immediately.';
       stepsSection.appendChild(hint);
       return;
     }
@@ -1019,13 +1019,13 @@ export class TimelinePanel {
     // The trigger is a strip because there are four choices and they are
     // compared, not browsed. A hidden <select> carries the value for keyboard
     // users and the tests; the buttons are its face.
-    // "After video ends" only means something when the build before this
-    // one plays a video; anywhere else it is not offered.
+    // "After it ends" only means something when the build before this one
+    // plays a video or a sound; anywhere else it is not offered.
     const index = slide.timeline.findIndex((e) => e.id === entry.id);
     const previous = index > 0 ? slide.timeline[index - 1] : undefined;
     const previousPlaysVideo = previous !== undefined
       && (previous.action.type === 'play' || previous.action.type === 'appear')
-      && elements.find((el) => el.id === previous.action.target)?.type === 'video';
+      && ['video', 'audio'].includes(elements.find((el) => el.id === previous.action.target)?.type ?? '');
     const choices = TRIGGER_CHOICES.filter((choice) =>
       choice.value !== 'mediaEnd' || previousPlaysVideo || entry.trigger.on === 'mediaEnd');
     const trigger = document.createElement('select');

@@ -129,6 +129,7 @@ export function describeElement(el: SlideElement): string {
     }
     case 'image':
     case 'video':
+    case 'audio':
       return `${el.type}: ${el.src.split('/').pop()}`;
     case 'web':
       return `web page: ${el.title || el.src.split('/').pop()}`;

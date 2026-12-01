@@ -63,7 +63,7 @@ export interface ShellDeps {
    * through a save panel ("Download original…"), the web hands it to the
    * browser's downloads ("Download original"), so each shell names its row.
    */
-  downloadOriginal?: { label: string; run: (element: ImageElement | VideoElement) => void };
+  downloadOriginal?: { label: string; run: (element: { src: string }) => void };
   /**
    * Undo/redo overrides. The Electron shell uses the store's snapshot stacks;
    * the collab shell substitutes op-based selective undo, because restoring a
@@ -586,12 +586,12 @@ export function makeContextActions(
           }, { label: 'Mask shape' }),
         });
       }
-      if (el.type === 'video') {
+      if (el.type === 'video' || el.type === 'audio') {
         items.push({
           label: canvas.isPlaying(el.id) ? 'Pause' : 'Play',
           action: () => void canvas.toggleVideo(el.id),
         });
-        if (openTrim) {
+        if (openTrim && el.type === 'video') {
           items.push({ label: 'Edit w/ ffmpeg…', action: () => openTrim(el) });
         }
       }
@@ -612,7 +612,7 @@ export function makeContextActions(
       }
       // One file at a time, and only once it is one: a drop still uploading
       // has no bytes on the host yet.
-      if ((el.type === 'image' || el.type === 'video') && downloadOriginal && sel === 1 && !isPendingSrc(el.src)) {
+      if ((el.type === 'image' || el.type === 'video' || el.type === 'audio') && downloadOriginal && sel === 1 && !isPendingSrc(el.src)) {
         items.push({ label: downloadOriginal.label, action: () => downloadOriginal.run(el) });
       }
       if (el.type === 'text' && sel === 1) {

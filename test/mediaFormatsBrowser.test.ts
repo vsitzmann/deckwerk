@@ -51,6 +51,8 @@ const DROPPED = [
   'clip.mp4',
   'clip.webm',
   'screen.mov',
+  'voice.mp3',
+  'mix.aiff',
   'notes.txt',
 ] as const;
 
@@ -181,7 +183,8 @@ describe.skipIf(!electronBinary)('media formats in the browser', () => {
     expect(painted.map((value) => value.tag)).toEqual(
       media.map((name) => {
         if (name.endsWith('.pdf')) return 'embed';
-        return fixture(name).kind === 'video' ? 'video' : 'img';
+        const kind = fixture(name).kind;
+        return kind === 'video' || kind === 'audio' ? kind : 'img';
       }),
     );
     // Converted formats are re-encoded, so their decoded size is the source's,
@@ -236,6 +239,45 @@ describe.skipIf(!electronBinary)('media formats in the browser', () => {
       expect(painted[0].detail, `decoded size of pasted ${name}`).toBe('64x48');
     }
   }, 300_000);
+
+  it('pastes a sound file copied in the file manager, with a build that plays it', async () => {
+    const name = 'voice.mp3';
+    const before = (await editor!.evaluate<Landed[]>(READ_MEDIA)).length;
+    const bytes = (await readFile((await writeMediaFixtures(join(workDir, 'pasted'), [name])).get(name)!)).toString('base64');
+    await editor!.evaluate(`(() => {
+      const decode = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+      const transfer = new DataTransfer();
+      transfer.items.add(new File([decode(${JSON.stringify(bytes)})], ${JSON.stringify(name)}, { type: 'audio/mpeg' }));
+      document.body.focus();
+      window.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }));
+    })()`);
+    const landed = await eventually(
+      async () => editor!.evaluate<Landed[]>(READ_MEDIA),
+      'pasting a sound created no element',
+      (els) => els.length === before + 1 && els.every((el) => !el.src.startsWith('pending:')),
+      60_000,
+    );
+    const pasted = landed[landed.length - 1];
+    expect(pasted.type).toBe('audio');
+    expect(pasted.src).toMatch(fixture(name).src!);
+    const saved = await editor!.evaluate<{ display: string; controls: boolean; slices: number; build: string | null }>(`(() => {
+      const slide = window.store.get().deck.slides[0];
+      const el = slide.elements.find((e) => e.id === ${JSON.stringify(pasted.id)});
+      const entry = slide.timeline.find((t) => t.action.target === el.id);
+      return {
+        display: el.display, controls: el.controls, slices: el.waveform?.max.length ?? 0,
+        build: entry ? entry.trigger.on + ':' + entry.action.type : null,
+      };
+    })()`);
+    expect(saved).toEqual({ display: 'waveform', controls: true, slices: 1000, build: 'click:play' });
+    const painted = await eventually(
+      async () => editor!.evaluate<Painted[]>(`${PAINT_READER}(["${pasted.id}"])`),
+      'the pasted sound did not decode in the page',
+      ([value]) => value.ok,
+      30_000,
+    );
+    expect(painted[0].tag).toBe('audio');
+  }, 120_000);
 });
 
 describe.skipIf(electronBinary)('media formats in the browser (skipped)', () => {
