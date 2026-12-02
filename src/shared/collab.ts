@@ -140,6 +140,7 @@ export const RemoteCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('prev') }),
   z.object({ type: z.literal('toggleBlank') }),
   z.object({ type: z.literal('goTo'), slide: z.number().int().nonnegative() }),
+  z.object({ type: z.literal('resetTimer') }),
 ]);
 
 /** Where the show is, for the remote's view of it (PresentationState in ipc.ts). */
