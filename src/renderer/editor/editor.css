@@ -470,6 +470,96 @@ body.panel-resizing iframe { pointer-events: none; }
 .light-table-card.drop-before .light-table-thumb { box-shadow: -4px 0 0 var(--accent), 0 0 0 1px var(--line); }
 .light-table-card.drop-after .light-table-thumb { box-shadow: 4px 0 0 var(--accent), 0 0 0 1px var(--line); }
 
+/* Search (searchDialog.ts, DeckWerk menu → Search…): a field, the matching
+   slides as snippet rows, and a collapsible grid of their previews drawn
+   with the light table's cards. */
+.workflow-dialog.search-dialog {
+  width: min(860px, calc(100vw - 48px));
+  max-height: calc(100vh - 56px);
+  overflow: hidden;
+}
+.search-dialog-input { width: 100%; box-sizing: border-box; flex: none; }
+.search-dialog-summary { flex: none; margin: 0; color: var(--muted); font-size: 12px; }
+.search-dialog-list {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 32vh;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.search-dialog-list:empty { display: none; }
+.search-dialog-row {
+  display: flex;
+  width: 100%;
+  align-items: baseline;
+  gap: 10px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.search-dialog-row:hover,
+.search-dialog-row:focus-visible { background: var(--accent-soft); }
+.search-dialog-number {
+  flex: none;
+  min-width: 2.5em;
+  color: var(--muted);
+  font: 11px var(--mono);
+  text-align: right;
+}
+.search-dialog-snippet { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-dialog-snippet mark {
+  padding: 0 1px;
+  background: var(--accent-soft);
+  color: var(--accent-text, var(--accent));
+  font-weight: 600;
+}
+.search-dialog-meta { flex: none; color: var(--muted); font: 11px var(--mono); }
+.search-dialog-previews {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+}
+.search-dialog-previews.collapsed { flex: none; }
+.search-dialog-toggle {
+  display: inline-flex;
+  align-self: flex-start;
+  align-items: center;
+  gap: 6px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: 600 10px var(--mono);
+  text-transform: uppercase;
+  letter-spacing: .08em;
+  cursor: pointer;
+}
+.search-dialog-toggle:hover { color: var(--text); }
+.search-dialog-chevron { transition: transform .12s ease; }
+.search-dialog-previews.collapsed .search-dialog-chevron { transform: rotate(-90deg); }
+.search-dialog-grid {
+  display: grid;
+  min-height: 0;
+  grid-template-columns: repeat(auto-fill, minmax(176px, 1fr));
+  gap: 16px 14px;
+  align-content: start;
+  justify-items: center;
+  padding: 4px 4px 8px;
+  overflow-y: auto;
+}
+.search-dialog-previews.collapsed .search-dialog-grid { display: none; }
+.search-dialog-more { grid-column: 1 / -1; margin: 0; }
+
 .zoom-controls .rulers-toggle.active {
   background: var(--accent-soft);
   color: var(--accent);
