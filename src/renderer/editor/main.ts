@@ -24,6 +24,7 @@ import {
 import { AgentBridge, type HtmlSyncOutcome } from './agentBridge.js';
 import { AgentPanel } from './agentPanel.js';
 import { createDeckWerkButton } from './aboutDialog.js';
+import { showSearchDialog } from './searchDialog.js';
 import { installUpdates } from './updateDialog.js';
 import { trackPreviewFrameRecovery } from '../player/previewFrameRecovery.js';
 import { CANVAS_NOTICE_EVENT, EditorCanvas } from './canvas.js';
@@ -627,6 +628,7 @@ function buildToolbar(): void {
     createDeckWerkButton({
       askAgentPrompt: () => window.api.tutorialPrompt(),
       onStatus: setStatusMessage,
+      onSearch: () => showSearchDialog(store),
     }),
     deckNameLabel,
     resetTutorialButton,
