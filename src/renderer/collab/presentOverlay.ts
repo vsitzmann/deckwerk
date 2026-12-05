@@ -19,6 +19,14 @@
  * View, filling the laptop's own screen (or the editor's, when the screens do
  * not say which is the laptop's) — automatically, for plain Present too, as
  * the desktop app does (presentScreens.ts decides which is which).
+ *
+ * Unless the window manager will not let the browser choose. Tiling Wayland
+ * compositors (Hyprland, as on Omarchy) fullscreen the window on the screen it
+ * is already on, whatever screen Chrome asked for, and drop that fullscreen a
+ * moment later; a pop-up opened over a fullscreen window there takes the
+ * fullscreen for itself. So the show ended before it began. When the fullscreen
+ * lands on the wrong screen, Present leaves it and falls back to one-screen
+ * Speaker View: the audience in a window of its own, to move to the projector.
  */
 
 import type { Deck } from '@shared/deck.js';
@@ -28,6 +36,7 @@ import {
   decideAfterScreenDetails,
   mayUseSecondScreen,
   planForPermission,
+  sameScreen,
   speakerWindowFeatures,
   type ScreenArea,
   type ScreenDetailsLike,
@@ -74,6 +83,16 @@ export const PRESENT_ASKING_FOR_SCREENS = 'To present on the other screen, allow
 export const PRESENT_SCREENS_ALLOWED = 'Window management allowed — press Present again to show the slides on the other screen.';
 export const PRESENT_SCREENS_REFUSED = 'Window management was not allowed, so Present uses this screen — press Present again to start.';
 export const PRESENT_ON_THIS_SCREEN = 'Presenting on this screen — allow window management for this site to use the other screen.';
+export const PRESENT_SPEAKER_VIEW_HERE = 'Speaker View is here — move the new window to the projector and press F for fullscreen.';
+export const PRESENT_WINDOW_NOT_PLACED = 'This desktop keeps windows where it puts them, so the slides could not go to the other screen by themselves. '
+  + 'Speaker View is here — move the new window to the projector and press F for fullscreen.';
+/**
+ * How long a fullscreen sent to another screen may take to show up there
+ * before Present decides the window manager kept it here. Chrome reports the
+ * new screen together with the fullscreen; this is a margin, and short enough
+ * that the one pop-up the click still allows is still allowed.
+ */
+const LANDING_GRACE_MS = 250;
 let seedProvider: (() => PresentSeed) | null = null;
 /**
  * The pop-up that is the presentation's other surface — the audience for a
@@ -259,7 +278,28 @@ export async function startPresenting(
     presentOnThisScreen(deckId, slideIndex, seed, options);
     return;
   }
-  await presentOnTwoScreens(deckId, slideIndex, seed, options, decision.audience, decision.speaker);
+  // `details` is non-null here: a two-screen decision needs the screen list.
+  await presentOnTwoScreens(deckId, slideIndex, seed, options, details!, decision.audience, decision.speaker);
+}
+
+/**
+ * Whether the window is now on `target`. `currentScreen` is live; a moment's
+ * grace covers a browser that reports the move just after the fullscreen.
+ */
+async function windowLandedOn(details: ScreenDetailsLike<ScreenArea>, target: ScreenArea): Promise<boolean> {
+  if (sameScreen(details.currentScreen, target)) return true;
+  return new Promise((resolve) => {
+    const settle = (): void => {
+      clearTimeout(timer);
+      details.removeEventListener?.('currentscreenchange', check);
+      resolve(sameScreen(details.currentScreen, target));
+    };
+    const check = (): void => {
+      if (sameScreen(details.currentScreen, target)) settle();
+    };
+    const timer = window.setTimeout(settle, LANDING_GRACE_MS);
+    details.addEventListener?.('currentscreenchange', check);
+  });
 }
 
 /**
@@ -273,9 +313,11 @@ async function presentOnTwoScreens(
   slideIndex: number,
   seed: (() => PresentSeed) | undefined,
   options: PresentOptions,
+  details: ScreenDetailsLike<ScreenArea>,
   audience: ScreenArea,
   presenter: ScreenArea,
 ): Promise<void> {
+  const start = starts;
   const frame = mountOverlay(deckId, slideIndex, seed, options, 'audience');
   try {
     await frame.requestFullscreen({ screen: audience } as FullscreenOptions);
@@ -286,6 +328,11 @@ async function presentOnTwoScreens(
     return;
   }
   if (overlay !== frame) return;
+  if (!(await windowLandedOn(details, audience))) {
+    await presentAfterMisplacedFullscreen(deckId, slideIndex, seed, options, frame, start);
+    return;
+  }
+  if (overlay !== frame) return;
   const speaker = window.open(
     presentUrl(deckId, slideIndex, { endSlideIndex: options.endSlideIndex, role: 'speaker' }),
     `deckwerk-speaker-${deckId}`,
@@ -293,6 +340,35 @@ async function presentOnTwoScreens(
   );
   if (speaker) companionWindow = speaker;
   else options.onStatus?.(PRESENT_NEEDS_POPUP);
+}
+
+/**
+ * The window manager fullscreened the audience on this screen instead of the
+ * projector (and would drop it a moment later). Leave that fullscreen — as
+ * Present's own move, not the presenter's Escape, so the show goes on — and
+ * fall back to one-screen Speaker View. The pop-up has to wait until the
+ * fullscreen is gone: opened over it, Hyprland hands it the fullscreen. The
+ * click's one pop-up after a fullscreen onto another screen is still allowed.
+ */
+async function presentAfterMisplacedFullscreen(
+  deckId: string,
+  slideIndex: number,
+  seed: (() => PresentSeed) | undefined,
+  options: PresentOptions,
+  misplaced: HTMLIFrameElement,
+  start: number,
+): Promise<void> {
+  // Detach the frame first: onFullscreenChange only ends the show for the
+  // current overlay, and this one is no longer it.
+  overlay = null;
+  overlayFullscreen = false;
+  clearTimeout(helloTimer);
+  if (document.fullscreenElement) await document.exitFullscreen().catch(() => undefined);
+  misplaced.remove();
+  if (start !== starts) return;
+  if (presentOnThisScreen(deckId, slideIndex, seed, { ...options, speakerView: true })) {
+    options.onStatus?.(PRESENT_WINDOW_NOT_PLACED);
+  }
 }
 
 /** The screen this window is on, as far as every browser can say without asking. */
@@ -306,13 +382,16 @@ function thisScreen(): ScreenArea {
   };
 }
 
-/** Today's single-screen presentation, synchronously inside the click. */
+/**
+ * Today's single-screen presentation, synchronously inside the click. True
+ * when Speaker View is up with the audience in a window of its own.
+ */
 function presentOnThisScreen(
   deckId: string,
   slideIndex: number,
   seed: (() => PresentSeed) | undefined,
   options: PresentOptions,
-): void {
+): boolean {
   // Open the audience window first: it must happen synchronously inside the
   // gesture or the pop-up blocker takes it. A refusal is not fatal — fall back
   // to presenting in this tab, and say why Speaker View did not appear.
@@ -326,9 +405,7 @@ function presentOnThisScreen(
     if (audience) {
       speakerView = true;
       companionWindow = audience;
-      options.onStatus?.(
-        'Speaker View is here — move the new window to the projector and press F for fullscreen.',
-      );
+      options.onStatus?.(PRESENT_SPEAKER_VIEW_HERE);
     } else {
       options.onStatus?.(PRESENT_NEEDS_POPUP);
     }
@@ -339,6 +416,7 @@ function presentOnThisScreen(
     // Fullscreen refused: the overlay still covers the tab, so presenting works
     // and the viewer can hit F for fullscreen once they interact.
   });
+  return speakerView;
 }
 
 /** The presentation over this tab, in the given role, ending when it says so. */

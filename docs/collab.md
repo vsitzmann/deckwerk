@@ -540,7 +540,13 @@ the participant id.
   to allow window management; if that takes longer than the click lasts,
   nothing starts and the status line says to press Present again. Refused, no
   API (Safari, Firefox) or one screen: Present behaves as described above. The
-  choice of screen is `src/renderer/collab/presentScreens.ts`.
+  choice of screen is `src/renderer/collab/presentScreens.ts`. A window
+  manager that will not let the browser choose a screen (Hyprland, as on
+  Omarchy, fullscreens the window where it already is and drops that
+  fullscreen a moment later) is caught when the fullscreen does not land on
+  the projector: Present leaves it and falls back to one-screen Speaker View —
+  this tab Speaker View, the audience in its own window to move to the
+  projector and press `F` — and the status line says so.
 - **Sidebar tabs** — Props, Theme (the full preset gallery + adoption
   controls, shared code with the desktop app), Build, History. Restoring a
   history snapshot broadcasts as an ordinary transaction.
