@@ -288,6 +288,9 @@ export class Inspector {
   /** A field typed into since it last committed, and a rebuild held for it. */
   private typingIn: HTMLInputElement | HTMLTextAreaElement | null = null;
   private renderAfterTyping = false;
+  /** A pointer pressed in the panel and not yet released, and a rebuild held for it. */
+  private pressing = false;
+  private renderAfterPress = false;
   private morphHost = document.createElement('section');
   private morphPanel: MorphPanel;
   /** Enter the dedicated editor for the three fixed layout masters. */
@@ -300,6 +303,28 @@ export class Inspector {
     this.host = host;
     this.host.classList.add('editor-inspector');
     this.store = store;
+    // A rebuild between a control's press and its release replaces the
+    // control, the release meets another node and the browser fires no
+    // click: a collaborator's keystroke landing mid-click (on any slide) ate
+    // the click. A rebuild asked for while a pointer is down here waits until
+    // just after the click it is part of.
+    this.host.addEventListener('pointerdown', () => { this.pressing = true; }, true);
+    const released = () => {
+      if (!this.pressing) return;
+      this.pressing = false;
+      if (!this.renderAfterPress) return;
+      // After the click this release produces, which is dispatched next.
+      setTimeout(() => {
+        if (this.renderAfterPress && !this.pressing && !this.host.hidden) this.render();
+      }, 0);
+    };
+    window.addEventListener('pointerup', released, true);
+    window.addEventListener('pointercancel', released, true);
+    window.addEventListener('blur', released);
+    // A click is a press that is over, however it came (a release outside
+    // the window, a script's click()): the control's own handler then
+    // rebuilds as it always did.
+    this.host.addEventListener('click', released, true);
     // A drag in any colour picker of this panel is one edit, applied live.
     this.host.dataset.colorLive = '';
     this.host.addEventListener(COLOR_LIVE_START, (event) => {
@@ -410,7 +435,12 @@ export class Inspector {
       this.renderAfterTyping = true;
       return;
     }
+    if (this.pressing) {
+      this.renderAfterPress = true;
+      return;
+    }
     this.renderAfterTyping = false;
+    this.renderAfterPress = false;
     // Rebuilding the panel destroys whatever control holds the keyboard. When
     // that control is a form field, Chromium hands focus to the element that
     // owns the document selection — during a text edit, the contenteditable —
