@@ -3974,6 +3974,27 @@ button.morph-object-hit.selected-source:hover:not(:disabled) {
 .update-notes pre { white-space: pre-wrap; }
 .update-notes-text { white-space: pre-wrap; }
 .update-notes-empty { color: var(--muted); }
+/* The automatic check's notice: a card in the corner, above the status bar,
+   that leaves the editor usable until the person answers it. */
+.update-notice {
+  position: fixed;
+  z-index: 9000;
+  right: 16px;
+  bottom: 40px;
+  display: flex;
+  width: min(340px, calc(100vw - 32px));
+  flex-direction: column;
+  gap: 6px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 45%);
+  color: var(--text);
+}
+.update-notice-title { font-weight: 600; }
+.update-notice-detail { color: var(--muted); }
+.update-notice .workflow-actions { margin-top: 6px; }
 /* Question? Ask your agent!: the prompt to paste, shown whole and selectable. */
 .confirm-dialog.ask-agent-dialog { width: min(600px, calc(100vw - 48px)); }
 .ask-agent-prompt {

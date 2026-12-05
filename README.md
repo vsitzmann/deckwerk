@@ -27,11 +27,14 @@ or the [latest release](https://github.com/vsitzmann/deckwerk/releases/latest):
 - **Linux (x64)** — the `.AppImage` (allow it to run as a program, then
   double-click it), the `.deb` for Debian and Ubuntu, or the `.tar.gz`.
 
-**Updating** — DeckWerk never updates, or even checks, on its own. Choose
-**DeckWerk menu → Check for Updates…**: if a newer release exists, the macOS,
-Windows and AppImage builds show what is new and update after you confirm,
-restarting when you say so. The `.deb` does not replace itself, and neither
-does a Flatpak: for those the menu item opens the release page.
+**Updating** — DeckWerk looks for a newer release on GitHub shortly after it
+starts and then once a day. It only reads the release's version; nothing is
+downloaded until you say so. When there is one, a small notice in the corner
+offers **Update**: the macOS, Windows and AppImage builds download it, then
+restart into it when you choose. The `.deb`, the `.tar.gz` and a Flatpak do not
+replace themselves, so for those the notice's **Download** opens the release
+page. **DeckWerk menu → Check for Updates…** checks right away, and
+**Check Automatically** in the same menu turns the automatic check off.
 
 **From source** — you will need [Node.js](https://nodejs.org/) 22 or newer,
 Python 3.10 or newer, and Git:

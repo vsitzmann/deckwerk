@@ -176,9 +176,14 @@ channel.
 
 The desktop app updates itself from GitHub Releases with `electron-updater`
 ([`src/main/updates.ts`](../src/main/updates.ts)). **DeckWerk menu → Check for
-Updates…** (also under About in the macOS app menu) asks the feed; the app
-never checks by itself. A newer release is offered with its notes, and is
-downloaded only after **Update** is confirmed, with progress in the status
+Updates…** (also under About in the macOS app menu) asks the feed. The app
+also checks by itself 15 s after launch and then once a day, unless **Check
+Automatically** in the DeckWerk menu is off (`userData/updates.json`;
+`DECKWERK_UPDATE_AUTO_CHECK=0` turns it off for one run, which the test
+suites and the AppImage smoke test use). A release the automatic check finds
+raises a small notice in the corner (**What's New**, **Later**, **Update**)
+rather than a dialog. Either way a newer release is
+downloaded only after **Update** is chosen, with progress in the status
 bar. **Restart Now** first has every window save its deck, refusing while
 anything is unsaved, a presentation is on screen, or people are connected to
 a shared deck. **Later** installs nothing — not even on quit; the next Check
@@ -189,8 +194,8 @@ for Updates offers the restart again.
 | macOS (dmg or Homebrew) | Squirrel.Mac, from the zip | `latest-mac.yml`, `deckwerk-<v>-mac-{arm64,x64}.zip` (+ `.blockmap`) |
 | Windows | NSIS, silent reinstall | `latest.yml`, `deckwerk-<v>-win-x64-setup.exe` (+ `.blockmap`) |
 | Linux AppImage (`$APPIMAGE` set) | replaces the AppImage | `latest-linux.yml`, `deckwerk-<v>-linux-x86_64.AppImage` |
-| Linux `.deb` / tar.gz | no self-update: the menu opens the release page | — |
-| Flatpak (`$FLATPAK_ID` set) | no self-update: the menu opens the release page (`flatpak update` once on Flathub) | — |
+| Linux `.deb` / tar.gz | no self-update: says when a newer release exists and opens its page | `latest-linux.yml` (version only) |
+| Flatpak (`$FLATPAK_ID` set) | no self-update: says when a newer release exists and opens its page (`flatpak update` once on Flathub) | `latest-linux.yml` (version only) |
 | `npm run dev`, unpackaged | nothing; the menu says so | — |
 
 The workflow keeps the two macOS runners' manifests apart
