@@ -2,7 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   compareVersions,
   isNewerVersion,
+  parseReleaseManifest,
   releaseNotesText,
+  releasePageFeedUrl,
   releasePageUrl,
   restartBlocker,
   updateMode,
@@ -120,5 +122,39 @@ describe('release notes and pages', () => {
   it('links a version to its tag, and no version to the latest release', () => {
     expect(releasePageUrl('0.3.1')).toBe('https://github.com/vsitzmann/deckwerk/releases/tag/v0.3.1');
     expect(releasePageUrl(null)).toBe('https://github.com/vsitzmann/deckwerk/releases/latest');
+  });
+});
+
+describe('the release manifest a package install reads', () => {
+  it('reads the latest Linux manifest from GitHub, or the feed override', () => {
+    expect(releasePageFeedUrl()).toBe('https://github.com/vsitzmann/deckwerk/releases/latest/download/latest-linux.yml');
+    expect(releasePageFeedUrl('http://127.0.0.1:9/feed/')).toBe('http://127.0.0.1:9/feed/latest-linux.yml');
+  });
+
+  it('takes the version, date and notes from an electron-builder manifest', () => {
+    const manifest = [
+      'version: 0.3.5',
+      'files:',
+      '  - url: deckwerk-0.3.5-linux-x86_64.AppImage',
+      '    sha512: AAAA',
+      '    size: 1',
+      'path: deckwerk-0.3.5-linux-x86_64.AppImage',
+      'sha512: AAAA',
+      'releaseNotes: "<p>Faster</p>"',
+      "releaseDate: '2026-12-05T10:00:00.000Z'",
+      '',
+    ].join('\n');
+    expect(parseReleaseManifest(manifest)).toEqual({
+      version: '0.3.5',
+      releaseDate: '2026-12-05T10:00:00.000Z',
+      notes: '<p>Faster</p>',
+    });
+    expect(parseReleaseManifest('version: 1.2.3\n')).toEqual({ version: '1.2.3', releaseDate: null, notes: '' });
+  });
+
+  it('refuses a manifest without a version, or with garbage for one', () => {
+    expect(parseReleaseManifest('')).toBeNull();
+    expect(parseReleaseManifest('<html>Not Found</html>')).toBeNull();
+    expect(parseReleaseManifest('version: latest\n')).toBeNull();
   });
 });

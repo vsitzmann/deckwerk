@@ -1,16 +1,17 @@
-import type { UpdateCheckResult, UpdateRelease } from '@shared/updates.js';
+import type { UpdateCheckResult, UpdateMode, UpdateRelease } from '@shared/updates.js';
 import { showConfirmDialog } from './confirmDialog.js';
 import type { ToolbarPickerEntry } from './exportPicker.js';
 import type { OperationHandle } from './operationProgress.js';
 
 /**
- * "Check for Updates…" in the DeckWerk menu and the dialogs between finding a
- * release and restarting into it. Nothing here runs unasked: the app never
- * checks by itself, and an update is downloaded only after the person
- * confirms it and installed only when they choose to restart. The main
- * process does the checking and installing (src/main/updates.ts); this side
- * decides what to show. Only the desktop app has `window.api.updates`, so
- * the browser editor's DeckWerk menu never offers any of it.
+ * "Check for Updates…" in the DeckWerk menu, the notice the automatic check
+ * raises, and the dialogs between finding a release and restarting into it.
+ * The main process checks by itself after launch and once a day (unless
+ * Check Automatically is off) and does the installing (src/main/updates.ts);
+ * this side decides what to show. An update is downloaded only after the
+ * person says Update and installed only when they choose to restart. Only
+ * the desktop app has `window.api.updates`, so the browser editor's DeckWerk
+ * menu never offers any of it.
  */
 
 export interface UpdateHost {
@@ -21,6 +22,9 @@ export interface UpdateHost {
 }
 
 let host: UpdateHost | null = null;
+/** Mirrors of the main process's state, for the menu, which asks synchronously. */
+let autoCheckOn = false;
+let modeKind: UpdateMode['kind'] = 'none';
 
 type UpdatesApi = NonNullable<Window['api']['updates']>;
 
@@ -28,10 +32,29 @@ function updatesApi(): UpdatesApi | null {
   return (window as { api?: { updates?: UpdatesApi } }).api?.updates ?? null;
 }
 
-/** The DeckWerk menu's update entry: none outside the desktop app. */
+/** The DeckWerk menu's update entries: none outside the desktop app. */
 export function updateMenuEntries(): ToolbarPickerEntry[] {
-  if (!updatesApi()) return [];
-  return [{ label: 'Check for Updates…', action: () => void checkForUpdates() }];
+  const api = updatesApi();
+  if (!api) return [];
+  return [{
+    label: 'Updates',
+    options: [
+      { label: 'Check for Updates…', action: () => void checkForUpdates() },
+      {
+        label: 'Check Automatically',
+        action: () => {
+          autoCheckOn = !autoCheckOn;
+          void api.setAutoCheck(autoCheckOn).then((state) => { autoCheckOn = state.autoCheck; });
+          host?.setStatus(autoCheckOn
+            ? 'DeckWerk will look for updates after launch and once a day'
+            : 'DeckWerk will look for updates only when you choose Check for Updates…');
+        },
+        checked: () => autoCheckOn,
+        // A source checkout never updates, so there is nothing to automate.
+        hidden: () => modeKind === 'none',
+      },
+    ],
+  }];
 }
 
 /**
@@ -45,6 +68,11 @@ export function installUpdates(options: UpdateHost & {
   const api = updatesApi();
   if (!api) return;
   host = { beginOperation: options.beginOperation, setStatus: options.setStatus };
+  void api.state().then((state) => {
+    autoCheckOn = state.autoCheck;
+    modeKind = state.mode.kind;
+  }, () => {});
+  api.onAvailable((release) => showUpdateNotice(release));
   api.onMenuCheck(() => void checkForUpdates());
   api.onFlushRequest(options.flush);
 }
@@ -102,6 +130,62 @@ function showMessage(title: string, description: string): Promise<boolean> {
   return showConfirmDialog({ title, description, confirmLabel: 'OK', cancelLabel: null });
 }
 
+/**
+ * The automatic check's notice: a small card in the corner that leaves the
+ * editor usable. Update starts the download right away (or, for a .deb,
+ * tar.gz or Flatpak, opens the release page); What's New shows the notes
+ * first; Later closes it until the next launch.
+ */
+export function showUpdateNotice(release: UpdateRelease): void {
+  const api = updatesApi();
+  if (!api) return;
+  document.querySelector('.update-notice')?.remove();
+  void api.state().then((state) => {
+    if (state.downloading) return;
+    if (state.downloaded) {
+      void offerRestart(release);
+      return;
+    }
+    const selfUpdating = state.mode.kind === 'auto';
+    const notice = document.createElement('div');
+    notice.className = 'update-notice';
+    notice.setAttribute('role', 'status');
+    const title = document.createElement('div');
+    title.className = 'update-notice-title';
+    title.textContent = `DeckWerk ${release.version} is available`;
+    const detail = document.createElement('div');
+    detail.className = 'update-notice-detail';
+    detail.textContent = `You have ${state.currentVersion}.`;
+    const actions = document.createElement('div');
+    actions.className = 'workflow-actions';
+    const button = (label: string, action: () => void, primary = false): HTMLButtonElement => {
+      const element = document.createElement('button');
+      element.type = 'button';
+      element.textContent = label;
+      if (primary) element.className = 'primary';
+      element.addEventListener('click', () => {
+        notice.remove();
+        action();
+      });
+      actions.appendChild(element);
+      return element;
+    };
+    button('What\u2019s New', () => void offerRelease(release));
+    button('Later', () => {});
+    button(selfUpdating ? 'Update' : 'Download', () => {
+      if (selfUpdating) void downloadRelease(release);
+      else void openPage(release);
+    }, true);
+    notice.append(title, detail, actions);
+    document.body.appendChild(notice);
+  }, () => {});
+}
+
+async function openPage(release: UpdateRelease): Promise<void> {
+  await updatesApi()?.openReleasePage(release.version);
+  host?.setStatus(`Opened the DeckWerk ${release.version} release page in your browser`);
+}
+
 /** A newer release: its notes, and the person's go-ahead before anything is downloaded. */
 async function offerRelease(release: UpdateRelease): Promise<void> {
   const api = updatesApi();
@@ -115,16 +199,25 @@ async function offerRelease(release: UpdateRelease): Promise<void> {
     host?.setStatus(`DeckWerk ${release.version} is downloading`);
     return;
   }
+  const selfUpdating = state.mode.kind === 'auto';
   const update = await showConfirmDialog({
     title: 'Update available',
-    description: `DeckWerk ${release.version} is available. You have ${state.currentVersion}. Update now?`,
+    description: selfUpdating
+      ? `DeckWerk ${release.version} is available. You have ${state.currentVersion}. Update now?`
+      : `DeckWerk ${release.version} is available. You have ${state.currentVersion}. This copy is installed by a package, so download the new one from the release page.`,
     body: releaseNotesElement(release.notes),
     className: 'update-dialog',
-    confirmLabel: 'Update',
+    confirmLabel: selfUpdating ? 'Update' : 'Open Release Page',
     cancelLabel: 'Not Now',
   });
   if (!update) return;
+  if (selfUpdating) await downloadRelease(release);
+  else await openPage(release);
+}
 
+async function downloadRelease(release: UpdateRelease): Promise<void> {
+  const api = updatesApi();
+  if (!api) return;
   const label = `Downloading DeckWerk ${release.version}`;
   const operation = host?.beginOperation(label);
   const stop = api.onProgress((ratio) => operation?.update(label, ratio));

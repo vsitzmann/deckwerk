@@ -11,6 +11,7 @@ import {
   type UpdateDownloadResult,
   type UpdateFlushReply,
   type UpdateInstallResult,
+  type UpdateRelease,
   type UpdateState,
 } from '@shared/updates.js';
 import type {
@@ -314,6 +315,9 @@ const api = {
     openReleasePage: (version?: string): Promise<void> =>
       ipcRenderer.invoke(UPDATE_IPC.openReleasePage, version),
     onProgress: (fn: (ratio: number) => void): (() => void) => on(UPDATE_IPC.progress, fn),
+    setAutoCheck: (on: boolean): Promise<UpdateState> => ipcRenderer.invoke(UPDATE_IPC.setAutoCheck, on),
+    /** The automatic check found a newer release. */
+    onAvailable: (fn: (release: UpdateRelease) => void): (() => void) => on(UPDATE_IPC.available, fn),
     /** The native app menu's "Check for Updates…". */
     onMenuCheck: (fn: () => void): (() => void) => on(UPDATE_IPC.menuCheck, fn),
     /**

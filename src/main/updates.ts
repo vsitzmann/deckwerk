@@ -1,10 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { BrowserWindow, Menu, MenuItem, app, ipcMain, shell } from 'electron';
+import { readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { BrowserWindow, Menu, MenuItem, app, ipcMain, net, shell } from 'electron';
 import type { IpcMainEvent, WebContents } from 'electron';
 import type { AppUpdater, UpdateInfo } from 'electron-updater';
 import {
+  AUTO_CHECK_DELAY_MS,
+  AUTO_CHECK_INTERVAL_MS,
   UPDATE_IPC,
   isNewerVersion,
+  parseReleaseManifest,
+  releasePageFeedUrl,
   releaseNotesText,
   releasePageUrl,
   restartBlocker,
@@ -21,11 +28,16 @@ import {
 /**
  * Updating the installed app from GitHub Releases through electron-updater.
  *
- * Nothing happens unasked. The app never checks by itself; the person
- * chooses Check for Updates…, confirms a newer release before it downloads,
- * and chooses when to restart into it (updateDialog.ts drives every step, so
+ * The app looks for a newer release by itself, 15 s after launch and then
+ * once a day, unless the person turned that off (DeckWerk menu → Check
+ * Automatically, kept in userData/updates.json). A check only reads the
+ * release manifest; when it finds something newer, the editor shows a small
+ * notice and nothing more. Downloading still waits for the person's Update,
+ * and installing for their Restart (updateDialog.ts drives every step, so
  * the dialog that shows the release notes owns the buttons). A download that
- * is never restarted into is never installed. This module holds the one
+ * is never restarted into is never installed. Installs that do not replace
+ * themselves (.deb, tar.gz, Flatpak) read the Linux manifest of the latest
+ * release to tell whether one is newer, and offer its page. This module holds the one
  * updater for the app, answers those requests, and before restarting asks
  * every editor window to save, refusing while anything is unsaved,
  * presenting or shared.
@@ -51,6 +63,13 @@ export interface UpdateDeps {
 const FLUSH_TIMEOUT_MS = 20_000;
 
 const feedOverride = process.env['DECKWERK_UPDATE_FEED'] || undefined;
+/** `0` turns the automatic check off for this run, whatever the setting says (test suites). */
+const autoCheckEnv = process.env['DECKWERK_UPDATE_AUTO_CHECK'];
+const autoCheckDelayMs = Number(process.env['DECKWERK_UPDATE_AUTO_CHECK_DELAY_MS']) || AUTO_CHECK_DELAY_MS;
+
+let autoCheck = true;
+/** The release the automatic check last announced, so a day later it is not announced again. */
+let announcedVersion: string | null = null;
 
 let mode: UpdateMode = { kind: 'none', reason: 'development' };
 let updater: Promise<AppUpdater> | null = null;
@@ -67,7 +86,30 @@ function currentState(): UpdateState {
     available,
     downloading: downloading !== null,
     downloaded,
+    autoCheck,
   };
+}
+
+function settingsPath(): string {
+  return join(app.getPath('userData'), 'updates.json');
+}
+
+function loadSettings(): void {
+  try {
+    const saved = JSON.parse(readFileSync(settingsPath(), 'utf8')) as { autoCheck?: unknown };
+    if (typeof saved.autoCheck === 'boolean') autoCheck = saved.autoCheck;
+  } catch {
+    // No settings yet, or unreadable: check automatically.
+  }
+}
+
+async function setAutoCheck(on: boolean): Promise<void> {
+  autoCheck = on;
+  try {
+    await writeFile(settingsPath(), `${JSON.stringify({ autoCheck: on }, null, 2)}\n`);
+  } catch {
+    // The choice still holds for this run.
+  }
 }
 
 async function loadUpdater(): Promise<AppUpdater> {
@@ -112,7 +154,7 @@ function errorMessage(error: unknown): string {
 
 async function check(): Promise<UpdateCheckResult> {
   if (mode.kind === 'none') return { kind: 'disabled' };
-  if (mode.kind === 'release-page') return { kind: 'release-page', url: releasePageUrl(null) };
+  if (mode.kind === 'release-page') return checkReleasePage();
   // Asking again while a found release downloads or waits for a restart
   // must not lose it: the dialog shows it again with its current state.
   if (available && (downloading || downloaded)) return { kind: 'available', release: available };
@@ -131,6 +173,58 @@ async function check(): Promise<UpdateCheckResult> {
   } catch (error) {
     return { kind: 'error', message: errorMessage(error) };
   }
+}
+
+/**
+ * A .deb, tar.gz or Flatpak: read the latest release's Linux manifest to
+ * say whether it is newer. If the manifest cannot be read, fall back to
+ * opening the release page, as before.
+ */
+async function checkReleasePage(): Promise<UpdateCheckResult> {
+  try {
+    const response = await net.fetch(releasePageFeedUrl(feedOverride), { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const manifest = parseReleaseManifest(await response.text());
+    if (!manifest) throw new Error('No version in the release manifest');
+    const current = app.getVersion();
+    if (!isNewerVersion(manifest.version, current)) {
+      available = null;
+      return { kind: 'latest', currentVersion: current };
+    }
+    available = {
+      version: manifest.version,
+      notes: manifest.notes,
+      releaseDate: manifest.releaseDate,
+      pageUrl: releasePageUrl(manifest.version),
+    };
+    return { kind: 'available', release: available };
+  } catch {
+    return { kind: 'release-page', url: releasePageUrl(null) };
+  }
+}
+
+/**
+ * The automatic check: quiet unless it finds a release it has not announced
+ * yet, which it hands to one editor window to show. Failures (offline,
+ * GitHub down) say nothing; the next day tries again.
+ */
+async function autoCheckOnce(deps: UpdateDeps): Promise<void> {
+  if (!autoCheck || mode.kind === 'none' || downloading || downloaded) return;
+  const result = await check();
+  if (result.kind !== 'available' || result.release.version === announcedVersion) return;
+  const target = menuTarget(deps);
+  if (!target) return;
+  announcedVersion = result.release.version;
+  target.webContents.send(UPDATE_IPC.available, result.release);
+}
+
+function scheduleAutoCheck(deps: UpdateDeps): void {
+  if (autoCheckEnv === '0' || mode.kind === 'none') return;
+  const run = (): void => { void autoCheckOnce(deps).catch(() => {}); };
+  setTimeout(() => {
+    run();
+    setInterval(run, AUTO_CHECK_INTERVAL_MS);
+  }, autoCheckDelayMs);
 }
 
 function download(sender: WebContents): Promise<UpdateDownloadResult> {
@@ -245,9 +339,15 @@ export function registerUpdates(deps: UpdateDeps): void {
   ipcMain.handle(UPDATE_IPC.openReleasePage, async (_event, version?: string): Promise<void> => {
     await shell.openExternal(releasePageUrl(typeof version === 'string' ? version : null));
   });
+  ipcMain.handle(UPDATE_IPC.setAutoCheck, async (_event, on: unknown): Promise<UpdateState> => {
+    await setAutoCheck(on === true);
+    return currentState();
+  });
   ipcMain.on(UPDATE_IPC.flushed, (_event: IpcMainEvent, reply: UpdateFlushReply) => {
     if (reply && typeof reply.token === 'string') pendingFlushes.get(reply.token)?.(reply);
   });
 
   installMenuItem(deps);
+  loadSettings();
+  scheduleAutoCheck(deps);
 }
