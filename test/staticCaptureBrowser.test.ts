@@ -217,6 +217,7 @@ describe.skipIf(!electronBinary)('slide-agent render: media, environment, contac
       selectedElementIds: [], bundleDir: workDir, settleMs: 0,
       slides: parsedDeck.slides.map((s, index) => ({ id: s.id, number: index + 1 })),
     });
+    expect(result.images.flatMap((image) => image.problems ?? [])).toEqual([]);
     const shot = (id: string) => result.images.find((image) => image.slideId === id)!.path;
 
     const quadrants: Array<[string, number, number]> = [
@@ -230,7 +231,6 @@ describe.skipIf(!electronBinary)('slide-agent render: media, environment, contac
     expect(near(a, COLORS.green, 24), `clip on slide 2 missing: ${a}`).toBe(true);
     const b = await meanColor(shot('clip-b'), 0.35, 0.35, 0.3, 0.3);
     expect(near(b, COLORS.blue, 24), `--built skipped slide's clip missing: ${b}`).toBe(true);
-    expect(result.images.every((image) => !image.problems)).toBe(true);
   }, 240_000);
 
   it('names media that never loaded instead of capturing in silence', async () => {

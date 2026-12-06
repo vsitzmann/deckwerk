@@ -97,7 +97,7 @@ import {
 import { NativeEditRequestSchema, applyNativeEdits, nativeEditContract } from '../shared/nativeEdits.js';
 import { type Comment, type Deck, type Slide, type SlideElement } from '../shared/deck.js';
 import { commentsAt, commentsOperation, findComment, threadEdits, threadIdOf } from '../shared/comments.js';
-import { capAssetFileName, classifyMediaName, originalDownloadName } from '../shared/media.js';
+import { AUDIO_MIME, capAssetFileName, classifyMediaName, originalDownloadName } from '../shared/media.js';
 import { deckOutline } from '../shared/deckDigest.js';
 import type { AgentPanelState } from '../shared/ipc.js';
 import type { LocalAgentLink, LocalAgentRegistry } from './localAgents.js';
@@ -160,6 +160,7 @@ const MIME: Record<string, string> = {
   '.webp': 'image/webp',
   '.avif': 'image/avif',
   '.svg': 'image/svg+xml',
+  ...AUDIO_MIME,
   '.mp4': 'video/mp4',
   '.mov': 'video/quicktime',
   '.qt': 'video/quicktime',
@@ -4872,6 +4873,8 @@ const MEDIA_EXTENSION_BY_TYPE: Record<string, string> = {
   'image/jpeg': '.jpg', 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp',
   'image/avif': '.avif', 'image/svg+xml': '.svg', 'image/heic': '.heic', 'image/heif': '.heif',
   'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm',
+  'audio/mpeg': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/mp4': '.m4a',
+  'audio/x-m4a': '.m4a', 'audio/aac': '.aac', 'audio/flac': '.flac', 'audio/ogg': '.ogg',
 };
 
 /**
@@ -4897,8 +4900,13 @@ function sniffMediaExtension(bytes: Uint8Array): string | null {
     if (brand === 'avif') return '.avif';
     if (brand === 'heic' || brand === 'heix' || brand === 'mif1') return '.heic';
     if (brand === 'qt  ') return '.mov';
+    if (brand === 'M4A ') return '.m4a';
     return '.mp4';
   }
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WAVE') return '.wav';
+  if (ascii(0, 3) === 'ID3' || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) return '.mp3';
+  if (ascii(0, 4) === 'fLaC') return '.flac';
+  if (ascii(0, 4) === 'OggS') return '.ogg';
   if (/^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(ascii(0, Math.min(bytes.length, 256)))) return '.svg';
   return null;
 }

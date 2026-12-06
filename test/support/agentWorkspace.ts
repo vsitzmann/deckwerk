@@ -1,7 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { build } from 'vite';
@@ -208,6 +208,12 @@ export function agentFixtureDeck(): Deck {
           text('details-nudged', 'Nudged by its class', { x: 120, y: 420, w: 800, h: 80 }, { class: ['role-body', 'nudged'] }),
           { id: 'details-framed', type: 'image', x: 1000, y: 420, w: 400, h: 300, src: 'assets/pic.png', fit: 'cover', class: ['framed'], sourceBox: null },
           { id: 'details-clip', type: 'video', x: 1450, y: 420, w: 400, h: 225, src: 'assets/clip.mp4', loop: false, muted: false, autoplay: false, playbackRate: 0.5 },
+          // A sound with every field a page carries on data attributes.
+          {
+            id: 'details-sound', type: 'audio', x: 120, y: 560, w: 360, h: 100, src: 'assets/tone.mp3',
+            display: 'icon', controls: false, loop: true, start: 0.5, end: 2.5, playbackRate: 1.5,
+            color: '#cc5533', waveform: { max: [0, 20, 63, 40, 10], min: [0, 18, 60, 44, 9], rms: [0, 8, 30, 20, 4] },
+          },
           { id: 'details-curve', type: 'shape', shape: 'line', x: 120, y: 800, w: 600, h: 4, control: null, stroke: '#333333' },
           // A rotated brace pointing to its own −y: its depth rides on a data attribute.
           { id: 'details-brace', type: 'shape', shape: 'brace', x: 1200, y: 990, w: 500, h: 2, rot: 30, braceDepth: -50, stroke: '#333333' },
@@ -313,6 +319,7 @@ export async function writeDeckFolder(dir: string, deck: Deck, theme = FIXTURE_T
   await mkdir(join(dir, 'assets'), { recursive: true });
   await writeFile(join(dir, 'assets', 'pic.png'), PNG);
   await writeFile(join(dir, 'assets', 'clip.mp4'), await fixtureClip());
+  await copyFile(join(process.cwd(), 'test', 'fixtures', 'media', 'tone.mp3'), join(dir, 'assets', 'tone.mp3'));
   await writeFile(join(dir, 'theme.css'), theme, 'utf8');
   await saveDeck(dir, deck);
 }

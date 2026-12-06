@@ -517,7 +517,7 @@ describe('choosing dissolve from the Build panel', () => {
       ['Disappear', ['disappear', 'disappear:dissolve', 'disappear:blur']],
       // Any object can pulse, jiggle or pop for emphasis (equation builds add them for every element).
       ['Emphasis', ['pulse', 'pulse:lift', 'jiggle', 'pop']],
-      ['Video', ['play', 'pause']],
+      ['Media', ['play', 'pause']],
     ]);
     const choose = (value: string) => {
       select().value = value;

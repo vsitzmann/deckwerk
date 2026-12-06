@@ -61,7 +61,7 @@ import { decodeImage } from '../player/imageDecode.js';
 import { DecodedVideoPool, releaseDecodedVideo } from '../player/decodedVideoPool.js';
 import { ungateVideoLoad } from '../player/mediaLoadGate.js';
 import { openSlideLinkInNewTab, slideLinkFromEvent } from '../player/links.js';
-import { expandTimeline } from '@shared/timeline.js';
+import { expandTimeline, unitClicks } from '@shared/timeline.js';
 import { mergeTextHtml } from '@shared/textMerge.js';
 import {
   BASELINE_RUN_FONT_SIZE, isRelativeFontSize, restoreKatexSourceHtml,
@@ -81,6 +81,8 @@ import {
   type InlineTextFormat,
 } from './textFormatting.js';
 import { classifyMediaName, isPendingSrc, makePendingSrc, mediaFileName, pendingToken } from '@shared/media.js';
+import { addAudioClip, AUDIO_BOX } from '@shared/audio.js';
+import { audioOf, audioWindow, patchAudioBody } from '../player/audioRender.js';
 import {
   normalizeParagraphHtml,
   stripStructuralWhitespace,
@@ -1188,6 +1190,10 @@ export class EditorCanvas {
    */
   private maskingId: string | null = null;
   private buildBadgesVisible = false;
+  /** Objects lit up from the Build panel while their builds are pointed at there. */
+  private buildHighlight: string[] | null = null;
+  /** The object last reported under the pointer to `onBuildHover`. */
+  private buildHoverId: string | null = null;
   /** The Build panel's preview, laid over the slide while it plays; see beginPlayback. */
   private playback: { shield: HTMLElement; frame: HTMLElement } | null = null;
   /** The crop as it was when the current mask drag began. */
@@ -1234,6 +1240,11 @@ export class EditorCanvas {
   onTableBorderPaintModeChange?: () => void;
   /** Routes undo/redo through the active shell while editing text in place. */
   onUndoRequest?: (redo: boolean) => void;
+  /**
+   * While the Build tab is open: the object under the pointer whenever it
+   * changes (null off every object), so the panel can light up its builds.
+   */
+  onBuildHover?: (elementId: string | null) => void;
   /** Pointer position in slide space on every move, null on leave. For presence. */
   onPointerSample?: (point: { x: number; y: number } | null) => void;
   /** Fired after the stage scale/placement recomputes. For presence overlays. */
@@ -1983,6 +1994,10 @@ export class EditorCanvas {
         const video = node.querySelector<HTMLVideoElement>('video');
         if (video) applyVideoPlaybackState(video, el, resolve);
       }
+      if (el.type === 'audio') {
+        const body = node.querySelector<HTMLElement>(':scope > .audio-body');
+        if (body) patchAudioBody(body, el, { resolveSrc: resolve.resolveSrc, live: false });
+      }
 
       // A shape's drawing is sized by its own viewBox, so the wrapper's new
       // box is not enough: rebuild the SVG for the current geometry.
@@ -1994,6 +2009,8 @@ export class EditorCanvas {
 
   /** Is a video currently playing on the canvas? */
   isPlaying(elementId: string): boolean {
+    const audio = audioOf(this.slideLayer.querySelector(`[data-element-id="${CSS.escape(elementId)}"]`));
+    if (audio) return !audio.paused;
     const video = this.videoNode(elementId);
     return video !== null && !video.paused;
   }
@@ -2002,7 +2019,36 @@ export class EditorCanvas {
    * Play or pause a video in place on the editing canvas, so a clip can be
    * checked without leaving the editor or entering presentation mode.
    */
+  /** Listen to an audio clip from the inspector, within its trim, at its speed. */
+  private toggleAudio(elementId: string, audio: HTMLAudioElement): boolean {
+    if (!audio.paused) {
+      audio.pause();
+      return false;
+    }
+    const { start, end } = audioWindow(audio);
+    if (audio.ended || audio.currentTime < start || (Number.isFinite(end) && audio.currentTime >= end - 0.03)) {
+      audio.currentTime = start;
+    }
+    if (!audio.dataset.trimWatch) {
+      audio.dataset.trimWatch = '1';
+      audio.addEventListener('timeupdate', () => {
+        const cur = this.store.slide?.elements.find((e) => e.id === elementId);
+        if (cur?.type !== 'audio' || audio.paused) return;
+        const window = audioWindow(audio);
+        if (Number.isFinite(window.end) && audio.currentTime >= window.end - 0.03) {
+          if (cur.loop) audio.currentTime = window.start;
+          else audio.pause();
+        }
+      });
+    }
+    audio.preload = 'auto';
+    void audio.play().catch(() => {});
+    return true;
+  }
+
   toggleVideo(elementId: string): boolean {
+    const audio = audioOf(this.slideLayer.querySelector(`[data-element-id="${CSS.escape(elementId)}"]`));
+    if (audio) return this.toggleAudio(elementId, audio);
     const video = this.videoNode(elementId);
     if (!video) return false;
     if (video.paused) {
@@ -2510,10 +2556,15 @@ export class EditorCanvas {
     elements = this.codeEditor.liveElements(elements);
     const frag = document.createDocumentFragment();
 
-    // While the Build tab is open, number every element a build entry touches
-    // so the cards in the panel can be matched to objects on the slide.
+    // While the Build tab is open, mark every element a build entry touches
+    // with the clicks it builds on (0: as the slide appears), so the panel's
+    // click pills can be matched to objects on the slide. While builds are
+    // pointed at in the panel, everything but their objects dims.
     if (this.buildBadgesVisible) {
       const slide = this.store.get().deck.slides[this.store.get().slideIndex];
+      const lit = this.buildHighlight;
+      if (lit) frag.appendChild(this.buildHighlightVeil(deck, elements.filter((el) => lit.includes(el.id))));
+      const clicks = slide ? unitClicks(slide) : [];
       const numbersByElement = new Map<string, number[]>();
       // By-paragraph reveals get one badge per paragraph, pinned to the
       // paragraph's own line so each number matches its row in the panel.
@@ -2523,21 +2574,22 @@ export class EditorCanvas {
       (slide ? expandTimeline(slide) : []).forEach((unit, i) => {
         if (slide && unit.action.lines && isLineBuild(unit, slide)) {
           const list = lineNumbers.get(unit.action.target) ?? [];
-          list.push({ line: Number.parseInt(unit.action.lines, 10), num: i + 1 });
+          list.push({ line: Number.parseInt(unit.action.lines, 10), num: clicks[i] });
           lineNumbers.set(unit.action.target, list);
         } else if (unit.part !== null) {
           const list = paragraphNumbers.get(unit.action.target) ?? [];
-          list.push({ part: unit.part, num: i + 1 });
+          list.push({ part: unit.part, num: clicks[i] });
           paragraphNumbers.set(unit.action.target, list);
         } else {
           const list = numbersByElement.get(unit.action.target) ?? [];
-          list.push(i + 1);
+          if (!list.includes(clicks[i])) list.push(clicks[i]);
           numbersByElement.set(unit.action.target, list);
         }
       });
-      const makeBadge = (text: string, x: number, y: number) => {
+      const makeBadge = (elementId: string, text: string, x: number, y: number) => {
         const badge = document.createElement('div');
         badge.className = 'build-badge';
+        if (lit && !lit.includes(elementId)) badge.classList.add('dimmed');
         badge.textContent = text;
         badge.style.left = `${x}px`;
         badge.style.top = `${y}px`;
@@ -2547,15 +2599,16 @@ export class EditorCanvas {
       const stageRect = this.stage.getBoundingClientRect();
       for (const el of elements) {
         const numbers = numbersByElement.get(el.id);
-        if (numbers) makeBadge(numbers.join(','), el.x + el.w, el.y);
+        if (numbers) makeBadge(el.id, numbers.join(','), el.x + el.w, el.y);
         const lineBuilds = lineNumbers.get(el.id);
         if (lineBuilds) {
           // Builds on the same line share one badge, as an object's do.
           const byLine = new Map<number, number[]>();
           for (const { line, num } of lineBuilds) byLine.set(line, [...(byLine.get(line) ?? []), num]);
           for (const [line, nums] of byLine) {
+            const distinct = [...new Set(nums)];
             const box = this.codeLineBox(el, line, line, stageRect);
-            makeBadge(nums.join(','), el.x + el.w, (box?.top ?? el.y) + 9);
+            makeBadge(el.id, distinct.join(','), el.x + el.w, (box?.top ?? el.y) + 9);
           }
         }
         const parts = paragraphNumbers.get(el.id);
@@ -2569,7 +2622,7 @@ export class EditorCanvas {
           const y = rect && rect.height > 0
             ? (rect.top - stageRect.top) / this.scale
             : el.y + part * 24;
-          makeBadge(String(num), el.x + el.w, y + 9);
+          makeBadge(el.id, String(num), el.x + el.w, y + 9);
         }
       }
     }
@@ -2933,6 +2986,7 @@ export class EditorCanvas {
       if (this.drag.kind === 'none') this.setRotationModifier(commandModifier(ev));
       this.onPointerMove(ev);
     });
+    this.host.addEventListener('pointerleave', () => this.reportBuildHover(null));
     // Safari can deliver compatibility mouse motion without a corresponding
     // pointermove while the trackpad is hovering (not dragging). Keep remote
     // cursors live from that stream too. Browsers which deliver both are
@@ -3272,7 +3326,7 @@ export class EditorCanvas {
         ? { elementId: hit.id, clientX: ev.clientX, clientY: ev.clientY, selectWord: secondClick }
         : null;
       this.pendingMediaToggle = secondClick && !ev.shiftKey
-        && (hit.type === 'video' || hit.type === 'web' || hit.type === 'image' || hit.type === 'code')
+        && (hit.type === 'video' || hit.type === 'audio' || hit.type === 'web' || hit.type === 'image' || hit.type === 'code')
         ? hit.id
         : null;
       this.pendingCodePoint = hit.type === 'code' ? { clientX: ev.clientX, clientY: ev.clientY } : null;
@@ -3302,6 +3356,9 @@ export class EditorCanvas {
     // Presence: report the pointer in slide space whether hovering or
     // dragging, so collaborators see the cursor move, not only the edits.
     this.onPointerSample?.(this.toCanvas(ev));
+    if (this.buildBadgesVisible) {
+      this.reportBuildHover(this.drag.kind === 'none' && isHoverMove(ev) ? this.hitTest(this.toCanvas(ev))?.id ?? null : null);
+    }
     if (this.pen) {
       // Hovering moves the preview; with the button down, the press pulls
       // out the new point's handles.
@@ -3882,7 +3939,7 @@ export class EditorCanvas {
 
   private toggleMedia(elementId: string): void {
     const el = this.store.slide?.elements.find((e) => e.id === elementId);
-    if (el?.type === 'video') this.toggleVideo(elementId);
+    if (el?.type === 'video' || el?.type === 'audio') this.toggleVideo(elementId);
     else if (el?.type === 'web') this.toggleWebLive(elementId);
     else if (el?.type === 'image') this.toggleMaskMode(elementId);
     else if (el?.type === 'code' && this.pendingCodePoint) this.codeEditor.begin(elementId, this.pendingCodePoint);
@@ -4089,7 +4146,7 @@ export class EditorCanvas {
         if (shape?.type === 'shape') elements[at] = shapeToTextBox(shape);
       }, { label: 'Add text to shape' });
       this.beginTextEdit(hit.id);
-    } else if (hit.type === 'video' || hit.type === 'web' || hit.type === 'image') {
+    } else if (hit.type === 'video' || hit.type === 'audio' || hit.type === 'web' || hit.type === 'image') {
       // Browsers that do dispatch dblclick (Chromium) already had the pair
       // toggled on its second pointer-up; toggling again would undo it.
       if (ev.timeStamp - this.mediaToggledAt <= DOUBLE_CLICK_MS) return;
@@ -8223,7 +8280,66 @@ export class EditorCanvas {
   setBuildBadgesVisible(visible: boolean): void {
     if (this.buildBadgesVisible === visible) return;
     this.buildBadgesVisible = visible;
+    if (!visible) {
+      this.buildHighlight = null;
+      this.reportBuildHover(null);
+    }
     this.render();
+  }
+
+  /**
+   * Light up these objects, dimming the rest of the slide, while their builds
+   * are pointed at in the Build panel; null puts the slide back.
+   */
+  setBuildHighlight(elementIds: string[] | null): void {
+    const next = elementIds && elementIds.length > 0 ? elementIds : null;
+    if (next?.join() === this.buildHighlight?.join()) return;
+    this.buildHighlight = next;
+    this.redrawOverlay();
+  }
+
+  private reportBuildHover(elementId: string | null): void {
+    if (elementId === this.buildHoverId) return;
+    this.buildHoverId = elementId;
+    this.onBuildHover?.(elementId);
+  }
+
+  /**
+   * A veil over the slide with a hole and an outline at each of `lit`, so the
+   * objects a pointed-at build animates stand out from the rest.
+   */
+  private buildHighlightVeil(deck: Deck, lit: SlideElement[]): SVGSVGElement {
+    const ns = 'http://www.w3.org/2000/svg';
+    const make = (tag: string, attrs: Record<string, string | number>) => {
+      const node = document.createElementNS(ns, tag);
+      for (const [name, value] of Object.entries(attrs)) node.setAttribute(name, String(value));
+      return node;
+    };
+    const { w, h } = deck.canvas;
+    const pad = 6 / this.scale;
+    const svg = make('svg', { class: 'build-highlight', width: w, height: h, viewBox: `0 0 ${w} ${h}` }) as SVGSVGElement;
+    // The veil is the slide with a hole cut at each object (even-odd fill),
+    // its corners turned with the object; lines keep their box unrotated, as
+    // their selection does, since their geometry is already in canvas space.
+    const holes = lit.map((el) => {
+      const angle = el.rot && !hasEndpoints(el) ? (el.rot * Math.PI) / 180 : 0;
+      const cx = el.x + el.w / 2;
+      const cy = el.y + el.h / 2;
+      const hw = el.w / 2 + pad;
+      const hh = el.h / 2 + pad;
+      return [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]].map(([dx, dy]) => [
+        cx + dx * Math.cos(angle) - dy * Math.sin(angle),
+        cy + dx * Math.sin(angle) + dy * Math.cos(angle),
+      ].map((v) => Math.round(v * 10) / 10).join(' '));
+    });
+    const d = [`M0 0H${w}V${h}H0Z`, ...holes.map((corners) => `M${corners.join('L')}Z`)].join('');
+    svg.appendChild(make('path', { d, class: 'build-highlight-veil', 'fill-rule': 'evenodd' }));
+    for (const corners of holes) {
+      svg.appendChild(make('polygon', {
+        points: corners.join(' '), class: 'build-highlight-outline', 'stroke-width': 2 / this.scale,
+      }));
+    }
+    return svg;
   }
 
   /** The element whose mask is being edited, if any. */
@@ -8433,7 +8549,7 @@ export class EditorCanvas {
       const files = dropped.flatMap((original) => {
         const name = mediaFileName(original.name, original.type);
         const kind = name ? classifyMediaName(name) : null;
-        if (!name || (kind !== 'image' && kind !== 'video')) return [];
+        if (!name || !kind) return [];
         const file = name === original.name
           ? original
           : new File([original], name, { type: original.type, lastModified: original.lastModified });
@@ -8449,20 +8565,22 @@ export class EditorCanvas {
         const fetched = await this.dropWebImage(e.dataTransfer, dropPoint);
         if (!fetched && (refused.length > 0 || offeredImage)) {
           this.notice(refused.length > 0
-            ? `Can't add ${refused.join(', ')}: only images and videos can go on a slide.`
+            ? `Can't add ${refused.join(', ')}: only images, videos and sound files can go on a slide.`
             : "That image can't be copied out of the page it came from. Save it, then drop the file.");
         }
         return;
       }
       if (refused.length > 0) {
-        this.notice(`Skipped ${refused.join(', ')}: only images and videos can go on a slide.`);
+        this.notice(`Skipped ${refused.join(', ')}: only images, videos and sound files can go on a slide.`);
       }
 
       // Natural size and a preview frame are read from the local bytes before
       // anything uploads, so the placeholder lands with the right aspect and
       // shows the first frame while the import runs.
       const probes = await Promise.all(
-        files.map(({ file, kind }) => probeLocalFile(file, kind)),
+        files.map(({ file, kind }) => (kind === 'audio'
+          ? Promise.resolve({ width: AUDIO_BOX.waveform.w, height: AUDIO_BOX.waveform.h, preview: null })
+          : probeLocalFile(file, kind))),
       );
 
       const created: string[] = [];
@@ -8473,7 +8591,7 @@ export class EditorCanvas {
           h: probes[i].height ?? (file.name.toLowerCase().endsWith('.pdf') ? 1000 : 900),
         };
         const maxW = deck.canvas.w * 0.6;
-        const scale = Math.min(1, maxW / natural.w);
+        const scale = kind === 'audio' ? 1 : Math.min(1, maxW / natural.w);
         const id = makeId(kind);
         created.push(id);
         return {
@@ -8505,6 +8623,15 @@ export class EditorCanvas {
             style: {},
           };
           const src = makePendingSrc(drop.id, drop.file.name);
+          if (drop.kind === 'audio') {
+            addAudioClip(d, slide, {
+              id: drop.id,
+              src,
+              at: { x: dropPoint.x + offset, y: dropPoint.y + offset },
+              z: base.z,
+            });
+            return;
+          }
           slide.elements.push(
             drop.kind === 'video'
               ? {
@@ -8666,9 +8793,13 @@ export class EditorCanvas {
       // deck, so it stayed broken after a reload too.
       for (const slide of d.slides) {
         for (const el of slide.elements) {
-          if (el.type !== 'image' && el.type !== 'video') continue;
+          if (el.type !== 'image' && el.type !== 'video' && el.type !== 'audio') continue;
           if (pendingToken(el.src) !== token) continue;
           el.src = asset.src;
+          if (el.type === 'audio') {
+            if (asset.waveform?.max.length) el.waveform = asset.waveform;
+            continue;
+          }
           // If the box is untouched and the real dimensions differ from the
           // local guess (a PDF, or an undecodable codec), refit it in place.
           if (el.w === w && el.h === h && asset.width && asset.height) {
@@ -8725,6 +8856,8 @@ function sameStructure(a: Slide, b: Slide, ignoreHtml = false): boolean {
     ) return false;
     if (!ignoreHtml && 'html' in x && 'html' in y && x.html !== y.html) return false;
     if (x.class.join(' ') !== y.class.join(' ')) return false;
+    // How a sound shows is the body's structure; its colour, speed and trim patch.
+    if (x.type === 'audio' && y.type === 'audio' && (x.display !== y.display || x.controls !== y.controls)) return false;
     if (
       (x.type === 'text' || x.type === 'image' || x.type === 'video') &&
       (y.type === 'text' || y.type === 'image' || y.type === 'video') &&

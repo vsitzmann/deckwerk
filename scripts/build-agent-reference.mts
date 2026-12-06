@@ -60,6 +60,7 @@ await mkdir(join(OUT, 'assets'), { recursive: true });
 for (const asset of ASSETS) {
   await copyFile(join('decks', 'demo-deck', 'assets', asset), join(OUT, 'assets', asset));
 }
+await copyFile(join('test', 'fixtures', 'media', 'tone.mp3'), join(OUT, 'assets', 'tone.mp3'));
 await writeFile(join(OUT, 'deck.json'), `${JSON.stringify(deck, null, 2)}\n`, 'utf8');
 await writeFile(join(OUT, 'theme.css'), THEME, 'utf8');
 await writeHtml(deck);

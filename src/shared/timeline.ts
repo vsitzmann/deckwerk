@@ -206,6 +206,17 @@ export function groupIntoSteps(slide: Slide): ExpandedEntry[][] {
   return steps;
 }
 
+/**
+ * The click each unit of `expandTimeline(slide)` runs on, in the same order:
+ * 0 for what builds as the slide appears, then 1, 2, ... The editor numbers
+ * builds by these, on the slide and in the panel alike, so a number reads as
+ * "comes on my n-th click".
+ */
+export function unitClicks(slide: Slide): number[] {
+  let click = 0;
+  return expandTimeline(slide).map((unit) => (unit.trigger.on === 'click' ? ++click : click));
+}
+
 /** Number of distinct states this slide advances through, minimum 1. */
 export function stepCount(slide: Slide): number {
   return groupIntoSteps(slide).length;
@@ -234,7 +245,7 @@ export function initiallyHidden(slide: Slide): Set<string> {
 export interface SlideState {
   /** Ids of elements that should be in the DOM and visible. */
   visible: Set<string>;
-  /** Ids of video elements that should be playing. */
+  /** Ids of video and audio elements that should be playing. */
   playing: Set<string>;
   /** Each element's classes at this step: its authored `class`, then `addClass`/`removeClass` on top. */
   classes: Map<string, Set<string>>;
@@ -267,7 +278,7 @@ export function resolveState(slide: Slide, step: number): SlideState {
     ),
     playing: new Set(
       slide.elements
-        .filter((e) => e.type === 'video' && e.autoplay && !hidden.has(e.id))
+        .filter((e) => (e.type === 'video' || e.type === 'audio') && e.autoplay && !hidden.has(e.id))
         .map((e) => e.id),
     ),
     // Seeded with the authored classes so `removeClass` can take one away.
@@ -309,7 +320,7 @@ export function applyAction(
       // Revealing a video that wants to autoplay also starts it, so the common
       // "click to reveal a demo clip" case needs one entry rather than two.
       const el = findElement(slide, target);
-      if (el?.type === 'video' && el.autoplay) state.playing.add(target);
+      if ((el?.type === 'video' || el?.type === 'audio') && el.autoplay) state.playing.add(target);
       break;
     }
     case 'disappear':
