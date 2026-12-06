@@ -65,11 +65,12 @@ app.whenReady().then(async () => {
         const marked = await win.webContents.executeJavaScript(annotationScript(selectedElementIds ?? []));
         if (job.debug) process.stderr.write(`annotated ${marked} nodes on ${slide.id}\n`);
       }
-      // Offscreen rendering paints on its own schedule, so a capture taken
-      // straight after a DOM change returns the *previous* frame. Wait for two
-      // animation frames — one to commit the change, one to paint it.
-      await win.webContents.executeJavaScript(NEXT_PAINT);
-      const image = await win.webContents.capturePage();
+      // Offscreen rendering paints asynchronously in Viz, so two renderer
+      // rAFs alone can resolve before a newly-revealed large image has been
+      // software-rasterized into the offscreen backing surface. Commit the DOM
+      // changes with NEXT_PAINT, then wait for a real offscreen `paint` frame
+      // before snapshotting.
+      const image = await capturePaintedPage(win);
       const file = join(outDir, `${slide.id}.png`);
       writeFileNamed(file, image.toPNG());
       written.push({ slideId: slide.id, number: slide.number, path: file, ...(problems.length > 0 ? { problems } : {}) });
@@ -103,10 +104,16 @@ const REVEAL_BUILDS = `(() => {
   // The slide's last step, resolved by the Player itself: builds inside an
   // object (paragraphs, an equation's terms, a term's colour) only exist in
   // the build state, so making the objects visible alone left them hidden.
+  // Skip the full re-render when the slide has no builds, so in-flight image
+  // decodes started on load are not torn down and restarted.
   const player = window.__SLIDE_PLAYER__;
   if (player && typeof player.goTo === 'function') {
     const { slide } = player.getCursor();
-    player.goTo({ slide, step: Number.MAX_SAFE_INTEGER }, { morph: false });
+    const timeline = window.__DECK__ && window.__DECK__.slides && window.__DECK__.slides[slide]
+      && window.__DECK__.slides[slide].timeline;
+    if (!Array.isArray(timeline) || timeline.length > 0) {
+      player.goTo({ slide, step: Number.MAX_SAFE_INTEGER }, { morph: false });
+    }
   }
   for (const node of document.querySelectorAll('.slide [data-element-id]')) {
     node.style.visibility = 'visible';
@@ -161,7 +168,9 @@ async function waitForMedia(timeoutMs) {
     decode();
     item.check = () => {
       if (item.retry) { item.retry = false; decode(); }
-      if (item.decoded && image.style.visibility !== 'hidden') item.state = 'ready';
+      if (item.decoded && image.complete && image.naturalWidth > 0 && getComputedStyle(image).visibility !== 'hidden') {
+        item.state = 'ready';
+      }
     };
     items.push(item);
   }
@@ -213,6 +222,25 @@ async function waitForMedia(timeoutMs) {
 
 const NEXT_PAINT =
   'new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))';
+
+/**
+ * Commit pending DOM/style updates in Blink and wait for Electron's offscreen
+ * compositor to rasterize and deliver a fresh frame before calling capturePage.
+ */
+async function capturePaintedPage(win) {
+  await win.webContents.executeJavaScript(NEXT_PAINT);
+  await new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      win.webContents.removeListener('paint', done);
+      resolve();
+    };
+    const timer = setTimeout(done, 2000);
+    win.webContents.once('paint', done);
+    win.webContents.invalidate();
+  });
+  return win.webContents.capturePage();
+}
 
 /** Slides per contact sheet: 4 × 12 thumbnails, a page an agent can still read. */
 const CONTACT_SHEET_SLIDES = 48;
@@ -296,8 +324,7 @@ async function captureContactSheet(win, written, canvas, sheetPage) {
       ? done(true) : setTimeout(check, 10);
     check();
   })`);
-  await win.webContents.executeJavaScript(NEXT_PAINT);
-  return (await win.webContents.capturePage()).toPNG();
+  return (await capturePaintedPage(win)).toPNG();
 }
 
 /** Outline every object, label it with its element id, and mark the selection. */
