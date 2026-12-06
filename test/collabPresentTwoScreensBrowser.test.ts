@@ -66,7 +66,9 @@ const TWO_SCREENS = `(() => {
     availLeft: 1512, availTop: 0, availWidth: 1920, availHeight: 1080,
   };
   Object.defineProperty(Screen.prototype, 'isExtended', { configurable: true, get: () => true });
-  window.getScreenDetails = async () => ({ screens: [laptop, projector], currentScreen: laptop });
+  // One live ScreenDetails, as Chrome keeps: currentScreen follows the window.
+  const details = Object.assign(new EventTarget(), { screens: [laptop, projector], currentScreen: laptop });
+  window.getScreenDetails = async () => details;
   const query = navigator.permissions.query.bind(navigator.permissions);
   navigator.permissions.query = (descriptor) => descriptor && descriptor.name === 'window-management'
     ? Promise.resolve({ state: 'granted' })
@@ -77,6 +79,12 @@ const TWO_SCREENS = `(() => {
   Element.prototype.requestFullscreen = function (options) {
     window.__fullscreenScreens.push(options && options.screen ? options.screen.label : null);
     window.__activationAtFullscreen.push(navigator.userActivation.isActive);
+    // Chrome moves the window to the screen asked for, unless the window
+    // manager keeps it where it is (Hyprland).
+    if (options && options.screen && !window.__windowStaysPut) {
+      details.currentScreen = options.screen;
+      details.dispatchEvent(new Event('currentscreenchange'));
+    }
     return requestFullscreen.call(this);
   };
   window.__opened = [];
@@ -113,38 +121,44 @@ afterEach(async () => {
   workDir = '';
 });
 
+/** The deck open in a browser editor tab that sees two screens. */
+async function openEditorWithTwoScreens(): Promise<Cdp> {
+  workDir = await mkdtemp(join(tmpdir(), 'collab-two-screens-'));
+  const decksRoot = join(workDir, 'decks');
+  const deckDir = join(decksRoot, DECK_ID);
+  const profileDir = join(workDir, 'electron-profile');
+  await mkdir(deckDir, { recursive: true });
+  await mkdir(profileDir, { recursive: true });
+  await saveDeck(deckDir, deck());
+  await writeFile(join(deckDir, 'theme.css'), '.slide { background: #fff; color: #111; }\n', 'utf8');
+
+  server = await startCollabServer({
+    rootDir: decksRoot, clientDir: await collabClientDir(), host: '127.0.0.1', port: 0,
+  });
+  browser = await launchBrowser(
+    `http://127.0.0.1:${server.port}/?deck=${DECK_ID}&name=${encodeURIComponent(USER)}`,
+    profileDir,
+  );
+  const target = await findTarget(
+    browser.debugPort,
+    (t) => t.url.includes(`deck=${DECK_ID}`) && !t.url.includes('present.html'),
+    browser.log,
+  );
+  const editor = await Cdp.connect(target.webSocketDebuggerUrl!);
+  pages.push(editor);
+  await eventually(
+    async () => editor.evaluate<boolean>(
+      `document.getElementById('status')?.textContent?.includes(${JSON.stringify(`connected as ${USER}`)}) === true`,
+    ),
+    'browser editor did not finish connecting',
+  );
+  expect(await editor.evaluate<boolean>(TWO_SCREENS)).toBe(true);
+  return editor;
+}
+
 describe.skipIf(!electronBinary)('presenting from the browser with a second screen', () => {
   it('puts the audience on the projector and Speaker View on the laptop from one click', async () => {
-    workDir = await mkdtemp(join(tmpdir(), 'collab-two-screens-'));
-    const decksRoot = join(workDir, 'decks');
-    const deckDir = join(decksRoot, DECK_ID);
-    const profileDir = join(workDir, 'electron-profile');
-    await mkdir(deckDir, { recursive: true });
-    await mkdir(profileDir, { recursive: true });
-    await saveDeck(deckDir, deck());
-    await writeFile(join(deckDir, 'theme.css'), '.slide { background: #fff; color: #111; }\n', 'utf8');
-
-    server = await startCollabServer({
-      rootDir: decksRoot, clientDir: await collabClientDir(), host: '127.0.0.1', port: 0,
-    });
-    browser = await launchBrowser(
-      `http://127.0.0.1:${server.port}/?deck=${DECK_ID}&name=${encodeURIComponent(USER)}`,
-      profileDir,
-    );
-    const target = await findTarget(
-      browser.debugPort,
-      (t) => t.url.includes(`deck=${DECK_ID}`) && !t.url.includes('present.html'),
-      browser.log,
-    );
-    const editor = await Cdp.connect(target.webSocketDebuggerUrl!);
-    pages.push(editor);
-    await eventually(
-      async () => editor.evaluate<boolean>(
-        `document.getElementById('status')?.textContent?.includes(${JSON.stringify(`connected as ${USER}`)}) === true`,
-      ),
-      'browser editor did not finish connecting',
-    );
-    expect(await editor.evaluate<boolean>(TWO_SCREENS)).toBe(true);
+    const editor = await openEditorWithTwoScreens();
 
     // Plain Present, not the Speaker View entry: with a second screen,
     // Speaker View is automatic, as in the desktop app.
@@ -175,9 +189,9 @@ describe.skipIf(!electronBinary)('presenting from the browser with a second scre
     expect(opened[0].features).toBe('popup,left=0,top=25,width=1512,height=957');
 
     const speakerTarget = await findTarget(
-      browser.debugPort,
+      browser!.debugPort,
       (t) => t.url.includes('present.html') && t.url.includes('role=speaker'),
-      browser.log,
+      browser!.log,
     );
     const speaker = await Cdp.connect(speakerTarget.webSocketDebuggerUrl!);
     pages.push(speaker);
@@ -212,5 +226,56 @@ describe.skipIf(!electronBinary)('presenting from the browser with a second scre
       'leaving the show did not land the editor on the slide it ended on',
       (id) => id === 's2',
     );
+  }, 90_000);
+  it('falls back to Speaker View here, slides in their own window, when the window manager keeps the fullscreen on the laptop', async () => {
+    // BUG (fixed): on Hyprland (Omarchy) the fullscreen meant for the
+    // projector stayed on the laptop, Speaker View's pop-up took it over, and
+    // the show ended at once: a flicker, then the editor again.
+    const editor = await openEditorWithTwoScreens();
+    await editor.evaluate('window.__windowStaysPut = true');
+
+    await editor.clickByText('#toolbar button', 'Present', 'Present');
+
+    // Asked for the projector once, then left that fullscreen.
+    await eventually(
+      async () => editor.evaluate<Array<string | null>>('window.__fullscreenScreens'),
+      'Present did not try the projector',
+      (screens) => screens[0] === 'Projector',
+    );
+    // The audience opens in a window of its own; Speaker View stays here.
+    const opened = await eventually(
+      async () => editor.evaluate<Array<{ url: string; features: string }>>('window.__opened'),
+      'the audience window did not open',
+      (list) => list.length === 1,
+    );
+    expect(new URL(opened[0].url, 'http://x/').searchParams.get('role')).toBeNull();
+    await eventually(
+      async () => editor.evaluate<string | null>(
+        `new URL(document.querySelector('iframe[src*="present.html"]')?.src ?? 'http://x/').searchParams.get('role')`,
+      ),
+      'this tab did not become Speaker View',
+      (role) => role === 'speaker',
+    );
+    await eventually(
+      async () => editor.evaluate<string>(`document.getElementById('status')?.textContent ?? ''`),
+      'the status line did not say where the slides went',
+      (text) => text.includes('move the new window to the projector'),
+    );
+
+    const audienceTarget = await findTarget(
+      browser!.debugPort,
+      (t) => t.url.includes('present.html') && !t.url.includes('role=speaker') && !t.url.includes('embed=1'),
+      browser!.log,
+    );
+    const audience = await Cdp.connect(audienceTarget.webSocketDebuggerUrl!);
+    pages.push(audience);
+    await eventually(
+      async () => audience.evaluate<string[]>(shownProbe(`document.getElementById('stage')`)),
+      'the audience window did not paint the first slide',
+      (ids) => ids.length === 1 && ids[0] === 't1',
+    );
+    // The show is still running a moment later: nothing took it down.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(await editor.evaluate<boolean>(`!!document.querySelector('iframe[src*="present.html"]')`)).toBe(true);
   }, 90_000);
 });
