@@ -54,6 +54,14 @@ self-contained page, then `slide-agent web add . chart.html --size 1680x620` and
 paste the `<div data-element="web" …>` it prints beside a normal title. No network
 while presenting. If a script lays the page out after load, call `deckwerk.ready(promise)` so the deck waits for it.
 
+### Morph & build animations
+
+- **Morph (between slides):** give paired objects on consecutive `<section>`s the same `data-morph="<id>"` (unique per slide, same object type) and put `data-morph-from-previous="true"` (optional `data-morph-duration="800"` in ms) on the second `<section>`. Visually identical objects stay put automatically; unpaired objects fade out/in. Paired math elements with different TeX morph glyph by glyph.
+- **Builds (within a slide):** add `data-build="click"` (or `"afterPrev"`, `"withPrev"`, `"afterPrev+300"`) to reveal an object on click or chained to the previous step. Optional `data-build-effect="dissolve"|"blur"|"pop"|"draw"` (Line Draw on shapes), `data-build-duration="600"`, and `data-build-order="2"` (1-based) to override document order.
+- **Emphasis:** `data-pulse="click"` (`data-pulse-scale`, `data-pulse-lift="true"`), `data-jiggle="click"`, `data-pop="click"`.
+- **Equations & code:** mark TeX terms with `\step{1}{…}`, `\step{2}{…}` and add `data-term-build="click"` (or `data-term-effect="color"` / `data-pulse-term="2"`). On `<pre>` code blocks, use `data-build-lines="each; highlight:3-5; dim:7"`.
+- **Complex timelines** (disappear, by-paragraph reveal, media play/pause/seek, multiple builds on one object): put `<script type="application/deckwerk-timeline">[…]</script>` in the `<section>`, targeting objects by `data-element-id`. Run `slide-agent capabilities morph builds equation-builds` for full examples.
+
 ## 3. Put it in the deck
 
     slide-agent apply . --html drafts/slide.html --after 8    # insert after slide 8
