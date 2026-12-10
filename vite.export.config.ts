@@ -87,6 +87,9 @@ export default defineConfig({
       // The app's per-grammar dynamic imports cannot work in a classic script
       // opened from file://; the export loads code-highlight.js instead.
       { find: /^\.\/codeAssets\.js$/, replacement: resolve(__dirname, 'src/renderer/export/codeAssetsStandalone.ts') },
+      // pdf.js can neither start its worker nor fetch a PDF from file://; the
+      // export shows PDFs in Chromium's viewer instead.
+      { find: /^\.\/pdfPages\.js$/, replacement: resolve(__dirname, 'src/renderer/export/pdfPagesStandalone.ts') },
       { find: '@shared', replacement: resolve(__dirname, 'src/shared') },
     ],
   },

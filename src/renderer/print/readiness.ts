@@ -9,6 +9,7 @@ import {
   type MemberFrame,
 } from '../player/videoSync.js';
 import { whenCodeHighlighted } from '../player/codeRender.js';
+import { whenPdfPageDrawn } from '../player/pdfPages.js';
 
 const eventOrTimeout = (target: EventTarget, event: string, timeout = 5_000): Promise<void> =>
   new Promise((resolve) => {
@@ -25,6 +26,9 @@ const eventOrTimeout = (target: EventTarget, event: string, timeout = 5_000): Pr
   });
 
 async function settleImage(image: HTMLImageElement): Promise<void> {
+  // A PDF's picture has no source until pdf.js has drawn its page, and a
+  // picture with no source already counts as complete.
+  await whenPdfPageDrawn(image);
   if (!image.complete) await Promise.race([
     eventOrTimeout(image, 'load'),
     eventOrTimeout(image, 'error'),

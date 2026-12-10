@@ -17,14 +17,17 @@ describe('media assets and borders', () => {
     (name) => expect(classifyMedia(name)).toBe('image'),
   );
 
-  it('keeps a PDF as a vector-backed embedded document', () => {
+  it('draws a PDF into a picture from the vector file, not an embedded viewer', () => {
     const node = renderElement({
       ...base, id: 'pdf', type: 'image', src: 'assets/paper.pdf', fit: 'contain',
       alt: '', sourceBox: null,
     }, { resolveSrc: (src) => `deck://${src}` });
-    const pdf = node.querySelector('embed')!;
-    expect(pdf.type).toBe('application/pdf');
-    expect(pdf.src).toContain('paper.pdf#page=1');
+    // pdf.js draws the first page into this picture (player pdfPages.ts); the
+    // deck keeps the PDF itself.
+    expect(node.querySelector('embed')).toBeNull();
+    const picture = node.querySelector<HTMLImageElement>('img')!;
+    expect(picture.dataset.pdfSrc).toBe('deck://assets/paper.pdf');
+    expect(picture.style.objectFit).toBe('contain');
   });
 
   it('overlays editable coloured borders without putting them in the media box model', () => {
