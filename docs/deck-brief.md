@@ -49,10 +49,8 @@ Put images in `assets/` (or run `slide-agent asset import . <file>`) and refer t
 Iterate in a browser, e.g. `chromium --headless --screenshot=/tmp/s.png
 --window-size=1920,1080 drafts/slide.html`. Nothing here involves DeckWerk.
 
-For something that needs JavaScript (a live chart, a demo), write it as its own
-self-contained page, then `slide-agent web add . chart.html --size 1680x620` and
-paste the `<div data-element="web" …>` it prints beside a normal title. No network
-while presenting. If a script lays the page out after load, call `deckwerk.ready(promise)` so the deck waits for it.
+For something that needs JavaScript (a live chart, a demo), write it as its own self-contained page, then `slide-agent web add . chart.html --size 1680x620` and paste the `<div data-element="web" …>` it prints beside a normal title. No network while presenting; if a script lays the page out after load, call `deckwerk.ready(promise)` so the deck waits for it.
+**Morph & builds:** pair objects across consecutive `<section>`s with `data-morph="<id>"` (same type, unique per slide) and `data-morph-from-previous="true"` (optional `data-morph-duration="800"`) on the second `<section>` (paired math with different TeX morphs glyph by glyph). Within a slide, use `data-build="click"|"afterPrev"|"withPrev"|"afterPrev+300"`, optional `data-build-effect="dissolve"|"blur"|"pop"|"draw"`, `data-build-duration`, `data-build-order="2"`, emphasis (`data-pulse`/`data-jiggle`/`data-pop`), equation terms (`\step{1}{…}` + `data-term-build="click"`), code lines (`data-build-lines="each; highlight:3-5; dim:7"`), or `<script type="application/deckwerk-timeline">` (`slide-agent capabilities morph builds equation-builds`).
 
 ## 3. Put it in the deck
 

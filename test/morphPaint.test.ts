@@ -155,4 +155,28 @@ describe('blending paint across the transition', () => {
     expect(head?.keyframes[0]).toMatchObject({ fill: '#111111' });
     expect(head?.keyframes[1]).toMatchObject({ fill: '#dd0000' });
   });
+
+  it('keeps a paint-blend ghost in the source box and scales it toward the target instead of double-scaling', () => {
+    const host = present(morphDeck(
+      [title('eq1', '$$x^2$$', {
+        morphId: 'eq', x: 120, y: 200, w: 1680, h: 210, align: 'center', valign: 'middle',
+        style: { 'font-size': '50px' },
+      })],
+      [title('eq2', '<span style="font-size: 38px;">$$x^2$$</span>', {
+        morphId: 'eq', x: 120, y: 174, w: 1680, h: 210, align: 'center', valign: 'middle',
+        style: { 'font-size': '38px' },
+      })],
+    ));
+    const target = host.querySelector<HTMLElement>('[data-element-id="eq2"]')!;
+    const ghost = target.nextElementSibling as HTMLElement;
+    expect(ghost.classList.contains('morph-ghost')).toBe(true);
+    // Ghost keeps the source's own box (y=200), not the target's (y=174).
+    expect(ghost.style.top).toBe('200px');
+    const onGhost = calls.find((call) => call.target === ghost && call.keyframes[0].transform !== undefined)!;
+    // At offset 0, the ghost starts at the source's settled transform (none),
+    // never scaled up by sourceFont / targetFont.
+    expect(onGhost.keyframes[0].transform).toBe('none');
+    // At offset 1, the ghost shrinks toward the target (38 / 50 = 0.76).
+    expect(onGhost.keyframes.at(-1)!.transform).toContain('scale(0.76, 0.76)');
+  });
 });
