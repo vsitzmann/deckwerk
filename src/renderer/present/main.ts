@@ -12,6 +12,7 @@ import { hideCursorWhenIdle } from '../player/idleCursor.js';
 import { eventOnInteractiveWeb, slideLinkFromEvent } from '../player/links.js';
 import { selectionPreventsAdvance } from '../player/presentationPointer.js';
 import { rewriteCssAssetUrls } from '../player/render.js';
+import { createLaserPointer } from '../player/laserPointer.js';
 
 /**
  * The fullscreen presentation window. Thin by design: it renders the deck with
@@ -22,6 +23,8 @@ import { rewriteCssAssetUrls } from '../player/render.js';
 const root = document.getElementById('root');
 if (!root) throw new Error('missing #root');
 hideCursorWhenIdle(document.body);
+/** Speaker View's laser pointer, over this window's slide. */
+const laser = createLaserPointer(() => root.querySelector<HTMLElement>(':scope > .stage'));
 
 let player: Player | null = null;
 let session: DeckSession | null = null;
@@ -33,7 +36,7 @@ let themeLink: HTMLStyleElement | null = null;
  * timers carried over rather than restarted.
  */
 const resume = resumePoint(new URLSearchParams(location.search));
-const startedAt = resume?.startedAt ?? Date.now();
+let startedAt = resume?.startedAt ?? Date.now();
 let slideStartedAt = resume?.slideStartedAt ?? startedAt;
 let timedSlide = resume?.slide ?? -1;
 /**
@@ -80,7 +83,8 @@ function publish(): void {
 }
 
 function toggleBlank(): void {
-  player?.toggleBlank();
+  // A blanked screen shows nothing, the laser included.
+  if (player?.toggleBlank()) laser.show(null);
   publish();
 }
 
@@ -194,6 +198,14 @@ window.api.onPresentCommand((command: PresentationCommand) => {
   }
   else if (command.type === 'toggleBlank') toggleBlank();
   else if (command.type === 'videoRate') player.changeVideoRate(command.change);
+  else if (command.type === 'resetTimer') {
+    // Published like any move, so Switch displays carries the new start along.
+    startedAt = Date.now();
+    slideStartedAt = startedAt;
+    publish();
+  } else if (command.type === 'laser') {
+    laser.show(player.isBlanked() ? null : command.at);
+  }
 });
 
 // Live updates while presenting (editing on a second screen mid-rehearsal).

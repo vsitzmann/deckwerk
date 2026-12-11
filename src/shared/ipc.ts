@@ -253,9 +253,21 @@ export type { AgentContextDraft, AgentRequest, AgentResponse };
 
 export type PresentationCommand =
   | { type: 'next' | 'prev' | 'toggleBlank' | 'swapDisplays' | 'exit' }
+  /** Restart the presentation and slide timers from now; the surface that owns the cursor owns the clocks. */
+  | { type: 'resetTimer' }
   | { type: 'goTo'; slide: number }
   /** The presenter's video speed for the current slide (`>` / `<` / `=`). */
-  | { type: 'videoRate'; change: 'faster' | 'slower' | 'normal' };
+  | { type: 'videoRate'; change: 'faster' | 'slower' | 'normal' }
+  /**
+   * The presenter's laser pointer, as fractions of the slide's width and
+   * height (0–1 from its top-left corner); `null` takes it off the slide.
+   */
+  | { type: 'laser'; at: LaserPoint | null };
+
+export interface LaserPoint {
+  x: number;
+  y: number;
+}
 
 export interface PresentationState {
   cursor: { slide: number; step: number };
@@ -299,6 +311,7 @@ export type WebExportQuality = 'original' | 'balanced' | 'compact';
 
 export interface WebExportRequest {
   quality?: WebExportQuality;
+  speakerView?: boolean;
 }
 
 export interface PdfExportRequest {
