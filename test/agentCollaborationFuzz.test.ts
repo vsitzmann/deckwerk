@@ -133,6 +133,17 @@ class Walk {
     }
   }
 
+  /** Visible slides' indices in `this.order`; CLI numeric refs count only these. */
+  visibleIndices(): number[] {
+    return this.order.map((_, index) => index).filter((index) => !this.slides.get(this.order[index])!.skipped);
+  }
+
+  /** 1-based visible rail number for `this.order[index]`, or null if skipped. */
+  visibleNumberOf(index: number): number | null {
+    const pos = this.visibleIndices().indexOf(index);
+    return pos >= 0 ? pos + 1 : null;
+  }
+
   /* --- the agent ------------------------------------------------------------ */
 
   /** One section of new content, with the phrases it puts in the deck. */
@@ -191,10 +202,13 @@ class Walk {
     for (const section of fresh) {
       page = page.replace(/<section class="slide" data-placeholder="true">\s*<h1 class="role-title">Title<\/h1>\s*<\/section>/, section.html);
     }
-    const where = this.pick(['last', 'last', 'first', 'number', 'id']);
-    const anchorIndex = Math.floor(this.next() * this.order.length);
+    const visible = this.visibleIndices();
+    const where = this.pick(['last', 'last', 'first', ...(visible.length > 0 ? ['number' as const] : []), 'id']);
+    const anchorIndex = where === 'number'
+      ? this.pick(visible)
+      : Math.floor(this.next() * this.order.length);
     const after = where === 'first' ? '0'
-      : where === 'number' ? String(anchorIndex + 1)
+      : where === 'number' ? String(this.visibleNumberOf(anchorIndex)!)
         : where === 'id' ? this.order[anchorIndex] : null;
     const file = `add-${++this.pages}.html`;
     const watched = after === null && this.ws.saveWatched && this.chance(0.4);
@@ -481,16 +495,18 @@ class Walk {
    * trades them, and `moved` counts exactly the slides that moved.
    */
   async editScattered(): Promise<void> {
+    const visible = this.visibleIndices();
     const places: number[] = [];
     const want = this.pick([2, 3]);
-    for (let attempt = 0; attempt < 30 && places.length < want; attempt++) {
-      const index = Math.floor(this.next() * this.order.length);
+    for (let attempt = 0; attempt < 30 && places.length < want && visible.length > 0; attempt++) {
+      const index = this.pick(visible);
       if (places.every((other) => Math.abs(other - index) > 1)) places.push(index);
     }
     if (places.length < 2) return this.editPage();
     places.sort((a, b) => a - b);
     const scope = places.map((index) => this.order[index]);
-    const exported = await this.ws.run('inspect', '.', '--html', '--slide', places.map((index) => index + 1).join(','));
+    const numbers = places.map((index) => this.visibleNumberOf(index)!);
+    const exported = await this.ws.run('inspect', '.', '--html', '--slide', numbers.join(','));
     this.expect(exported.code === 0, `inspect failed: ${exported.stderr}`);
     const dom = new JSDOM(exported.stdout);
     const doc = dom.window.document;
@@ -584,8 +600,10 @@ class Walk {
     this.expect(start.code === 0, `new failed: ${start.stderr}`);
     const page = start.stdout.replace(
       /<section class="slide" data-placeholder="true">\s*<h1 class="role-title">Title<\/h1>\s*<\/section>/, () => copy);
-    const anchorIndex = Math.floor(this.next() * this.order.length);
-    const after = this.chance(0.5) ? String(anchorIndex + 1) : null;
+    const visible = this.visibleIndices();
+    const useNumber = visible.length > 0 && this.chance(0.5);
+    const anchorIndex = useNumber ? this.pick(visible) : Math.floor(this.next() * this.order.length);
+    const after = useNumber ? String(this.visibleNumberOf(anchorIndex)!) : null;
     const file = `copy-${++this.pages}.html`;
     this.log(`copy ${sourceId} into a new page (apply${after === null ? '' : ` --after ${after}`})`);
     await this.ws.write(file, page);

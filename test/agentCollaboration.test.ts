@@ -506,7 +506,9 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     const workspace = await open(kind);
     const order = async () => (await workspace.deck()).slides.map((slide) => slide.id);
     const before = await order();
-    await workspace.write('scattered.html', (await exportPage(workspace, '2,5,8'))
+    // `review` is skipped (no rail number, so named by id); `details` and
+    // `closing` are visible rail numbers 4 and 7.
+    await workspace.write('scattered.html', (await exportPage(workspace, 'review,4,7'))
       .replace('Review body text', 'Review body text, revised')
       .replace('Agent fixture closing', 'Agent fixture closing, revised'));
     const result = landed(await apply(workspace, 'scattered.html'), workspace);
@@ -903,10 +905,11 @@ describe.skipIf(!electronBinary)('a hosted session', { timeout: 240_000 }, () =>
     const synced = sectionIds(await hosted.read('placed.html')) as string[];
     expect((await hosted.deck()).slides.slice(-2).map((slide) => slide.id)).toEqual(synced);
 
+    // Slide 2 in the visible rail is `builds` (index 2, after skipped `review`).
     const placed = landed(await apply(hosted, 'placed.html', '--after', '2'), hosted);
     expect(placed.changes.inserted).toEqual(synced);
     const ids = (await hosted.deck()).slides.map((slide) => slide.id);
-    expect(ids.slice(2, 4)).toEqual(synced);
+    expect(ids.slice(3, 5)).toEqual(synced);
     expect(ids).toHaveLength(new Set(ids).size);
     await until(async () => (await hosted.mirrorDeck()).slides.map((slide) => slide.id).join() === ids.join(), 'the mirror');
 

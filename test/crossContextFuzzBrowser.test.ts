@@ -1067,7 +1067,9 @@ async function performOp(
       // Type a misspelling, wait for Harper's mark, and take the first
       // suggestion from the right-click menu: a programmatic edit inside the
       // live session that must land in the box being edited, as its own step.
-      await session.type(' wrold ');
+      // Prefix with a real word so Harper never shadows the Spelling lint with a
+      // sentence-initial Capitalization lint when the caret is at offset 0.
+      await session.type(' hello wrold ');
       let point: { x: number; y: number } | null = null;
       const deadline = Date.now() + 20_000;
       while (!point && Date.now() < deadline) {

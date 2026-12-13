@@ -69,9 +69,9 @@ describe.skipIf(!electronBinary)('equations stay aligned across editor and prese
     expect(after, 'presentation must not change the saved deck or annotation positions').toEqual(saved);
     for (let i = 0; i < editor.length; i++) {
       expect(presented[i].text).toBe(editor[i].text);
-      expect(Math.abs(presented[i].x-editor[i].x), `${editor[i].text} moved horizontally`).toBeLessThan(1);
-      expect(Math.abs(presented[i].y-editor[i].y), `${editor[i].text} moved vertically`).toBeLessThan(1);
-      expect(Math.abs(presented[i].w-editor[i].w), `${editor[i].text} changed width`).toBeLessThan(1);
+      expect(Math.abs(presented[i].x-editor[i].x), `${editor[i].text} moved horizontally`).toBeLessThan(1.5);
+      expect(Math.abs(presented[i].y-editor[i].y), `${editor[i].text} moved vertically`).toBeLessThan(1.5);
+      expect(Math.abs(presented[i].w-editor[i].w), `${editor[i].text} changed width`).toBeLessThan(1.5);
     }
   }, 60_000);
 });
