@@ -48,12 +48,16 @@ async function checkShow(editor: Page, audience: Page | FrameLocator, speaker: P
   expect(editor.context().pages()).toHaveLength(2);
   await speaker.locator('.speaker-next-button').click();
   await audience.locator('#stage [data-element-id="t2"]').waitFor();
-  // WebKit on macOS can restore the editor before the native window closes.
+  // Observe the actual WindowProxy from the editor. WebKit on macOS
+  // can keep the Playwright page target around after a script calls close().
   const companion = editor.context().pages().find(page => page !== editor)!;
-  await Promise.all([companion.waitForEvent('close'), speaker.locator('.speaker-end').click()]);
+  await companion.evaluate(() => { window.opener.__companion = window; });
+  const closed = () => editor.evaluate(() => (window as Window & { __companion?: Window }).__companion?.closed);
+  expect(await closed()).toBe(false);
+  await speaker.locator('.speaker-end').click();
   await editor.locator(overlay).waitFor({ state: 'detached' });
   await editor.locator('[data-slide-id="s2"].active').waitFor();
-  expect(editor.context().pages()).toEqual([editor]);
+  await expect.poll(closed, { timeout: 10_000 }).toBe(true);
 }
 
 for (const engine of [chromium, firefox, webkit]) {
@@ -168,7 +172,11 @@ it.each(layouts)('Chromium places the audience and Speaker View on separate disp
     return log;
   });
   await editor.bringToFront();
-  const [speaker] = await Promise.all([editor.waitForEvent('popup'), present(editor)]).catch(async error => {
+  const speaker = await Promise.all([editor.waitForEvent('popup'), present(editor)]).then(async ([popup]) => {
+    await popup.waitForURL(url => url.pathname.endsWith('/present.html'));
+    expect(new URL(popup.url()).searchParams.get('role'), popup.url()).toBe('speaker');
+    return popup;
+  }).catch(async error => {
     console.error('After Present', {
       events: await events.jsonValue(),
       ...await displays(editor),

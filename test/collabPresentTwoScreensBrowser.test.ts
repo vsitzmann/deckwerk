@@ -61,8 +61,12 @@ const TWO_SCREENS = `(() => {
     // Chrome moves the window to the screen asked for, unless the window
     // manager keeps it where it is (Hyprland).
     if (options && options.screen && !window.__windowStaysPut) {
-      details.currentScreen = options.screen;
-      details.dispatchEvent(new Event('currentscreenchange'));
+      const arrive = () => {
+        details.currentScreen = options.screen;
+        details.dispatchEvent(new Event('currentscreenchange'));
+      };
+      if (window.__moveDelay) setTimeout(arrive, window.__moveDelay);
+      else arrive();
     }
     return requestFullscreen.call(this);
   };
@@ -198,6 +202,21 @@ describe.skipIf(!electronBinary)('presenting from the browser with a second scre
       (id) => id === 's2',
     );
   }, 90_000);
+
+  it('waits for a cross-display fullscreen animation before deciding the window stayed put', async () => {
+    const editor = await openEditorWithTwoScreens();
+    await editor.evaluate('window.__moveDelay = 500');
+    await editor.clickByText('#toolbar button', 'Present', 'Present');
+
+    const [popup] = await eventually(
+      async () => editor.evaluate<Array<{ url: string }>>('window.__opened'),
+      'no companion window opened after fullscreen',
+      (list) => list.length === 1,
+    );
+    expect(new URL(popup.url, 'http://x/').searchParams.get('role')).toBe('speaker');
+    expect(await editor.evaluate('document.fullscreenElement?.tagName')).toBe('IFRAME');
+  }, 90_000);
+
   it('falls back to Speaker View here, slides in their own window, when the window manager keeps the fullscreen on the laptop', async () => {
     // BUG (fixed): on Hyprland (Omarchy) the fullscreen meant for the
     // projector stayed on the laptop, Speaker View's pop-up took it over, and
