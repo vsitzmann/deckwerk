@@ -274,10 +274,11 @@ async function main(argv) {
       const scope = await slideScope(flags, options);
       if (!scope) fail('render needs --selected, --slide, or --all', EXIT_USAGE);
       const context = await api('/api/context');
+      const visibleOutline = context.outline.filter((row) => !row.hidden);
       const wanted = scope === 'all'
         ? context.outline
         : scope.split(',').map((ref) => {
-          const entry = context.outline.find((row) => row.id === ref) ?? (/^\d+$/.test(ref) ? context.outline[Number(ref) - 1] : null);
+          const entry = context.outline.find((row) => row.id === ref) ?? (/^\d+$/.test(ref) ? visibleOutline[Number(ref) - 1] : null);
           if (!entry) fail(`no slide ${ref}`);
           return entry;
         });
