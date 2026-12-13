@@ -1,6 +1,6 @@
 name: Electron system dependencies
 description: >
-  xvfb, ffmpeg and the shared libraries Electron needs, installed from a .deb
+  xvfb, ffmpeg, Poppler for PDF pixel checks and the shared libraries Electron needs, installed from a .deb
   cache keyed on the runner image, so a slow Ubuntu mirror cannot eat a job's
   whole time budget.
 
@@ -19,7 +19,7 @@ runs:
       id: key
       shell: bash
       env:
-        PACKAGES: xvfb ffmpeg libnss3 libgtk-3-0 libasound2t64
+        PACKAGES: xvfb ffmpeg poppler-utils libnss3 libgtk-3-0 libasound2t64
       run: |
         echo "packages=$PACKAGES" >> "$GITHUB_OUTPUT"
         list=$(printf '%s' "$PACKAGES" | sha256sum | cut -c1-12)
