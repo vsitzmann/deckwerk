@@ -15,6 +15,7 @@ import { applyTableColumnWidths } from '@shared/paragraphs.js';
 import { isEmbeddableWebSrc, webReadinessAction } from '@shared/webBridge.js';
 import { syncWipe } from './wipe.js';
 import { renderCodeBody } from './codeRender.js';
+import { renderAudioBody } from './audioRender.js';
 import renderMathInElement from 'katex/contrib/auto-render';
 import 'katex/dist/katex.min.css';
 import { katexTermOptions } from '@shared/equationTerms.js';
@@ -829,6 +830,10 @@ function renderBody(el: SlideElement, opts: RenderOptions): HTMLElement | SVGEle
 
     case 'video':
       return renderVideo(el, opts);
+
+    case 'audio':
+      if (isPendingSrc(el.src)) return renderPendingPlaceholder(el.src);
+      return renderAudioBody(el, { resolveSrc: opts.resolveSrc, live: (opts.mediaPreload ?? 'auto') !== 'metadata' });
 
     case 'shape':
       return renderShape(el);

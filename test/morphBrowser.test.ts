@@ -36,10 +36,21 @@ const PNG_BASE64 =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 /** Every paired object's rendered geometry, keyed by element id. */
+interface Box { left: number; top: number; right: number; bottom: number }
+
+interface VisibleSample {
+  box: Box;
+  ink: Box | null;
+  opacity: number;
+  kind: 'target' | 'ghost';
+}
+
 interface Frame {
   slideId: string;
-  boxes: Record<string, { left: number; top: number; right: number; bottom: number }>;
-  inks: Record<string, { left: number; top: number; right: number; bottom: number }>;
+  boxes: Record<string, Box>;
+  inks: Record<string, Box>;
+  /** All rendered nodes representing a target id (the target itself plus any paint-blend ghost). */
+  nodes: Record<string, VisibleSample[]>;
 }
 
 let workDir = '';
@@ -137,7 +148,27 @@ function fixtureDeck(imageSrc: string): Deck {
       id: 'math-1', morphId: 'math', html: 'Energy $E = mc^2$ today',
       x: 200, y: 950, w: 800, h: 100, align: 'center', style: { 'font-size': '44px' },
     }),
+    // Display equation resized with an inline font-size span on the next slide
+    // (same box size, smaller font — the exact case where a paint-blend ghost
+    // used to get double-scaled and balloon before moving).
+    textElement({
+      id: 'eq-1', morphId: 'eq',
+      html: String.raw`$$\min_{D} \; \mathbb{E}\left\| D(x_\sigma) - x_0 \right\|_2^2$$`,
+      x: 120, y: 200, w: 1680, h: 210, align: 'center', valign: 'middle',
+      style: { 'font-size': '50px' },
+    }),
+    // Text that both shrinks and changes colour.
+    textElement({
+      id: 'recolor-1', morphId: 'recolor', html: 'Shrink and recolour',
+      x: 120, y: 440, w: 900, h: 100, align: 'left', valign: 'top',
+      style: { 'font-size': '56px', color: '#111827' },
+    }),
     shapeElement({ id: 'rect-1', morphId: 'rect', x: 1500, y: 900, w: 300, h: 140 }),
+    // Gradient shape whose gradient and size both change (uses a paint-blend ghost).
+    shapeElement({
+      id: 'grad-1', morphId: 'grad', x: 100, y: 580, w: 260, h: 120,
+      fill: '#2563eb', fillGradient: { to: '#9333ea', angle: 270, kind: 'linear' },
+    }),
     shapeElement({
       id: 'arrow-1', morphId: 'arrow', shape: 'arrow', rot: 90, arrowEnd: true,
       x: 1000, y: 600, w: 300, h: 2, fill: null, stroke: '#111827', strokeWidth: 6,
@@ -149,6 +180,17 @@ function fixtureDeck(imageSrc: string): Deck {
     {
       id: 'image-1', morphId: 'image', type: 'image', src: imageSrc, ...base,
       x: 1200, y: 300, w: 200, h: 200, fit: 'fill', alt: '', sourceBox: null,
+    } as SlideElement,
+    // Code block whose scheme and box size both change.
+    {
+      id: 'code-1', morphId: 'code', type: 'code', ...base,
+      x: 1440, y: 260, w: 400, h: 160, code: 'x = 1 + 2', language: 'python',
+      scheme: 'github-light', fontSize: 28,
+    } as SlideElement,
+    // HTML region whose style and box size both change.
+    {
+      id: 'html-1', morphId: 'html', type: 'html', ...base,
+      x: 1440, y: 460, w: 360, h: 120, html: '<div style="width:100%;height:100%;background:#dbeafe;"></div>',
     } as SlideElement,
     // Unpaired: leaves as a ghost, so the pairs share the stage with fades.
     shapeElement({ id: 'leaving', x: 40, y: 40, w: 120, h: 120, fill: '#dc2626' }),
@@ -185,11 +227,26 @@ function fixtureDeck(imageSrc: string): Deck {
       id: 'math-2', morphId: 'math', html: 'Energy $E = mc^2$ today',
       x: 1000, y: 980, w: 800, h: 100, align: 'right', style: { 'font-size': '44px' },
     }),
+    textElement({
+      id: 'eq-2', morphId: 'eq',
+      html: String.raw`<span style="font-size: 38px;">$$\min_{D} \; \mathbb{E}\left\| D(x_\sigma) - x_0 \right\|_2^2$$</span>`,
+      x: 120, y: 174, w: 1680, h: 210, align: 'center', valign: 'middle',
+      style: { 'font-size': '38px' },
+    }),
+    textElement({
+      id: 'recolor-2', morphId: 'recolor', html: 'Shrink and recolour',
+      x: 600, y: 480, w: 700, h: 100, align: 'left', valign: 'top',
+      style: { 'font-size': '36px', color: '#dc2626' },
+    }),
     // Flipped on this slide, plain on the next: the authored transform has to
     // survive both directions.
     shapeElement({
       id: 'rect-2', morphId: 'rect', x: 300, y: 900, w: 500, h: 100,
       style: { transform: 'scaleX(-1)' },
+    }),
+    shapeElement({
+      id: 'grad-2', morphId: 'grad', x: 1100, y: 680, w: 420, h: 180,
+      fill: '#059669', fillGradient: { to: '#0284c7', angle: 180, kind: 'linear' },
     }),
     shapeElement({
       id: 'arrow-2', morphId: 'arrow', shape: 'arrow', rot: 24, arrowEnd: true,
@@ -204,6 +261,16 @@ function fixtureDeck(imageSrc: string): Deck {
     {
       id: 'image-2', morphId: 'image', type: 'image', src: imageSrc, ...base,
       x: 60, y: 620, w: 420, h: 120, fit: 'fill', alt: '', sourceBox: null,
+      style: { 'border-radius': '16px' },
+    } as SlideElement,
+    {
+      id: 'code-2', morphId: 'code', type: 'code', ...base,
+      x: 900, y: 200, w: 520, h: 200, code: 'x = 1 + 2', language: 'python',
+      scheme: 'github-dark', fontSize: 32,
+    } as SlideElement,
+    {
+      id: 'html-2', morphId: 'html', type: 'html', ...base,
+      x: 800, y: 420, w: 220, h: 90, html: '<div style="width:100%;height:100%;background:#fee2e2;"></div>',
     } as SlideElement,
     // Arriving unpaired: fades in, and must not disturb the movers.
     shapeElement({ id: 'arriving', x: 1760, y: 40, w: 120, h: 120, fill: '#16a34a' }),
@@ -238,7 +305,11 @@ function fixtureDeck(imageSrc: string): Deck {
   return deck;
 }
 
-/** Read every element's rendered box, and every text's rendered ink box. */
+/**
+ * Read every element's rendered box, every text's rendered ink box, and every
+ * live representation (target plus any paint-blend ghost right after it) with
+ * its computed opacity.
+ */
 const CAPTURE = `(() => {
   const slide = document.querySelector('.slide');
   const round = (rect) => ({
@@ -247,39 +318,92 @@ const CAPTURE = `(() => {
     right: Math.round(rect.right * 100) / 100,
     bottom: Math.round(rect.bottom * 100) / 100,
   });
+  const measureInk = (node) => {
+    const content = node.querySelector('.text-content');
+    if (!content) return null;
+    // Display math (.katex-display, .katex, .katex-html) is display: block
+    // at 100% container width, so a Range over .text-content measures the
+    // container width instead of the glyphs. Union the .katex-html > span
+    // children when the content is a display equation.
+    const displays = content.querySelectorAll('.katex-display .katex-html > span');
+    if (displays.length > 0 && content.textContent.trim() === [...content.querySelectorAll('.katex-display')].map((d) => d.textContent).join('').trim()) {
+      let left = Infinity, top = Infinity, right = -Infinity, bottom = -Infinity;
+      for (const base of displays) {
+        const r = base.getBoundingClientRect();
+        if (r.width === 0 && r.height === 0) continue;
+        left = Math.min(left, r.left);
+        top = Math.min(top, r.top);
+        right = Math.max(right, r.right);
+        bottom = Math.max(bottom, r.bottom);
+      }
+      if (left < right && top < bottom) return round({ left, top, right, bottom });
+    }
+    const range = document.createRange();
+    range.selectNodeContents(content);
+    const rect = round(range.getBoundingClientRect());
+    range.detach?.();
+    return rect;
+  };
   const boxes = {};
   const inks = {};
+  const nodes = {};
   for (const node of slide.querySelectorAll('[data-element-id]')) {
     const id = node.dataset.elementId;
-    boxes[id] = round(node.getBoundingClientRect());
-    const content = node.querySelector('.text-content');
-    if (content) {
-      const range = document.createRange();
-      range.selectNodeContents(content);
-      inks[id] = round(range.getBoundingClientRect());
+    const box = round(node.getBoundingClientRect());
+    const ink = measureInk(node);
+    boxes[id] = box;
+    if (ink) inks[id] = ink;
+    const list = [{
+      box,
+      ink,
+      opacity: Number(getComputedStyle(node).opacity),
+      kind: 'target',
+    }];
+    // Paint-blend ghosts are inserted right after their target (unpaired
+    // leaving ghosts carry data-morph-source-id and sit at the end of the slide).
+    let sibling = node.nextElementSibling;
+    while (sibling && sibling.classList.contains('morph-ghost') && !sibling.dataset.morphSourceId) {
+      list.push({
+        box: round(sibling.getBoundingClientRect()),
+        ink: measureInk(sibling),
+        opacity: Number(getComputedStyle(sibling).opacity),
+        kind: 'ghost',
+      });
+      sibling = sibling.nextElementSibling;
     }
+    nodes[id] = list;
   }
-  return { slideId: slide.dataset.slideId, boxes, inks };
+  return { slideId: slide.dataset.slideId, boxes, inks, nodes };
 })()`;
 
+const SAMPLE_FRACTIONS = [0, 0.25, 0.49, 0.51, 0.75, 0.999] as const;
+
 /**
- * Advance one slide and freeze every animation at its first frame, then report
- * the geometry before and after. Both happen in one page turn so no frame of
- * the transition can elapse between them.
+ * Advance one slide and sample every animation across its duration (including
+ * offset 0, across the midpoint swap, and just before end), then report the
+ * settled target state too. All in one page turn so no frame can slip between
+ * samples.
  */
-const ADVANCE_AND_FREEZE = `(() => {
+const ADVANCE_AND_SAMPLE = `(() => {
   const capture = () => ${CAPTURE};
   const before = capture();
   window.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-  for (const animation of document.getAnimations()) {
-    animation.pause();
-    animation.currentTime = 0;
+  const animations = document.getAnimations();
+  for (const animation of animations) animation.pause();
+  const samples = [];
+  for (const fraction of ${JSON.stringify(SAMPLE_FRACTIONS)}) {
+    for (const animation of animations) {
+      const end = Number(animation.effect?.getComputedTiming().endTime ?? 0);
+      animation.currentTime = end * fraction;
+    }
+    samples.push(capture());
   }
-  const after = capture();
-  // Hand the slide back to CSS so the next transition starts from the settled
-  // render rather than from this frozen first frame.
-  for (const animation of document.getAnimations()) animation.cancel();
-  return { before, after };
+  // Hand the slide back to CSS so we can read the settled render and so the
+  // next transition starts from the settled slide.
+  for (const animation of animations) animation.cancel();
+  for (const ghost of document.querySelectorAll('.slide > .morph-ghost')) ghost.remove();
+  const settled = capture();
+  return { before, samples, settled };
 })()`;
 
 /**
@@ -360,11 +484,12 @@ describe.skipIf(!electronBinary)('Morph geometry in the browser', () => {
     for (const step of [1, 2]) {
       const previous = deck.slides[step];
       const next = deck.slides[step + 1];
-      const { before, after } = await presentation.evaluate<{
-        before: Frame; after: Frame;
-      }>(ADVANCE_AND_FREEZE);
+      const { before, samples, settled } = await presentation.evaluate<{
+        before: Frame; samples: Frame[]; settled: Frame;
+      }>(ADVANCE_AND_SAMPLE);
       expect(before.slideId).toBe(previous.id);
-      expect(after.slideId).toBe(next.id);
+      expect(samples[0].slideId).toBe(next.id);
+      expect(settled.slideId).toBe(next.id);
 
       const pairs = next.elements.flatMap((target) => {
         const source = previous.elements
@@ -375,43 +500,163 @@ describe.skipIf(!electronBinary)('Morph geometry in the browser', () => {
       // The fixture is only worth anything if it really is pairing objects.
       expect(pairs.length).toBeGreaterThanOrEqual(5);
 
+      const sizeOf = (rect: Box) => ({ w: rect.right - rect.left, h: rect.bottom - rect.top });
+      const at = (rect: Box, fraction: { x: number; y: number }) => ({
+        x: rect.left + fraction.x * (rect.right - rect.left),
+        y: rect.top + fraction.y * (rect.bottom - rect.top),
+      });
+
       for (const { source, target } of pairs) {
         const isText = source.type === 'text' && target.type === 'text';
         const from = (isText ? before.inks : before.boxes)[source.id];
-        const to = (isText ? after.inks : after.boxes)[target.id];
+        const end = (isText ? settled.inks : settled.boxes)[target.id];
         expect(from, `${source.id} was never measured`).toBeTruthy();
-        expect(to, `${target.id} was never measured`).toBeTruthy();
+        expect(end, `${target.id} was never measured`).toBeTruthy();
         const label = `${previous.id} -> ${next.id}: ${source.id} -> ${target.id}`;
-
-        // The no-fly-in assertion: the point the object is anchored on has
-        // to be the point its source was anchored on, to within a device
-        // pixel or two of layout rounding.
         const anchor = anchorFraction(target);
-        const at = (rect: typeof from, fraction: { x: number; y: number }) => ({
-          x: rect.left + fraction.x * (rect.right - rect.left),
-          y: rect.top + fraction.y * (rect.bottom - rect.top),
-        });
-        const started = at(to, anchor);
-        const wanted = at(from, anchor);
-        expect(Math.hypot(started.x - wanted.x, started.y - wanted.y), `${label} anchor`)
-          .toBeLessThan(3);
-
-        // And it has to be the same size, which for re-wrapped text it cannot
-        // be. Text carries a few tenths of a percent of slack: tracking does
-        // not scale with an auto-fitted font size (`letter-spacing: -0.02em`
-        // resolves against the wrapper and inherits as pixels), so a shrunk
-        // line is marginally narrower than its font ratio predicts. That is a
-        // size difference the transition interpolates away, not a jump.
-        if (rewrapped.has(target.id) || unscalable.has(target.id)) continue;
         const slack = source.type === 'text' ? 0.03 : 0.005;
-        expect(
-          Math.abs((to.right - to.left) - (from.right - from.left)),
-          `${label} width: ${to.right - to.left} vs ${from.right - from.left}`,
-        ).toBeLessThan(Math.max(2, slack * (from.right - from.left)));
-        expect(
-          Math.abs((to.bottom - to.top) - (from.bottom - from.top)),
-          `${label} height: ${to.bottom - to.top} vs ${from.bottom - from.top}`,
-        ).toBeLessThan(Math.max(2, slack * (from.bottom - from.top)));
+        const rectOf = (sample: VisibleSample): Box => (isText ? (sample.ink ?? sample.box) : sample.box);
+        const visibleAt = (frame: Frame): VisibleSample[] =>
+          (frame.nodes[target.id] ?? []).filter((entry) => entry.opacity > 0.01);
+
+        // 1. Offset 0: EVERY visible representation (target and/or ghost) must
+        // sit where the source sat, at the source's size. Checking only the
+        // target node misses a paint-blend ghost that balloons or jumps while
+        // the target is hidden behind it.
+        const startVisible = visibleAt(samples[0]);
+        expect(startVisible.length, `${label} nothing visible at t=0`).toBeGreaterThan(0);
+        for (const entry of startVisible) {
+          const rect = rectOf(entry);
+          const started = at(rect, anchor);
+          const wanted = at(from, anchor);
+          expect(Math.hypot(started.x - wanted.x, started.y - wanted.y), `${label} (${entry.kind}) start anchor`)
+            .toBeLessThan(3);
+          if (rewrapped.has(target.id) || unscalable.has(target.id)) continue;
+          const got = sizeOf(rect);
+          const want = sizeOf(from);
+          expect(Math.abs(got.w - want.w), `${label} (${entry.kind}) start width: ${got.w} vs ${want.w}`)
+            .toBeLessThan(Math.max(2, slack * want.w));
+          expect(Math.abs(got.h - want.h), `${label} (${entry.kind}) start height: ${got.h} vs ${want.h}`)
+            .toBeLessThan(Math.max(2, slack * want.h));
+        }
+
+        // 2. Just before finish (t=0.999): every visible representation must
+        // arrive at the settled target's anchor and size.
+        const endVisible = visibleAt(samples[samples.length - 1]);
+        expect(endVisible.length, `${label} nothing visible at t=0.999`).toBeGreaterThan(0);
+        for (const entry of endVisible) {
+          const rect = rectOf(entry);
+          const arrived = at(rect, anchor);
+          const wanted = at(end, anchor);
+          expect(Math.hypot(arrived.x - wanted.x, arrived.y - wanted.y), `${label} (${entry.kind}) end anchor`)
+            .toBeLessThan(4);
+          if (rewrapped.has(target.id) || unscalable.has(target.id)) continue;
+          const got = sizeOf(rect);
+          const want = sizeOf(end);
+          expect(Math.abs(got.w - want.w), `${label} (${entry.kind}) end width: ${got.w} vs ${want.w}`)
+            .toBeLessThan(Math.max(3, slack * want.w));
+          expect(Math.abs(got.h - want.h), `${label} (${entry.kind}) end height: ${got.h} vs ${want.h}`)
+            .toBeLessThan(Math.max(3, slack * want.h));
+        }
+
+        if (rewrapped.has(target.id) || unscalable.has(target.id)) continue;
+
+        // 3. No size overshoot/ballooning at any sample: for unrotated, unflipped
+        // pairs (rotation changes an axis-aligned bounding box's width/height as
+        // it turns, and a changing flip animates scale through zero), rendered
+        // width and height stay between source and target.
+        const rotatedOrFlipped = Boolean(
+          source.rot || target.rot
+          || source.flipX !== target.flipX || source.flipY !== target.flipY
+          || source.style.transform !== target.style.transform,
+        );
+        if (!rotatedOrFlipped) {
+          const fromSize = sizeOf(from);
+          const endSize = sizeOf(end);
+          const minW = Math.min(fromSize.w, endSize.w);
+          const maxW = Math.max(fromSize.w, endSize.w);
+          const minH = Math.min(fromSize.h, endSize.h);
+          const maxH = Math.max(fromSize.h, endSize.h);
+          const padW = Math.max(3, slack * maxW);
+          const padH = Math.max(3, slack * maxH);
+          for (let i = 0; i < samples.length; i++) {
+            const visible = visibleAt(samples[i]);
+            expect(visible.length, `${label} nothing visible at t=${SAMPLE_FRACTIONS[i]}`).toBeGreaterThan(0);
+            for (const entry of visible) {
+              const got = sizeOf(rectOf(entry));
+              expect(
+                got.w,
+                `${label} (${entry.kind}) t=${SAMPLE_FRACTIONS[i]} width ${got.w} outside [${minW}, ${maxW}]`,
+              ).toBeGreaterThanOrEqual(minW - padW);
+              expect(
+                got.w,
+                `${label} (${entry.kind}) t=${SAMPLE_FRACTIONS[i]} width ${got.w} outside [${minW}, ${maxW}]`,
+              ).toBeLessThanOrEqual(maxW + padW);
+              expect(
+                got.h,
+                `${label} (${entry.kind}) t=${SAMPLE_FRACTIONS[i]} height ${got.h} outside [${minH}, ${maxH}]`,
+              ).toBeGreaterThanOrEqual(minH - padH);
+              expect(
+                got.h,
+                `${label} (${entry.kind}) t=${SAMPLE_FRACTIONS[i]} height ${got.h} outside [${minH}, ${maxH}]`,
+              ).toBeLessThanOrEqual(maxH + padH);
+            }
+            // Whenever both ghost and target are visible simultaneously
+            // (dissolve), they must sit on top of each other.
+            if (visible.length === 2) {
+              const a = rectOf(visible[0]);
+              const b = rectOf(visible[1]);
+              const da = at(a, anchor);
+              const db = at(b, anchor);
+              expect(
+                Math.hypot(da.x - db.x, da.y - db.y),
+                `${label} t=${SAMPLE_FRACTIONS[i]} ghost/target anchor mismatch`,
+              ).toBeLessThan(4);
+              const sa = sizeOf(a);
+              const sb = sizeOf(b);
+              expect(
+                Math.abs(sa.w - sb.w),
+                `${label} t=${SAMPLE_FRACTIONS[i]} ghost/target width mismatch: ${sa.w} vs ${sb.w}`,
+              ).toBeLessThan(Math.max(3, slack * Math.max(sa.w, sb.w)));
+              expect(
+                Math.abs(sa.h - sb.h),
+                `${label} t=${SAMPLE_FRACTIONS[i]} ghost/target height mismatch: ${sa.h} vs ${sb.h}`,
+              ).toBeLessThan(Math.max(3, slack * Math.max(sa.h, sb.h)));
+            }
+          }
+        }
+
+        // 4. Continuity across the midpoint swap (t=0.49 -> t=0.51): swapping
+        // from ghost to target must not jump in position or size.
+        const preMid = visibleAt(samples[2])[0];
+        const postMid = visibleAt(samples[3])[0];
+        expect(preMid && postMid, `${label} missing midpoint sample`).toBeTruthy();
+        const preRect = rectOf(preMid);
+        const postRect = rectOf(postMid);
+        const totalDist = Math.hypot(
+          at(end, anchor).x - at(from, anchor).x,
+          at(end, anchor).y - at(from, anchor).y,
+        );
+        const midJump = Math.hypot(
+          at(postRect, anchor).x - at(preRect, anchor).x,
+          at(postRect, anchor).y - at(preRect, anchor).y,
+        );
+        // 2% of eased duration can move at most ~5% of total travel plus layout slack.
+        expect(midJump, `${label} midpoint anchor jump: ${midJump}px`).toBeLessThan(Math.max(12, totalDist * 0.08));
+        if (!rotatedOrFlipped) {
+          const preSize = sizeOf(preRect);
+          const postSize = sizeOf(postRect);
+          const totalDw = Math.abs(sizeOf(end).w - sizeOf(from).w);
+          const totalDh = Math.abs(sizeOf(end).h - sizeOf(from).h);
+          expect(
+            Math.abs(postSize.w - preSize.w),
+            `${label} midpoint width jump: ${preSize.w} -> ${postSize.w}`,
+          ).toBeLessThan(Math.max(6, totalDw * 0.1 + slack * Math.max(preSize.w, postSize.w)));
+          expect(
+            Math.abs(postSize.h - preSize.h),
+            `${label} midpoint height jump: ${preSize.h} -> ${postSize.h}`,
+          ).toBeLessThan(Math.max(6, totalDh * 0.1 + slack * Math.max(preSize.h, postSize.h)));
+        }
       }
     }
   }, 240_000);

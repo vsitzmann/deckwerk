@@ -377,7 +377,7 @@ export class OfflineCopy {
     this.waiting = waiting.size;
     this.plan = [...plan].filter((url) => !waiting.has(url));
     this.clips = new Set(deck.slides.flatMap((slide) => slide.elements)
-      .flatMap((el) => (el.type === 'video' ? [this.options.resolveSrc(el.src)] : [])));
+      .flatMap((el) => (el.type === 'video' || el.type === 'audio' ? [this.options.resolveSrc(el.src)] : [])));
     this.planned = true;
     void this.recordDeck();
     this.options.onChange();

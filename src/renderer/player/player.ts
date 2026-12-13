@@ -1,4 +1,6 @@
-import { videoSpeed, type Deck, type Slide, type SlideElement, type TimelineEntry } from '@shared/deck.js';
+import { videoSpeed, type AudioEl, type Deck, type Slide, type SlideElement, type TimelineEntry } from '@shared/deck.js';
+import { audioOf, audioWindow } from './audioRender.js';
+import { mountAudioControls } from './audioControls.js';
 import {
   type Cursor,
   type SlideState,
@@ -118,6 +120,14 @@ const LOOKAHEAD_HOLD_MS = 2_000;
 
 type VideoEl = Extract<SlideElement, { type: 'video' }>;
 
+/** A clip's place and state, carried through a redraw of its slide. */
+interface AudioPosition {
+  src: string;
+  time: number;
+  playing: boolean;
+  started: boolean;
+}
+
 /** A sync group's clock, as `Player.groupClockOf` finds it on the stage. */
 interface GroupClock {
   /** Which member keeps time, and its element and `<video>`. */
@@ -195,6 +205,17 @@ export class Player {
   private syncedGroups = new Set<string>();
   /** Wipe dividers and group scrubbers are live for the current step. */
   private compareMounted = false;
+  /**
+   * Audio clips on the current slide that a build (or the presenter) has
+   * started. A clip starts once: a later build re-applying the state leaves
+   * it alone, whether it is still playing, ended, or was paused by hand. Only
+   * live playback starts a clip; jumping onto a slide never makes a sound.
+   */
+  private audioStarted = new Set<string>();
+  /** Audio controls and trim watchers are live for the current step. */
+  private audioMounted = false;
+  /** Clips the `B` key paused, to resume when the screen comes back. */
+  private audioBlanked = new Set<HTMLAudioElement>();
   /** Sync groups the presenter paused from their scrubber, on slide `heldSlide`. */
   private heldGroups = new Set<string>();
   private heldSlide: string | null = null;
@@ -492,6 +513,13 @@ export class Player {
   goTo(cursor: Cursor, opts: { play?: boolean; morph?: boolean } = {}): void {
     this.clearPending();
     const slides = this.deck.slides;
+    // A sound belongs to its slide: leaving it stops it. Redrawing the same
+    // slide (a live edit while presenting) carries it on where it was.
+    const nextSlideId = slides[Math.min(Math.max(cursor.slide, 0), slides.length - 1)]?.id;
+    const carriedAudio = this.stage.querySelector<HTMLElement>(':scope > [data-slide-id]')?.dataset.slideId === nextSlideId
+      ? this.audioPositions()
+      : new Map<string, AudioPosition>();
+    this.stopAudio();
     if (slides.length === 0) {
       this.stage.replaceChildren();
       return;
@@ -709,7 +737,8 @@ export class Player {
     const played = waits < 0 ? [] : entry.slice(waits);
     const state = resolveState(slide, played.length > 0 ? -1 : this.cursor.step);
     if (played.length > 0) for (const unit of instant) applyAction(state, unit, slide);
-    this.applyState(slide, state);
+    this.applyState(slide, state, entering);
+    this.resumeAudio(carriedAudio);
     if (morph && previousSlide) this.runMorph(previousSlide, slide, previousNodes);
     if (played.length > 0) this.playEntries(slide, played, state);
     this.startLookaheadWhenVisibleSlideCanPaint();
@@ -1271,21 +1300,26 @@ export class Player {
         zIndexInUse ||= domRank.has(to.id);
         continue;
       }
+      const textLayout = textLayouts.get(to.id) ?? null;
       const {
         start: startTransform,
         final: finalTransform,
         origin,
-      } = morphTransforms(from, to, textLayouts.get(to.id) ?? null);
+      } = morphTransforms(from, to, textLayout);
       const stacking = stackingFrames(to.id) ?? [];
       if (stacking.length) zIndexInUse = true;
       // The ease lives on the first keyframe, not the timing options: keyframe
       // easing applies per property segment, so the motion still eases across
       // the whole duration while the stacking offsets below stay in wall time,
       // flipping at the same real midpoint as every discrete switch.
-      const motion = (opacity: [string, string]): Keyframe[] => [
+      const motionFor = (
+        start: string,
+        final: string,
+        transformOrigin: string,
+      ) => (opacity: [string, string]): Keyframe[] => [
         {
-          transform: startTransform,
-          transformOrigin: origin,
+          transform: start,
+          transformOrigin,
           opacity: opacity[0],
           offset: 0,
           easing,
@@ -1293,15 +1327,24 @@ export class Player {
         },
         ...stacking.slice(1, 3),
         {
-          transform: finalTransform,
-          transformOrigin: origin,
+          transform: final,
+          transformOrigin,
           opacity: opacity[1],
           offset: 1,
           ...(stacking.length ? { zIndex: stacking[3].zIndex } : {}),
         },
       ];
+      const motion = motionFor(startTransform, finalTransform, origin);
       node.animate(motion([String(from.opacity), String(to.opacity)]), { duration, easing: 'linear', fill: 'none' });
-      this.blendMorphPaint(from, to, node, previousNodes, motion, { duration, easing });
+      const reverseTextLayout: TextLayout | null = textLayout ? {
+        sourceInk: textLayout.targetInk,
+        targetInk: textLayout.sourceInk,
+        fontScale: textLayout.fontScale > 0 ? 1 / textLayout.fontScale : 1,
+        squeeze: textLayout.squeeze > 0 ? 1 / textLayout.squeeze : 1,
+      } : null;
+      const ghostTransforms = morphTransforms(to, from, reverseTextLayout);
+      const ghostMotion = motionFor(ghostTransforms.final, ghostTransforms.start, ghostTransforms.origin);
+      this.blendMorphPaint(from, to, node, previousNodes, ghostMotion, { duration, easing });
     }
 
     // Genuinely new objects (nothing on the source slide is even essentially
@@ -1450,10 +1493,9 @@ export class Player {
     ghost.setAttribute('aria-hidden', 'true');
     ghost.style.pointerEvents = 'none';
     ghost.style.visibility = 'visible';
-    // Laid in the target's box, so the target's motion is the ghost's too.
-    for (const property of ['left', 'top', 'width', 'height', 'transform'] as const) {
-      ghost.style[property] = node.style[property];
-    }
+    // Keep the ghost in the source's own box and layout so it starts pixel-for-
+    // pixel identical to the source slide (same font size, alignment, crop,
+    // SVG viewBox) and animates from its own settled transform onto the target.
     node.after(ghost);
     // Text that changed its words is a different title in the same place:
     // dissolving one through the other shows both, overlapping, for most of
@@ -1553,7 +1595,7 @@ export class Player {
     // colour), so it looks before the state lands and plays after.
     const equation = prepareEquationEffect(this.stage, slide, entry, duration);
     applyAction(state, entry, slide);
-    this.applyState(slide, state);
+    this.applyState(slide, state, true);
     if (effect === 'draw') this.drawIn(slide, entry, duration);
     else if (fade && entry.action.type === 'appear') this.dissolveIn(target, duration, fade === 'blur');
     else if (effect === 'pop') this.popIn(target, duration, popScales(entry));
@@ -1633,8 +1675,12 @@ export class Player {
     this.effects.push(() => { animation.cancel(); remove(); });
   }
 
-  /** Reconcile the DOM and media playback with a computed slide state. */
-  private applyState(slide: Slide, state: SlideState): void {
+  /**
+   * Reconcile the DOM and media playback with a computed slide state.
+   * `startAudio` is set by live playback (a build running, the slide being
+   * arrived at): only then does a clip the state wants playing start.
+   */
+  private applyState(slide: Slide, state: SlideState, startAudio = false): void {
     applyStaticSlideState(this.stage, slide, state);
     if (this.rateSlide !== slide.id) {
       this.rateSlide = slide.id;
@@ -1679,6 +1725,114 @@ export class Player {
     }
     this.syncVideoGroups(slide);
     this.mountCompareControls(slide);
+    this.syncAudio(slide, state, startAudio);
+  }
+
+  /** The `<audio>` of an element on the stage. */
+  private audioFor(id: string): HTMLAudioElement | null {
+    return audioOf(this.stage.querySelector(`[data-element-id="${CSS.escape(id)}"]`));
+  }
+
+  /**
+   * Start, stop and seek the slide's audio clips as the build state says,
+   * and give them their trim watchers and presenter controls.
+   */
+  private syncAudio(slide: Slide, state: SlideState, startAudio: boolean): void {
+    const clips = slide.elements.filter((el): el is AudioEl => el.type === 'audio');
+    if (clips.length === 0) return;
+    const mount = !this.audioMounted;
+    this.audioMounted = true;
+    for (const el of clips) {
+      const audio = this.audioFor(el.id);
+      if (!audio) continue;
+      if (mount) {
+        this.watchAudioTrim(audio, el);
+        if (el.controls) this.mediaListeners.push(mountAudioControls(audio, {
+          play: () => this.startAudioClip(el.id, audio),
+          pause: () => audio.pause(),
+        }));
+      }
+      const seek = state.seeks.get(el.id);
+      if (seek !== undefined && Math.abs(audio.currentTime - seek) > 0.05) audio.currentTime = seek;
+      const wanted = state.playing.has(el.id) && state.visible.has(el.id) && !this.blanked;
+      if (!wanted) {
+        this.audioStarted.delete(el.id);
+        if (!audio.paused) audio.pause();
+      } else if (startAudio && !this.audioStarted.has(el.id)) {
+        this.startAudioClip(el.id, audio);
+      }
+    }
+  }
+
+  /** Play a clip from where it stands, or from its in-point once it has run out. */
+  private startAudioClip(id: string, audio: HTMLAudioElement): void {
+    this.audioStarted.add(id);
+    const { start, end } = audioWindow(audio);
+    if (audio.ended || audio.currentTime < start - 0.05 || (Number.isFinite(end) && audio.currentTime >= end - 0.05)) {
+      audio.currentTime = start;
+    }
+    // Refused only without a user gesture behind the page, which a talk
+    // being clicked through always has. Nothing to retry.
+    void audio.play().catch(() => {});
+  }
+
+  /**
+   * Keep a clip inside its trim window: loop back to the in-point, or stop at
+   * the out-point and say it has ended, so an "after it ends" build follows.
+   */
+  private watchAudioTrim(audio: HTMLAudioElement, el: AudioEl): void {
+    if (el.start <= 0 && el.end === null) return;
+    const onTime = (): void => {
+      const { start, end } = audioWindow(audio);
+      if (Number.isFinite(end) && audio.currentTime >= end - 0.03) {
+        if (el.loop) {
+          audio.currentTime = start;
+          void audio.play().catch(() => {});
+        } else if (!audio.paused) {
+          audio.pause();
+          audio.dispatchEvent(new Event('ended'));
+        }
+      } else if (audio.currentTime < start - 0.05) {
+        audio.currentTime = start;
+      }
+    };
+    audio.addEventListener('timeupdate', onTime);
+    this.mediaListeners.push(() => audio.removeEventListener('timeupdate', onTime));
+  }
+
+  /** Where each clip on the stage stands, to carry it through a redraw of its slide. */
+  private audioPositions(): Map<string, AudioPosition> {
+    const positions = new Map<string, AudioPosition>();
+    for (const audio of this.stage.querySelectorAll<HTMLAudioElement>('.audio-body > audio')) {
+      const id = audio.closest<HTMLElement>('[data-element-id]')?.dataset.elementId;
+      if (!id) continue;
+      positions.set(id, {
+        src: audio.dataset.assetSrc ?? '',
+        time: audio.currentTime,
+        playing: !audio.paused,
+        started: this.audioStarted.has(id),
+      });
+    }
+    return positions;
+  }
+
+  private resumeAudio(positions: Map<string, AudioPosition>): void {
+    for (const [id, position] of positions) {
+      const audio = this.audioFor(id);
+      if (!audio || audio.dataset.assetSrc !== position.src) continue;
+      if (position.time > 0) audio.currentTime = position.time;
+      if (position.started) this.audioStarted.add(id);
+      if (position.playing && !this.blanked) void audio.play().catch(() => {});
+    }
+  }
+
+  /** Silence every clip on the stage, as leaving the slide does. */
+  private stopAudio(): void {
+    for (const audio of this.stage.querySelectorAll('audio')) {
+      if (!audio.paused) audio.pause();
+    }
+    this.audioStarted.clear();
+    this.audioBlanked.clear();
   }
 
   /**
@@ -1966,11 +2120,13 @@ export class Player {
     const node = this.stage.querySelector<HTMLElement>(
       `[data-element-id="${CSS.escape(elementId)}"]`,
     );
-    const video = node?.querySelector('video');
+    const video = node?.querySelector('video') ?? audioOf(node ?? null);
     if (!video) return;
     // A looping video never fires `ended`, so a mediaEnd trigger on one would
     // hang the build. Fall through immediately instead of stalling the talk.
-    if (video.loop) {
+    // A trimmed sound loops in `watchAudioTrim`, with the native flag off.
+    const sound = this.deck.slides[this.cursor.slide]?.elements.find((el) => el.id === elementId);
+    if (video.loop || (sound?.type === 'audio' && sound.loop)) {
       fn();
       return;
     }
@@ -2063,6 +2219,7 @@ export class Player {
     this.trimmed.clear();
     this.syncedGroups.clear();
     this.compareMounted = false;
+    this.audioMounted = false;
     // Whatever the step was waiting on will no longer run.
     this.buildsDue = 0;
     this.animatedUntil = 0;
@@ -2134,6 +2291,17 @@ export class Player {
     this.stage.style.opacity = this.blanked ? '0' : '1';
     for (const video of this.stage.querySelectorAll('video')) {
       if (this.blanked) video.pause();
+    }
+    // Sound goes with the picture, and comes back where it stopped.
+    if (this.blanked) {
+      for (const audio of this.stage.querySelectorAll('audio')) {
+        if (audio.paused) continue;
+        audio.pause();
+        this.audioBlanked.add(audio);
+      }
+    } else {
+      for (const audio of this.audioBlanked) if (audio.isConnected) void audio.play().catch(() => {});
+      this.audioBlanked.clear();
     }
     if (!this.blanked) {
       const slide = this.deck.slides[this.cursor.slide];
@@ -2276,11 +2444,24 @@ function condenseScale(node: HTMLElement | null | undefined): number {
   return Number.isFinite(value) && value > 0 ? value : 1;
 }
 
-/** The font size the text actually rendered at, theme rules included. */
+/** The font size the text actually rendered at, theme rules and whole-block inline spans included. */
 function renderedFontSize(node: HTMLElement | null | undefined): number {
   const content = node?.querySelector<HTMLElement>('.text-content');
   if (!content || typeof getComputedStyle !== 'function') return 0;
-  const size = Number.parseFloat(getComputedStyle(content).fontSize);
+  // Unwrap single-child inline wrappers (e.g. `<span style="font-size: 38px;">…</span>`)
+  // that wrap the entire text block, stopping before KaTeX's internal `.katex` tree.
+  let target: HTMLElement = content;
+  for (;;) {
+    const meaningful: ChildNode[] = [...target.childNodes].filter(
+      (child) => child.nodeType === Node.ELEMENT_NODE
+        || (child.nodeType === Node.TEXT_NODE && (child.textContent ?? '').trim().length > 0),
+    );
+    if (meaningful.length !== 1 || !(meaningful[0] instanceof HTMLElement)) break;
+    const only: HTMLElement = meaningful[0];
+    if (only.classList.contains('katex') || only.classList.contains('katex-display')) break;
+    target = only;
+  }
+  const size = Number.parseFloat(getComputedStyle(target).fontSize);
   return Number.isFinite(size) && size > 0 ? size : 0;
 }
 

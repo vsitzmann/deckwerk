@@ -30,6 +30,9 @@ export interface ScreenArea {
 export interface ScreenDetailsLike<T extends ScreenArea = ScreenArea> {
   screens: readonly T[];
   currentScreen: T;
+  /** `ScreenDetails` is an EventTarget; it fires `currentscreenchange` when the window changes screen. */
+  addEventListener?: (type: 'currentscreenchange', listener: () => void) => void;
+  removeEventListener?: (type: 'currentscreenchange', listener: () => void) => void;
 }
 
 /** The permission as `navigator.permissions` reports it; `unknown` when it cannot say. */
@@ -54,7 +57,8 @@ export function planForPermission(permission: WindowManagementPermission): 'two-
   return 'ask';
 }
 
-function sameScreen(a: ScreenArea, b: ScreenArea): boolean {
+/** Whether two `ScreenDetailed` entries describe the same screen. */
+export function sameScreen(a: ScreenArea, b: ScreenArea): boolean {
   if (a === b) return true;
   return a.left === b.left && a.top === b.top && a.width === b.width && a.height === b.height
     && a.availLeft === b.availLeft && a.availTop === b.availTop;

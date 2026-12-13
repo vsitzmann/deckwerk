@@ -368,7 +368,7 @@ export function connectAgentBridge(options: ConnectOptions): AgentBridge {
     for (const slide of deck.slides) {
       if (slide.background.image) wanted.add(slide.background.image);
       for (const element of slide.elements) {
-        if (element.type === 'image' || element.type === 'video' || element.type === 'web') {
+        if (element.type === 'image' || element.type === 'video' || element.type === 'web' || element.type === 'audio') {
           wanted.add(element.src);
           if ((element.type === 'video' || element.type === 'web') && element.poster) wanted.add(element.poster);
         }

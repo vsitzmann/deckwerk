@@ -5,6 +5,7 @@
  */
 @import './type.css';
 @import './compare.css';
+@import './audio.css';
 
 .player-root {
   position: relative;

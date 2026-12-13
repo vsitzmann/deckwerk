@@ -245,7 +245,7 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     // does not loop, unmute or autoplay, and keeps its half speed; the region is not wrapped in its own
     // export box; the class's margin and object-position were not frozen in.
     for (const id of [
-      'details-math', 'details-framed', 'details-clip', 'details-curve', 'details-brace', 'details-mirrored', 'details-arrow',
+      'details-math', 'details-framed', 'details-clip', 'details-sound', 'details-curve', 'details-brace', 'details-mirrored', 'details-arrow',
       'details-pen', 'details-marker', 'details-region',
     ]) {
       expect(element(after, id), id).toEqual(element(before, id));
@@ -266,6 +266,35 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     await workspace.write('normal.html', (await exportPage(workspace, 'details')).replace(' data-playback-rate="2"', ''));
     landed(await apply(workspace, 'normal.html'), workspace);
     expect((await clip()).playbackRate).toBeUndefined();
+  });
+
+  it('lands a sound the agent writes, with the build that plays it, and re-saves it as no change', async () => {
+    const workspace = await open(kind);
+    const timeline = JSON.stringify([{
+      id: 'play-voice', trigger: { on: 'click', ref: null, delay: 0 },
+      action: { type: 'play', target: 'voice', value: null },
+    }]);
+    await workspace.write('sound.html', await newPage(workspace, [
+      '<h1 class="role-title">Listen</h1>',
+      '<div data-element="audio" data-element-id="voice" data-src="assets/tone.mp3" data-playback-rate="1.25"',
+      ' style="width:720px;height:160px"></div>',
+      `<script type="application/deckwerk-timeline">${timeline}</script>`,
+    ].join('')));
+    const result = landed(await apply(workspace, 'sound.html'), workspace);
+    const slideId = result.changes.inserted[0];
+    const slide = slideById(await workspace.deck(), slideId);
+    const voice = slide.elements.find((element) => element.type === 'audio')!;
+    expect(voice).toMatchObject({
+      type: 'audio', src: 'assets/tone.mp3', display: 'waveform', controls: true, autoplay: false,
+      playbackRate: 1.25, w: 720, h: 160,
+    });
+    expect(slide.timeline.map((entry) => [entry.trigger.on, entry.action.type, entry.action.target]))
+      .toEqual([['click', 'play', voice.id]]);
+
+    // Exported and saved untouched, it is the same sound.
+    await workspace.write('again.html', await exportPage(workspace, slideId));
+    expect(landed(await apply(workspace, 'again.html'), workspace).changes.replaced).toEqual([]);
+    expect(slideById(await workspace.deck(), slideId)).toEqual(slide);
   });
 
   it('lands a mirror the agent writes as a flip, and folds a mirrored line into its ends', async () => {

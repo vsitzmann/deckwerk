@@ -3,6 +3,7 @@ import type { Deck, SlideElement } from '@shared/deck.js';
 import { makeId } from '@shared/geometry.js';
 import type { MediaInfo } from '@shared/ipc.js';
 import { isPendingSrc } from '@shared/media.js';
+import { audioPlayBuild } from '@shared/audio.js';
 import {
   MEDIA_KIND_LABELS,
   assetPathsIn,
@@ -52,6 +53,7 @@ const KIND_FILTERS: Array<{ kind: KindFilter; label: string; title: string }> = 
   { kind: null, label: 'All', title: 'Every kind of media' },
   { kind: 'image', label: 'Image', title: 'Pictures, including slide backgrounds' },
   { kind: 'video', label: 'Video', title: 'Video clips' },
+  { kind: 'audio', label: 'Audio', title: 'Sound clips' },
   { kind: 'web', label: 'Web', title: 'Interactive web pages' },
 ];
 
@@ -280,7 +282,7 @@ export class MediaPanel {
       const empty = document.createElement('p');
       empty.className = 'insp-hint media-empty';
       empty.textContent = all.length === 0
-        ? 'This presentation has no pictures, videos or web pages yet.'
+        ? 'This presentation has no pictures, videos, sounds or web pages yet.'
         : 'Nothing matches.';
       this.list.appendChild(empty);
     }
@@ -360,7 +362,7 @@ export class MediaPanel {
     add.addEventListener('click', () => void this.addToCurrentSlide(item));
     row.appendChild(add);
 
-    if (item.kind === 'image' || item.kind === 'video') this.requestProbe(item.src);
+    if (item.kind === 'image' || item.kind === 'video' || item.kind === 'audio') this.requestProbe(item.src);
     return row;
   }
 
@@ -370,6 +372,8 @@ export class MediaPanel {
     if (item.kind === 'image' || item.kind === 'video') {
       if (info?.width && info.height) parts.push(`${info.width}×${info.height}`);
       if (item.kind === 'video' && info?.duration) parts.push(formatDuration(info.duration));
+    } else if (item.kind === 'audio') {
+      if (info?.duration) parts.push(formatDuration(info.duration));
     } else if (item.kind === 'web' && item.sample) {
       parts.push(`${Math.round(item.sample.w)}×${Math.round(item.sample.h)}`);
     }
@@ -544,6 +548,8 @@ export class MediaPanel {
       const slide = draft.slides[slideIndex];
       element.z = slide.elements.reduce((max, el) => Math.max(max, el.z), 0) + 1;
       slide.elements.push(element);
+      // A sound added here plays on a click, as a dropped one does.
+      if (element.type === 'audio' && !element.autoplay) slide.timeline.push(audioPlayBuild(element.id));
     }, { label: `Add ${item.name}` });
     if (this.store.get().slideIndex !== slideIndex) this.store.selectSlide(slideIndex);
     this.store.select([id]);
@@ -761,7 +767,7 @@ function thumbKey(item: MediaItem): string {
 function glyph(item: MediaItem): HTMLElement {
   const label = document.createElement('span');
   label.className = 'media-thumb-glyph';
-  label.textContent = item.kind === 'web' ? 'WEB' : /\.pdf$/i.test(item.src) ? 'PDF' : '—';
+  label.textContent = item.kind === 'web' ? 'WEB' : item.kind === 'audio' ? '♪' : /\.pdf$/i.test(item.src) ? 'PDF' : '—';
   return label;
 }
 

@@ -1,10 +1,10 @@
-# Video and images
+# Video, sound and images
 
 Media is placed directly on the slide and stays as a real file in the presentation folder.
 
 ### Add media
 
-Drag an image or video from your file manager and drop it onto the slide. It lands where you drop it, at its natural aspect ratio.
+Drag an image, a video or a sound file from your file manager and drop it onto the slide, or copy it and paste it. It lands where you drop it, at its natural aspect ratio.
 
 Videos start muted, looped, and set to autoplay. Change those options under **Props** after selecting the video.
 
@@ -22,9 +22,22 @@ Select a video, then drag the **Start** and **End** controls under **Props → T
 
 Use **Reset trim** to restore the full clip.
 
+### Sound
+
+A sound file (mp3, wav, m4a, flac, AIFF, Ogg…) lands as a waveform with a play button, and gets a build that plays it on the next click (see **Build**). Change that build, or turn on **Play when the slide appears**, like any other build. Leaving the slide stops the sound, and stepping back onto a slide never plays one.
+
+**Props → Audio → Show** chooses how it looks:
+
+- **Waveform** draws the clip's waveform with a play button beside it; the part already played fills in with the clip's colour (**Props → Audio → Color**).
+- **Icon** shows a speaker icon, as Keynote and PowerPoint do. While presenting it gets a small control bar underneath.
+
+**Show controls while presenting** (on by default) lets you play, pause and seek it by hand while presenting: the play button, a click or drag on the waveform, or the icon's bar. Those clicks never advance the slide. Turned off, the waveform has no button, and an icon is not shown at all while presenting; only its builds play it.
+
+Double-click a sound on the slide, or use **Play preview**, to listen to it while editing. Trim and speed work as for video.
+
 ### Speed
 
-**Props → Playback → Speed** sets how fast a video plays: 2 plays it twice as fast, 0.5 at half speed. Clear the field to go back to normal speed. Like the trim, speed leaves the file alone, and the trim still counts the file's own seconds. Videos that play in sync share one speed, so changing it on one changes it on all of them. While presenting, the speed keys still speed up or slow down the slide on top of this.
+**Props → Playback → Speed** sets how fast a video or a sound plays: 2 plays it twice as fast, 0.5 at half speed. Clear the field to go back to normal speed. Like the trim, speed leaves the file alone, and the trim still counts the file's own seconds. Videos that play in sync share one speed, so changing it on one changes it on all of them. While presenting, the speed keys still speed up or slow down the slide on top of this.
 
 > Screenshot placeholder: The video trim controls and frame preview.
 
@@ -60,4 +73,4 @@ Each clip's length is its trimmed range. Videos side by side can play in sync to
 
 ### Download the original
 
-Right-click an image or video and choose **Download original…** to save the file you dropped, exactly as it was: an iPhone photo comes back as its HEIC and a screen recording as its own movie, not the PNG or H.264 copy DeckWerk shows on the slide. Crops, masks and effects are not applied. In the web editor the item is **Download original** and the file goes to the browser's downloads.
+Right-click an image, a video or a sound and choose **Download original…** to save the file you dropped, exactly as it was: an iPhone photo comes back as its HEIC and a screen recording as its own movie, not the PNG or H.264 copy DeckWerk shows on the slide. Crops, masks and effects are not applied. In the web editor the item is **Download original** and the file goes to the browser's downloads.

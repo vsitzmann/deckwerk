@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { electronBinary, wait } from './support/browserSession.js';
 import {
@@ -33,7 +35,8 @@ import { sidebarSelectionProbes } from './support/selectionSession.js';
  * that is undone, a freehand Pencil stroke (Shift+P) that is undone,
  * a line from the Shape menu whose points are opened with a double-click
  * and bent with Cmd/Ctrl-drag, then undone, and builds added in the Build
- * tab, picked together with Shift or Cmd/Ctrl and deleted with a key.
+ * tab, picked together with Shift or Cmd/Ctrl and deleted with a key, and
+ * a sound file pasted, switched to its speaker icon in Props and undone.
  *
  * After EVERY step five oracles run: the whole-editor invariant set from
  * selectionSession, keystroke routing via per-step nonce strings, an element
@@ -159,7 +162,10 @@ type OpName =
   | 'rail hop' | 'undo' | 'redo' | 'undo round-trip' | 'delete selection'
   | 'cmd+a' | 'click with stray hover' | 'rail multi-delete' | 'stack key' | 'spelling fix'
   | 'size from sidebar' | 'flip from sidebar' | 'viewport gesture' | 'pen abandoned' | 'pen line undone'
-  | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete';
+  | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'sound shown as icon and undone';
+
+/** A real mp3, pasted as a file copied in the file manager would be. */
+const TONE_BASE64 = readFileSync(join(process.cwd(), 'test', 'fixtures', 'media', 'tone.mp3')).toString('base64');
 
 interface Violation { seed: number; step: number; op: OpName; oracle: string; detail: string }
 
@@ -450,6 +456,7 @@ function chooseOp(next: () => number, pre: CrossState): OpName {
     add('pencil stroke undone', 1);
     add('line bent and undone', 1);
     if (targets.length >= 2) add('build multi-delete', 1);
+    add('sound shown as icon and undone', 1);
   }
   return pick(next, ops);
 }
@@ -854,6 +861,56 @@ async function performOp(
       if (restored.join('|') !== builds.join('|')) {
         flag('undoRoundTrip', `two undos left the builds [${restored.join(', ')}], not [${builds.join(', ')}]`);
       }
+      return 'resync';
+    }
+    case 'sound shown as icon and undone': {
+      // A sound file pasted onto the slide lands as a waveform with a click
+      // build that plays it; Props → Audio → Show → Icon (a real click)
+      // reshapes it; two undos take back the look and then the paste.
+      const before = await session.deckSnapshot();
+      await session.clickEmpty();
+      await session.cdp.evaluate(`(() => {
+        const bytes = Uint8Array.from(atob(${JSON.stringify(TONE_BASE64)}), (c) => c.charCodeAt(0));
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([bytes], 'tone.mp3', { type: 'audio/mpeg' }));
+        document.body.focus();
+        window.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: transfer }));
+      })()`);
+      const soundOf = () => session.cdp.evaluate<{ id: string; display: string; w: number; build: boolean } | null>(`(() => {
+        const slide = window.store.slide;
+        const el = slide.elements.find((e) => e.type === 'audio' && !e.src.startsWith('pending:'));
+        return el ? {
+          id: el.id, display: el.display, w: el.w,
+          build: slide.timeline.some((t) => t.action.target === el.id && t.action.type === 'play' && t.trigger.on === 'click'),
+        } : null;
+      })()`);
+      let sound = await soundOf();
+      for (let tries = 0; !sound && tries < 50; tries++) {
+        await wait(100);
+        sound = await soundOf();
+      }
+      if (!sound) {
+        flag('census', 'pasting a sound file put no sound on the slide');
+        return 'resync';
+      }
+      if (!sound.build) flag('census', 'a pasted sound came without the click build that plays it');
+      const selected = (await session.state()).selection;
+      if (selected.join('|') !== sound.id) flag('routing', `a pasted sound left the selection [${selected.join(', ')}]`);
+      await session.cdp.click('#side-tabs button[data-panel="inspector"]', 'Props tab');
+      await session.cdp.click('.audio-display-options .segment-button[data-value="icon"]', 'Show: Icon');
+      await wait(150);
+      const icon = await soundOf();
+      if (icon?.display !== 'icon' || icon.w !== 120) {
+        flag('census', `Show → Icon left the sound ${JSON.stringify(icon)}`);
+      }
+      await session.clickEmpty();
+      await session.chord('z', 'KeyZ', 90, MOD);
+      await wait(150);
+      if ((await soundOf())?.display !== 'waveform') flag('undoRoundTrip', 'one undo did not bring the waveform back');
+      await session.chord('z', 'KeyZ', 90, MOD);
+      await wait(250);
+      const after = await session.deckSnapshot();
+      if (after !== before) flag('undoRoundTrip', `two undos did not take back the pasted sound; diff: ${firstDiff(before, after)}`);
       return 'resync';
     }
     case 'rail multi-delete': {

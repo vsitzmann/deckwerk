@@ -81,6 +81,8 @@ import {
   type InlineTextFormat,
 } from './textFormatting.js';
 import { classifyMediaName, isPendingSrc, makePendingSrc, mediaFileName, pendingToken } from '@shared/media.js';
+import { addAudioClip, AUDIO_BOX } from '@shared/audio.js';
+import { audioOf, audioWindow, patchAudioBody } from '../player/audioRender.js';
 import {
   normalizeParagraphHtml,
   stripStructuralWhitespace,
@@ -1992,6 +1994,10 @@ export class EditorCanvas {
         const video = node.querySelector<HTMLVideoElement>('video');
         if (video) applyVideoPlaybackState(video, el, resolve);
       }
+      if (el.type === 'audio') {
+        const body = node.querySelector<HTMLElement>(':scope > .audio-body');
+        if (body) patchAudioBody(body, el, { resolveSrc: resolve.resolveSrc, live: false });
+      }
 
       // A shape's drawing is sized by its own viewBox, so the wrapper's new
       // box is not enough: rebuild the SVG for the current geometry.
@@ -2003,6 +2009,8 @@ export class EditorCanvas {
 
   /** Is a video currently playing on the canvas? */
   isPlaying(elementId: string): boolean {
+    const audio = audioOf(this.slideLayer.querySelector(`[data-element-id="${CSS.escape(elementId)}"]`));
+    if (audio) return !audio.paused;
     const video = this.videoNode(elementId);
     return video !== null && !video.paused;
   }
@@ -2011,7 +2019,36 @@ export class EditorCanvas {
    * Play or pause a video in place on the editing canvas, so a clip can be
    * checked without leaving the editor or entering presentation mode.
    */
+  /** Listen to an audio clip from the inspector, within its trim, at its speed. */
+  private toggleAudio(elementId: string, audio: HTMLAudioElement): boolean {
+    if (!audio.paused) {
+      audio.pause();
+      return false;
+    }
+    const { start, end } = audioWindow(audio);
+    if (audio.ended || audio.currentTime < start || (Number.isFinite(end) && audio.currentTime >= end - 0.03)) {
+      audio.currentTime = start;
+    }
+    if (!audio.dataset.trimWatch) {
+      audio.dataset.trimWatch = '1';
+      audio.addEventListener('timeupdate', () => {
+        const cur = this.store.slide?.elements.find((e) => e.id === elementId);
+        if (cur?.type !== 'audio' || audio.paused) return;
+        const window = audioWindow(audio);
+        if (Number.isFinite(window.end) && audio.currentTime >= window.end - 0.03) {
+          if (cur.loop) audio.currentTime = window.start;
+          else audio.pause();
+        }
+      });
+    }
+    audio.preload = 'auto';
+    void audio.play().catch(() => {});
+    return true;
+  }
+
   toggleVideo(elementId: string): boolean {
+    const audio = audioOf(this.slideLayer.querySelector(`[data-element-id="${CSS.escape(elementId)}"]`));
+    if (audio) return this.toggleAudio(elementId, audio);
     const video = this.videoNode(elementId);
     if (!video) return false;
     if (video.paused) {
@@ -3289,7 +3326,7 @@ export class EditorCanvas {
         ? { elementId: hit.id, clientX: ev.clientX, clientY: ev.clientY, selectWord: secondClick }
         : null;
       this.pendingMediaToggle = secondClick && !ev.shiftKey
-        && (hit.type === 'video' || hit.type === 'web' || hit.type === 'image' || hit.type === 'code')
+        && (hit.type === 'video' || hit.type === 'audio' || hit.type === 'web' || hit.type === 'image' || hit.type === 'code')
         ? hit.id
         : null;
       this.pendingCodePoint = hit.type === 'code' ? { clientX: ev.clientX, clientY: ev.clientY } : null;
@@ -3902,7 +3939,7 @@ export class EditorCanvas {
 
   private toggleMedia(elementId: string): void {
     const el = this.store.slide?.elements.find((e) => e.id === elementId);
-    if (el?.type === 'video') this.toggleVideo(elementId);
+    if (el?.type === 'video' || el?.type === 'audio') this.toggleVideo(elementId);
     else if (el?.type === 'web') this.toggleWebLive(elementId);
     else if (el?.type === 'image') this.toggleMaskMode(elementId);
     else if (el?.type === 'code' && this.pendingCodePoint) this.codeEditor.begin(elementId, this.pendingCodePoint);
@@ -4109,7 +4146,7 @@ export class EditorCanvas {
         if (shape?.type === 'shape') elements[at] = shapeToTextBox(shape);
       }, { label: 'Add text to shape' });
       this.beginTextEdit(hit.id);
-    } else if (hit.type === 'video' || hit.type === 'web' || hit.type === 'image') {
+    } else if (hit.type === 'video' || hit.type === 'audio' || hit.type === 'web' || hit.type === 'image') {
       // Browsers that do dispatch dblclick (Chromium) already had the pair
       // toggled on its second pointer-up; toggling again would undo it.
       if (ev.timeStamp - this.mediaToggledAt <= DOUBLE_CLICK_MS) return;
@@ -8512,7 +8549,7 @@ export class EditorCanvas {
       const files = dropped.flatMap((original) => {
         const name = mediaFileName(original.name, original.type);
         const kind = name ? classifyMediaName(name) : null;
-        if (!name || (kind !== 'image' && kind !== 'video')) return [];
+        if (!name || !kind) return [];
         const file = name === original.name
           ? original
           : new File([original], name, { type: original.type, lastModified: original.lastModified });
@@ -8528,20 +8565,22 @@ export class EditorCanvas {
         const fetched = await this.dropWebImage(e.dataTransfer, dropPoint);
         if (!fetched && (refused.length > 0 || offeredImage)) {
           this.notice(refused.length > 0
-            ? `Can't add ${refused.join(', ')}: only images and videos can go on a slide.`
+            ? `Can't add ${refused.join(', ')}: only images, videos and sound files can go on a slide.`
             : "That image can't be copied out of the page it came from. Save it, then drop the file.");
         }
         return;
       }
       if (refused.length > 0) {
-        this.notice(`Skipped ${refused.join(', ')}: only images and videos can go on a slide.`);
+        this.notice(`Skipped ${refused.join(', ')}: only images, videos and sound files can go on a slide.`);
       }
 
       // Natural size and a preview frame are read from the local bytes before
       // anything uploads, so the placeholder lands with the right aspect and
       // shows the first frame while the import runs.
       const probes = await Promise.all(
-        files.map(({ file, kind }) => probeLocalFile(file, kind)),
+        files.map(({ file, kind }) => (kind === 'audio'
+          ? Promise.resolve({ width: AUDIO_BOX.waveform.w, height: AUDIO_BOX.waveform.h, preview: null })
+          : probeLocalFile(file, kind))),
       );
 
       const created: string[] = [];
@@ -8552,7 +8591,7 @@ export class EditorCanvas {
           h: probes[i].height ?? (file.name.toLowerCase().endsWith('.pdf') ? 1000 : 900),
         };
         const maxW = deck.canvas.w * 0.6;
-        const scale = Math.min(1, maxW / natural.w);
+        const scale = kind === 'audio' ? 1 : Math.min(1, maxW / natural.w);
         const id = makeId(kind);
         created.push(id);
         return {
@@ -8584,6 +8623,15 @@ export class EditorCanvas {
             style: {},
           };
           const src = makePendingSrc(drop.id, drop.file.name);
+          if (drop.kind === 'audio') {
+            addAudioClip(d, slide, {
+              id: drop.id,
+              src,
+              at: { x: dropPoint.x + offset, y: dropPoint.y + offset },
+              z: base.z,
+            });
+            return;
+          }
           slide.elements.push(
             drop.kind === 'video'
               ? {
@@ -8745,9 +8793,13 @@ export class EditorCanvas {
       // deck, so it stayed broken after a reload too.
       for (const slide of d.slides) {
         for (const el of slide.elements) {
-          if (el.type !== 'image' && el.type !== 'video') continue;
+          if (el.type !== 'image' && el.type !== 'video' && el.type !== 'audio') continue;
           if (pendingToken(el.src) !== token) continue;
           el.src = asset.src;
+          if (el.type === 'audio') {
+            if (asset.waveform?.max.length) el.waveform = asset.waveform;
+            continue;
+          }
           // If the box is untouched and the real dimensions differ from the
           // local guess (a PDF, or an undecodable codec), refit it in place.
           if (el.w === w && el.h === h && asset.width && asset.height) {
@@ -8804,6 +8856,8 @@ function sameStructure(a: Slide, b: Slide, ignoreHtml = false): boolean {
     ) return false;
     if (!ignoreHtml && 'html' in x && 'html' in y && x.html !== y.html) return false;
     if (x.class.join(' ') !== y.class.join(' ')) return false;
+    // How a sound shows is the body's structure; its colour, speed and trim patch.
+    if (x.type === 'audio' && y.type === 'audio' && (x.display !== y.display || x.controls !== y.controls)) return false;
     if (
       (x.type === 'text' || x.type === 'image' || x.type === 'video') &&
       (y.type === 'text' || y.type === 'image' || y.type === 'video') &&
