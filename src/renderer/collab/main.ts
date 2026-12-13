@@ -11,6 +11,7 @@ import { CANVAS_NOTICE_EVENT, EditorCanvas } from '../editor/canvas.js';
 import { SpeakerNotesDrawer } from '../editor/speakerNotesDrawer.js';
 import { CanvasRulers } from '../editor/rulers.js';
 import { createDeckWerkButton } from '../editor/aboutDialog.js';
+import { showSearchDialog } from '../editor/searchDialog.js';
 import { setCommentAuthor, setCommentLinks } from '../editor/comments.js';
 import { findComment } from '@shared/comments.js';
 import { CssEditor } from '../editor/cssEditor.js';
@@ -335,7 +336,12 @@ new SpeakerNotesDrawer(el('canvas'), store, {
 new CanvasRulers(el('canvas'), canvas, store);
 new LightTable(el('canvas'), canvas, store);
 const inspector = new Inspector(el('inspector'), store);
-new TimelinePanel(el('timeline'), store, new BuildPreview(canvas, store));
+// Pointing at a build lights up its object on the slide, and pointing at an
+// object lights up its builds.
+const buildPanel = new TimelinePanel(
+  el('timeline'), store, new BuildPreview(canvas, store), (ids) => canvas.setBuildHighlight(ids),
+);
+canvas.onBuildHover = (id) => buildPanel.highlightBuildsOf(id);
 // History opens beside the deck name and Media from the Insert bar, as in the
 // desktop app (toolbarPanels.ts).
 const historyHost = popoverPanelHost('history');
@@ -1153,17 +1159,20 @@ function buildToolbar(): void {
     onError: (message) => setStatusMessage(`Rename failed: ${message}`),
   });
   const tutorial = serverConfig.tutorial ?? null;
-  const deckWerkButton = createDeckWerkButton(tutorial ? {
-    // The person's agent reads the server's feature reference and links the
-    // shared tutorial; nothing about this deck goes into the prompt.
-    askAgentPrompt: async () => askAgentPrompt({
-      kind: 'server',
-      origin: location.origin,
-      featuresUrl: new URL(tutorial.featuresPath, location.origin).href,
-      tutorialUrl: tutorialUrl(),
-    }),
-    onStatus: setStatusMessage,
-  } : {});
+  const deckWerkButton = createDeckWerkButton({
+    onSearch: () => showSearchDialog(store),
+    ...(tutorial ? {
+      // The person's agent reads the server's feature reference and links the
+      // shared tutorial; nothing about this deck goes into the prompt.
+      askAgentPrompt: async () => askAgentPrompt({
+        kind: 'server',
+        origin: location.origin,
+        featuresUrl: new URL(tutorial.featuresPath, location.origin).href,
+        tutorialUrl: tutorialUrl(),
+      }),
+      onStatus: setStatusMessage,
+    } : {}),
+  });
   left.append(deckWerkButton, deckNameField.element, createHistoryButton(historyHost), divider());
   const fileActions = document.createElement('span');
   fileActions.className = 'toolbar-expanded-file-actions';

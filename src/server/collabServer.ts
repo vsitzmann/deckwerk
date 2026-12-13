@@ -97,7 +97,7 @@ import {
 import { NativeEditRequestSchema, applyNativeEdits, nativeEditContract } from '../shared/nativeEdits.js';
 import { type Comment, type Deck, type Slide, type SlideElement } from '../shared/deck.js';
 import { commentsAt, commentsOperation, findComment, threadEdits, threadIdOf } from '../shared/comments.js';
-import { capAssetFileName, classifyMediaName, originalDownloadName } from '../shared/media.js';
+import { AUDIO_MIME, capAssetFileName, classifyMediaName, originalDownloadName } from '../shared/media.js';
 import { deckOutline } from '../shared/deckDigest.js';
 import type { AgentPanelState } from '../shared/ipc.js';
 import type { LocalAgentLink, LocalAgentRegistry } from './localAgents.js';
@@ -160,6 +160,7 @@ const MIME: Record<string, string> = {
   '.webp': 'image/webp',
   '.avif': 'image/avif',
   '.svg': 'image/svg+xml',
+  ...AUDIO_MIME,
   '.mp4': 'video/mp4',
   '.mov': 'video/quicktime',
   '.qt': 'video/quicktime',
@@ -743,6 +744,8 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
     /** Present only with access control on. */
     owner?: string;
     visibility?: 'public' | 'private';
+    /** What `visibility: "public"` grants everyone else. */
+    publicRole?: 'edit' | 'view';
     canManage?: boolean;
     sharedWithMe?: boolean;
     role?: DeckRole;
@@ -832,6 +835,7 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       if (!role) return null;
       listed.owner = access.owner;
       listed.visibility = access.visibility;
+      listed.publicRole = access.publicRole;
       listed.canManage = canManageDeck(identity.login, access, accessControl);
       listed.sharedWithMe = access.sharedWith.some((share) => share.login === identity.login);
       listed.role = role;
@@ -1425,12 +1429,28 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
     ...(bridge && bridge.clientId !== 'http' ? { clientId: bridge.clientId } : {}),
     ...(participant ? { agentFor: participant } : {}),
   });
-  const publishAgentPresence = (room: Room, slideId: string): void => {
+  /**
+   * Show which slide an agent is looking at. A person's bridge already has a
+   * ⚙ chip of its own (its socket), so that chip moves rather than a second
+   * one appearing beside it. Without such a socket the server shows one
+   * stand-in chip, marked as an agent and, with --access, named after whose
+   * agent it is — never the bridge's generic "Your agent", which every other
+   * person in the deck would read as somebody called "YA".
+   */
+  const publishAgentPresence = (room: Room, slideId: string, identity: Identity | null): void => {
     if (!agentMode && !sharedAgent) return;
+    const bridge = [...room.peers.values()].find((peer) => peer.greeted && peer.agentFor
+      && (!accessControl || peer.identity?.login === identity?.login));
+    if (bridge) {
+      bridge.state = { ...bridge.state, activeSlideId: slideId, selectedSlideIds: [slideId] };
+      broadcast(room, { kind: 'presence', state: bridge.state });
+      return;
+    }
     room.agentPresence = {
       clientId: 'agent-http',
-      name: sharedAgent?.name ?? 'Agent',
+      name: identity ? `${identity.name} · agent` : sharedAgent?.name ?? 'Agent',
       color: PALETTE[0],
+      agent: true,
       activeSlideId: slideId,
       selectedSlideIds: [slideId],
       selectedElementIds: [],
@@ -3541,16 +3561,30 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       if (!relative.startsWith('assets/')) {
         return respondJson(response, 400, { error: 'only files under assets/ can be uploaded' });
       }
-      const body = await readBody(request);
-      if (existsSync(absolute)) {
-        const current = await readFile(absolute);
-        if (current.equals(body)) return respondJson(response, 200, { path: relative, status: 'unchanged' });
-        return respondJson(response, 409, { error: `${relative} already exists with different content` });
-      }
+      // Streamed to disk, never buffered (as /api/upload is): a desktop
+      // putting a whole talk on the server sends its clips several at a time,
+      // each hundreds of megabytes. The file lands beside its destination
+      // under a dot-name, which no listing, mirror or download ever shows,
+      // and takes its real name only once it is whole.
       await mkdir(dirname(absolute), { recursive: true });
-      const temporary = `${absolute}.${randomUUID()}.tmp`;
-      await writeFile(temporary, body);
-      await rename(temporary, absolute);
+      const temporary = join(dirname(absolute), `.upload-${randomUUID()}.tmp`);
+      const hash = createHash('sha256');
+      try {
+        await pipeline(request, async function* (source: AsyncIterable<Buffer>) {
+          for await (const chunk of source) {
+            hash.update(chunk);
+            yield chunk;
+          }
+        }, createWriteStream(temporary));
+        if (existsSync(absolute)) {
+          const same = (await sha256OfFile(absolute)) === hash.digest('hex');
+          if (same) return respondJson(response, 200, { path: relative, status: 'unchanged' });
+          return respondJson(response, 409, { error: `${relative} already exists with different content` });
+        }
+        await rename(temporary, absolute);
+      } finally {
+        await rm(temporary, { force: true });
+      }
       prepareArrival(room.session.dir, relative);
       respondJson(response, 200, { path: relative, status: 'written' });
       return;
@@ -4249,7 +4283,7 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       const room = await getRoom(deckParam);
       const slide = room.session.deck.slides.find((candidate) => candidate.id === slideId);
       if (!slide) return respondJson(response, 404, { error: `no slide ${slideId}` });
-      publishAgentPresence(room, slideId);
+      publishAgentPresence(room, slideId, identity);
       const html = slidesToHtml([slide], room.session.deck.canvas, {
         typeCss: PLAYER_TYPE_CSS,
         base: `/decks/${encodeURIComponent(deckParam)}/`,
@@ -4280,7 +4314,7 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       if (index < 0) return respondJson(response, 404, { error: `no slide ${slideId}` });
       // The real-player URL is the point at which the agent declares what it
       // is visually inspecting. Surface that slide in every connected editor.
-      publishAgentPresence(room, slideId);
+      publishAgentPresence(room, slideId, identity);
       respondJson(response, 200, {
         slideId,
         slide: index + 1,
@@ -4839,6 +4873,8 @@ const MEDIA_EXTENSION_BY_TYPE: Record<string, string> = {
   'image/jpeg': '.jpg', 'image/png': '.png', 'image/gif': '.gif', 'image/webp': '.webp',
   'image/avif': '.avif', 'image/svg+xml': '.svg', 'image/heic': '.heic', 'image/heif': '.heif',
   'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm',
+  'audio/mpeg': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav', 'audio/mp4': '.m4a',
+  'audio/x-m4a': '.m4a', 'audio/aac': '.aac', 'audio/flac': '.flac', 'audio/ogg': '.ogg',
 };
 
 /**
@@ -4864,8 +4900,13 @@ function sniffMediaExtension(bytes: Uint8Array): string | null {
     if (brand === 'avif') return '.avif';
     if (brand === 'heic' || brand === 'heix' || brand === 'mif1') return '.heic';
     if (brand === 'qt  ') return '.mov';
+    if (brand === 'M4A ') return '.m4a';
     return '.mp4';
   }
+  if (ascii(0, 4) === 'RIFF' && ascii(8, 12) === 'WAVE') return '.wav';
+  if (ascii(0, 3) === 'ID3' || (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0)) return '.mp3';
+  if (ascii(0, 4) === 'fLaC') return '.flac';
+  if (ascii(0, 4) === 'OggS') return '.ogg';
   if (/^\s*(?:<\?xml[^>]*>\s*)?<svg[\s>]/i.test(ascii(0, Math.min(bytes.length, 256)))) return '.svg';
   return null;
 }
@@ -5500,6 +5541,22 @@ const mirrorHashes = new Map<string, { size: number; mtimeMs: number; sha256: st
 
 export interface MirrorFileEntry { path: string; size: number; sha256: string }
 
+/** A file's content hash, read once per size and mtime. */
+async function sha256OfFile(absolute: string, known?: { size: number; mtimeMs: number }): Promise<string> {
+  const info = known ?? await stat(absolute);
+  const cached = mirrorHashes.get(absolute);
+  if (cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs) return cached.sha256;
+  const sha256 = await new Promise<string>((resolvePromise, reject) => {
+    const hash = createHash('sha256');
+    createReadStream(absolute)
+      .on('data', (chunk) => hash.update(chunk))
+      .on('error', reject)
+      .on('end', () => resolvePromise(hash.digest('hex')));
+  });
+  mirrorHashes.set(absolute, { size: info.size, mtimeMs: info.mtimeMs, sha256 });
+  return sha256;
+}
+
 async function collectMirrorFiles(deckDir: string, themeFile: string): Promise<MirrorFileEntry[]> {
   // The mirror generates its own brief and helper; the deck's desktop-facing
   // AGENTS.md would send an agent looking for a CLI it does not have.
@@ -5518,21 +5575,7 @@ async function collectMirrorFiles(deckDir: string, themeFile: string): Promise<M
       else if (entry.isFile()) {
         const absolute = join(deckDir, relPath);
         const info = await stat(absolute);
-        const cached = mirrorHashes.get(absolute);
-        let sha256 = cached && cached.size === info.size && cached.mtimeMs === info.mtimeMs
-          ? cached.sha256
-          : null;
-        if (!sha256) {
-          sha256 = await new Promise<string>((resolvePromise, reject) => {
-            const hash = createHash('sha256');
-            createReadStream(absolute)
-              .on('data', (chunk) => hash.update(chunk))
-              .on('error', reject)
-              .on('end', () => resolvePromise(hash.digest('hex')));
-          });
-          mirrorHashes.set(absolute, { size: info.size, mtimeMs: info.mtimeMs, sha256 });
-        }
-        files.push({ path: relPath, size: info.size, sha256 });
+        files.push({ path: relPath, size: info.size, sha256: await sha256OfFile(absolute, info) });
       }
     }
   }

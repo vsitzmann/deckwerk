@@ -1,8 +1,11 @@
 import { codeTypeSection } from './codeInspector.js';
 import {
-  STROKE_DASHES, STROKE_STYLES, type Deck, type MediaEffect, type ShapeEl, type Slide, type SlideElement, type StrokeDash,
+  MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, STROKE_DASHES, STROKE_STYLES, videoSpeed, type Deck, type MediaEffect, type ShapeEl, type Slide, type SlideElement, type StrokeDash,
   type StrokeStyle,
 } from '@shared/deck.js';
+import type { AudioDisplay } from '@shared/deck.js';
+import { isPendingSrc } from '@shared/media.js';
+import { AUDIO_BOX } from '@shared/audio.js';
 import { braceDepthOf } from '@shared/brace.js';
 import { flipElement, normalizeDegrees, type FlipAxis } from '@shared/flip.js';
 import { drawnAtPixelScale, redrawPathAtSize } from '@shared/pathNodes.js';
@@ -140,6 +143,13 @@ const VIDEO_FLAG_LABELS = {
   loop: 'Loop',
   muted: 'Mute',
   controls: 'Controls',
+} as const;
+
+/** An audio clip's flags, as the inspector names them. */
+const AUDIO_FLAG_LABELS = {
+  controls: 'Show controls while presenting',
+  autoplay: 'Play when the slide appears',
+  loop: 'Loop',
 } as const;
 
 /** What fits in one stop of the playback toggle strip. */
@@ -790,6 +800,40 @@ export class Inspector {
    * which also loops between them — the native `loop` attribute cannot, since
    * it always restarts at zero.
    */
+  /**
+   * How fast the selected videos play, as a multiple of normal speed. Empty
+   * means normal speed. A synced clip's partners take the same speed: the
+   * group plays from one clock, so a partner at another speed could not
+   * stay on its frame.
+   */
+  private videoSpeedField(videos: Array<Extract<SlideElement, { type: 'video' | 'audio' }>>): HTMLElement {
+    const setSpeed = (value: number): void => {
+      const speed = Math.min(MAX_VIDEO_SPEED, Math.max(MIN_VIDEO_SPEED, value));
+      const selection = this.store.get().selection;
+      const groups = new Set(videos.map((video) => (video.type === 'video' ? video.syncGroup : undefined)).filter(Boolean));
+      const slideIndex = this.store.get().slideIndex;
+      this.store.commit((deck) => {
+        for (const element of deck.slides[slideIndex]?.elements ?? []) {
+          if (element.type !== 'video' && element.type !== 'audio') continue;
+          const grouped = element.type === 'video' && element.syncGroup && groups.has(element.syncGroup);
+          if (!selection.has(element.id) && !grouped) continue;
+          if (speed === 1) delete element.playbackRate;
+          else element.playbackRate = speed;
+        }
+      }, { label: videos.every((video) => video.type === 'audio') ? 'Change audio speed' : 'Change video speed' });
+    };
+    const field = numberField('Speed', commonValue(videos.map(videoSpeed)), setSpeed, {
+      step: 0.25,
+      unit: '× normal',
+      placeholder: 'Mixed',
+      onClear: () => setSpeed(1),
+    });
+    field.classList.add('video-speed-field');
+    field.title = 'Playback speed: 2 plays twice as fast, 0.5 at half speed. '
+      + 'The file is untouched; the trim stays in the file\'s own seconds.';
+    return field;
+  }
+
   private trimSection(el: Extract<SlideElement, { type: 'video' }>): HTMLElement {
     const trim = optionSection('Trim', 'video-trim-options');
     const wrap = trim.content;
@@ -1874,6 +1918,9 @@ export class Inspector {
         ), VIDEO_FLAG_SHORT[key]));
       }
       playback.content.appendChild(flags);
+      playback.content.appendChild(this.videoSpeedField(
+        media.filter((element): element is Extract<SlideElement, { type: 'video' }> => element.type === 'video'),
+      ));
       // Real next to simulated, before next to after: one clock while presenting.
       const groups = media.map((element) => (element.type === 'video' ? element.syncGroup ?? null : null));
       const shared = groups[0] !== null && groups.every((group) => group === groups[0]);
@@ -2041,8 +2088,105 @@ export class Inspector {
     return section.section;
   }
 
+  /** Trim for a sound: the same in/out handles as a video's, without the frame preview. */
+  private audioTrimSection(el: Extract<SlideElement, { type: 'audio' }>): HTMLElement {
+    const trim = optionSection('Trim', 'video-trim-options');
+    const wrap = trim.content;
+    const duration = this.durations.get(el.id) ?? null;
+    if (duration === null) {
+      if (!isPendingSrc(el.src)) {
+        void window.api.probeAsset(el.src).then((info) => {
+          if (info.duration && info.duration > 0) {
+            this.durations.set(el.id, info.duration);
+            this.render();
+          }
+        });
+      }
+      wrap.appendChild(hint(isPendingSrc(el.src) ? 'Still uploading…' : 'Reading clip length…'));
+      return trim.section;
+    }
+    const end = el.end ?? duration;
+    const readout = trim.caption;
+    readout.hidden = false;
+    const setReadout = (from: number, to: number) => {
+      readout.textContent = `${from.toFixed(2)} – ${to.toFixed(2)} s of ${duration.toFixed(2)}`;
+    };
+    setReadout(el.start, end);
+    const range = trimRangeSlider(el.start, end, duration, (_edge, _v, start, stop) => setReadout(start, stop),
+      (start, stop) => this.store.updateSelected((e) => {
+        if (e.type !== 'audio') return;
+        e.start = Math.max(0, Math.min(start, stop - 0.05));
+        e.end = stop >= duration - 0.01 ? null : stop;
+      }, { label: 'Trim audio' }));
+    wrap.appendChild(range);
+    const reset = button('Reset trim', () => this.store.updateSelected((e) => {
+      if (e.type !== 'audio') return;
+      e.start = 0;
+      e.end = null;
+    }, { label: 'Reset audio trim' }), 'ghost trim-reset');
+    reset.disabled = el.start === 0 && el.end === null;
+    wrap.appendChild(reset);
+    return trim.section;
+  }
+
   private typeSection(el: SlideElement): HTMLElement | null {
     switch (el.type) {
+      case 'audio': {
+        const wrap = typeSections();
+        const look = optionSection('Audio', 'audio-display-options');
+        look.content.appendChild(segmentedSelectField('Show', [
+          { value: 'waveform', title: 'Waveform with a play button', text: 'Waveform' },
+          { value: 'icon', title: 'Speaker icon, as in Keynote and PowerPoint', text: 'Icon' },
+        ], el.display, (value) => this.store.updateSelected((e) => {
+          if (e.type !== 'audio' || e.display === value) return;
+          const display = value as AudioDisplay;
+          // Each look has its own natural shape: keep the centre, take its box.
+          const box = AUDIO_BOX[display];
+          e.x = Math.round(e.x + (e.w - box.w) / 2);
+          e.y = Math.round(e.y + (e.h - box.h) / 2);
+          e.w = box.w;
+          e.h = box.h;
+          e.display = display;
+        }, { label: value === 'icon' ? 'Show sound as an icon' : 'Show sound as a waveform' })));
+        const color = colorField('Color', el.color ?? null, (value) => this.store.updateSelected((e) => {
+          if (e.type !== 'audio') return;
+          if (value) e.color = value;
+          else delete e.color;
+        }, { label: 'Change audio colour' }), { clear: { kind: 'none', label: 'Default blue' } });
+        look.content.appendChild(color);
+        wrap.appendChild(look.section);
+
+        const playback = optionSection('Playback', 'video-playback-options');
+        const play = document.createElement('button');
+        play.className = 'panel-action video-preview-toggle';
+        const setLabel = (playing: boolean) => {
+          play.textContent = playing ? '❚❚ Pause preview' : '▶ Play preview';
+          play.title = playing ? 'Stop listening' : 'Listen to the clip';
+        };
+        setLabel(false);
+        play.disabled = isPendingSrc(el.src);
+        play.addEventListener('click', () => setLabel(this.onTogglePlay?.(el.id) ?? false));
+        playback.content.appendChild(play);
+        const flags = document.createElement('div');
+        flags.className = 'video-checkbox-grid';
+        for (const key of ['controls', 'autoplay', 'loop'] as const) {
+          flags.appendChild(toggleSegment(
+            checkboxField(AUDIO_FLAG_LABELS[key], el[key], (v) => this.store.updateSelected((e) => {
+              if (e.type === 'audio') e[key] = v;
+            })),
+            VIDEO_FLAG_SHORT[key],
+          ));
+        }
+        playback.content.appendChild(flags);
+        playback.content.appendChild(this.videoSpeedField([el]));
+        if (!el.controls && el.display === 'icon') {
+          playback.content.appendChild(hint('Hidden while presenting: only its builds play it.'));
+        }
+        wrap.appendChild(playback.section);
+        wrap.appendChild(this.audioTrimSection(el));
+        return wrap;
+      }
+
       case 'video': {
         const wrap = typeSections();
 
@@ -2077,6 +2221,7 @@ export class Inspector {
           ));
         }
         playback.content.appendChild(flags);
+        playback.content.appendChild(this.videoSpeedField([el]));
         if (el.syncGroup) {
           const partners = this.store.slide?.elements.filter((other) =>
             other.id !== el.id && other.type === 'video' && other.syncGroup === el.syncGroup).length ?? 0;

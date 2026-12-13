@@ -12,6 +12,7 @@ import { classifyMediaName, isPendingSrc } from '@shared/media.js';
 import { mediaNaturalSize } from './mediaNatural.js';
 import { Inspector } from './inspector.js';
 import { SlideRail } from './slideRail.js';
+import { showSearchDialog } from './searchDialog.js';
 import {
   EditorStore,
   copySelectionToClipboard,
@@ -63,7 +64,7 @@ export interface ShellDeps {
    * through a save panel ("Download original…"), the web hands it to the
    * browser's downloads ("Download original"), so each shell names its row.
    */
-  downloadOriginal?: { label: string; run: (element: ImageElement | VideoElement) => void };
+  downloadOriginal?: { label: string; run: (element: { src: string }) => void };
   /**
    * Undo/redo overrides. The Electron shell uses the store's snapshot stacks;
    * the collab shell substitutes op-based selective undo, because restoring a
@@ -251,14 +252,45 @@ export function duplicateSelection(store: EditorStore): void {
   store.duplicateSelection();
 }
 
-/** Let Chromium copy selected chrome text instead of copying deck objects. */
+/**
+ * The parts of the window that draw the deck. Text selected there is a
+ * picture of slide content, and copying it means copying the slides or
+ * objects, not their glyphs.
+ */
+const DECK_SURFACES = '#canvas, #rail';
+
+function selectionElement(selection: Selection): Element | null {
+  const common = selection.getRangeAt(0).commonAncestorContainer;
+  return common.nodeType === Node.ELEMENT_NODE ? common as Element : common.parentElement;
+}
+
+/**
+ * Let the browser copy text the person selected in the chrome (chat,
+ * comments, panels, dialogs, the status bar) instead of copying deck objects.
+ * Most chrome is `user-select: none`, so a selection outside the deck
+ * surfaces is text somebody meant to copy. Without this, Cmd+C on a chat
+ * message put the in-app copy's `deckwerk-clipboard:` token on the clipboard.
+ */
 export function hasNativeCopySelection(selection = window.getSelection()): boolean {
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return false;
-  const common = selection.getRangeAt(0).commonAncestorContainer;
-  const element = common.nodeType === Node.ELEMENT_NODE
-    ? common as Element
-    : common.parentElement;
-  return element?.closest('[data-native-copy]') !== null;
+  const element = selectionElement(selection);
+  if (!element) return false;
+  if (element.closest('[data-native-copy]')) return true;
+  return element.closest(DECK_SURFACES) === null && selection.toString().trim() !== '';
+}
+
+/**
+ * Clicking the slide or the rail moves the person's attention back to the
+ * deck: drop a text selection left in the chrome, so the next Cmd+C copies
+ * what is selected on the slide rather than that old text.
+ */
+function dropChromeSelectionOnDeckPointer(event: PointerEvent): void {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target?.closest(DECK_SURFACES)) return;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+  if (selectionElement(selection)?.closest(DECK_SURFACES)) return;
+  selection.removeAllRanges();
 }
 
 export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): void {
@@ -270,6 +302,7 @@ export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): vo
     if (redo) (deps.redo ?? (() => store.redo()))();
     else (deps.undo ?? (() => store.undo()))();
   };
+  window.addEventListener('pointerdown', dropChromeSelectionOnDeckPointer, true);
   window.addEventListener('copy', (event) => {
     // The Web UI's in-app copy (Cmd/Ctrl+C below leaves the key to Chromium
     // so this event fires) stamps the OS clipboard with its token, so the
@@ -439,6 +472,13 @@ export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): vo
       else store.selectAllElements();
       return;
     }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+      // The browser's find-in-page only sees the rail's miniatures and the
+      // one slide on the canvas; search the deck instead (DeckWerk → Search…).
+      e.preventDefault();
+      showSearchDialog(store);
+      return;
+    }
     if (mod && e.key.toLowerCase() === 'c') {
       if (hasNativeCopySelection()) return;
       // In the Web UI the key is left to Chromium so that its `copy` event
@@ -449,6 +489,8 @@ export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): vo
       return;
     }
     if (mod && e.key.toLowerCase() === 'x') {
+      // Cutting with chrome text selected must not cut the slide behind it.
+      if (hasNativeCopySelection()) return;
       e.preventDefault();
       void clipboard.cutToClipboard();
       return;
@@ -586,12 +628,12 @@ export function makeContextActions(
           }, { label: 'Mask shape' }),
         });
       }
-      if (el.type === 'video') {
+      if (el.type === 'video' || el.type === 'audio') {
         items.push({
           label: canvas.isPlaying(el.id) ? 'Pause' : 'Play',
           action: () => void canvas.toggleVideo(el.id),
         });
-        if (openTrim) {
+        if (openTrim && el.type === 'video') {
           items.push({ label: 'Edit w/ ffmpeg…', action: () => openTrim(el) });
         }
       }
@@ -612,7 +654,7 @@ export function makeContextActions(
       }
       // One file at a time, and only once it is one: a drop still uploading
       // has no bytes on the host yet.
-      if ((el.type === 'image' || el.type === 'video') && downloadOriginal && sel === 1 && !isPendingSrc(el.src)) {
+      if ((el.type === 'image' || el.type === 'video' || el.type === 'audio') && downloadOriginal && sel === 1 && !isPendingSrc(el.src)) {
         items.push({ label: downloadOriginal.label, action: () => downloadOriginal.run(el) });
       }
       if (el.type === 'text' && sel === 1) {

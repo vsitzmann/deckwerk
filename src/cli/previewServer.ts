@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
+import { AUDIO_MIME } from '@shared/media.js';
 
 /**
  * Serve an exported web bundle over localhost.
@@ -13,6 +14,7 @@ import { extname, join, normalize } from 'node:path';
  */
 
 const MIME: Record<string, string> = {
+  ...AUDIO_MIME,
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',

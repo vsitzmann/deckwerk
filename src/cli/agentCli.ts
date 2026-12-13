@@ -49,6 +49,7 @@ import {
 } from '../main/agentRuntime.js';
 import { adoptAuthoredIds, htmlSyncSummary, insertionAnchor, pageStampOf, stampPage, type PageStamp } from '@shared/htmlSlides.js';
 import { DECK_FILE, importAsset, importWebPage, loadDeck, loadTheme, saveDeck, saveTheme } from '../main/deckStore.js';
+import { AUDIO_BOX, encodeWaveform } from '@shared/audio.js';
 import { listDeckVersions, readDeckVersion, VERSIONS_DIR, writeDeckVersion } from '../main/deckVersions.js';
 import { injectWebBridgeRuntime } from '@shared/webBridge.js';
 import { measureBuiltTextOverflows } from './compileHtml.js';
@@ -641,6 +642,7 @@ function compactElement(element: SlideElement): Record<string, unknown> {
     return { ...common, text: element.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240) };
   }
   if (element.type === 'image' || element.type === 'video') return { ...common, src: element.src };
+  if (element.type === 'audio') return { ...common, src: element.src, display: element.display };
   if (element.type === 'web') {
     return { ...common, src: element.src, poster: element.poster, interactive: element.interactive };
   }
@@ -862,7 +864,19 @@ async function assetCommand(argv: string[], io: CliIo): Promise<number> {
   const failures = [];
   for (const path of paths) {
     try {
-      assets.push(await importAsset(deckDir, resolve(io.cwd, path)));
+      const asset = await importAsset(deckDir, resolve(io.cwd, path));
+      if (asset.kind === 'audio') {
+        // The waveform rides on the markup to paste, not as thousands of numbers.
+        const { waveform, ...rest } = asset;
+        assets.push({
+          ...rest,
+          markup: `<div data-element="audio" data-src="${rest.src}"`
+            + (waveform?.max.length ? ` data-waveform="${encodeWaveform(waveform)}"` : '')
+            + ` style="width:${AUDIO_BOX.waveform.w}px;height:${AUDIO_BOX.waveform.h}px"></div>`,
+        });
+      } else {
+        assets.push(asset);
+      }
     } catch (error) {
       // One unsupported file in a batch must not lose the imports that worked.
       failures.push({ path, message: error instanceof Error ? error.message : String(error) });

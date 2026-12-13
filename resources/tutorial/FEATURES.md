@@ -350,7 +350,7 @@ Cmd on macOS is Ctrl on Windows and Linux; Option is Alt.
 - **Editing:** Cmd+Z undo, Cmd+Shift+Z redo, Cmd+C / X / V, Cmd+D duplicate,
   Cmd+A select all objects, Delete, Escape deselect, arrows nudge 1 px (Shift:
   10 px), ] / [ forward / backward, Shift+] / Shift+[ to front / to back, N new
-  slide, Cmd+S save.
+  slide, Cmd+S save, Cmd+F search the deck.
 - **Slide rail (focused):** ↑ / ↓ previous / next slide, Return add a slide,
   Delete delete the slide, Cmd+A select all slides.
 - **Text:** Cmd+B / I / U, Cmd+Shift+X strikethrough, Cmd+Shift+= superscript,
@@ -409,7 +409,8 @@ Where: the whole editor window
 Toolbar, left to right: the **DeckWerk** menu (About, Check for Updates…,
 Question? Ask your agent!, Appearance, Interface size), the deck's name,
 **History**, **File ▾** (New, Open…, Connect to Server…, Tutorial; Import:
-Keynote…, PowerPoint…; Save As…, Export PDF…, Export Web…); in the middle
+Keynote…, PowerPoint…; Save As…, Upload to Server…, Export PDF…, Export Web…);
+in the middle
 **Text ▾**, **Shape ▾**, **Pen**, **Table**, **Media**; on the right **Agent…**,
 **Collaborate** and **Present** (▾: Present in Speaker View). The slide rail is
 on the left, the inspector tabs **Props**, **Design** and **Build** on the
@@ -431,6 +432,18 @@ slide…, Delete. A hidden slide stays in the deck, dimmed with a **Hidden** bad
 presenting and exports skip it, and runs of hidden slides fold into one row.
 G (or the grid button) opens **All slides**: click a card to open it, drag to
 reorder, G or Esc returns. Cmd+D duplicates objects, not slides.
+
+## Search {#search}
+
+Also called: find, find text, search slides, search notes, look up a word
+Where: DeckWerk menu (the DeckWerk button at the left of the toolbar) → Search…; Cmd+F
+
+**Search…** opens a field that finds text on every slide (text boxes, tables,
+code blocks) and in the speaker notes, ignoring case and accents. Each matching
+slide is listed with its number and the words around the first match; below
+the list, **Slide previews** shows those slides as thumbnails and folds away
+with its toggle. Click a row or a thumbnail, or press Return for the first
+match, to open that slide. The dialog remembers the last search.
 
 ## Import from Keynote and PowerPoint {#import}
 
@@ -707,15 +720,28 @@ server keeps one read-only tutorial with **Make my own copy**.
 ## Server decks in the desktop app {#server-desktop}
 
 Tutorial slide: `slide-907`
-Also called: connect to server, open from server, offline, sync, merge, conflict, remote deck
-Where: File ▾ → Connect to Server…; start screen → Open from a server
+Also called: connect to server, open from server, offline, sync, merge, conflict, remote deck, upload to server, put a deck on the server, recents, recent presentations, open recent
+Where: File ▾ → Connect to Server…; start screen → Open from a server; File ▾ → Upload to Server…
 
-**Open presentation** has tabs for This computer, each server, and **+ Server…**
-(Server address, Connect). A server deck opens as a synced copy on this computer
-(`~/.deckwerk/remote/…`); the toolbar chip shows synced, syncing or **Offline ·
-edits kept on this computer**, and changes sync when the server is back. When
-both sides changed the same slide, **Sync changes** shows Your version and
-Server version: Keep all mine, Take all from server, or per change, then Sync.
+**Open presentation** has tabs for **Recents**, This computer, each server, and
+**+ Server…** (Server address, Connect). Recents lists the decks opened last,
+from this computer and from servers together; a server deck is marked with the
+server's name, a local one with This computer. A server deck opens as a synced
+copy on this computer (`~/.deckwerk/remote/…`); the toolbar chip shows synced,
+syncing or **Offline · edits kept on this computer**, and changes sync when the
+server is back. When the server cannot be reached, its tab says **You are
+offline** and lists the presentations that are available offline; they open
+straight away. When both sides changed the same slide, **Sync changes** shows
+Your version and Server version: Keep all mine, Take all from server, or per
+change, then Sync.
+
+To put a deck from this computer on a server, open it and choose **File ▾ →
+Upload to Server…** (with a wide window: **Save As… ▾ → Upload to Server…**).
+Pick the Folder and the Name and, on a server with sharing, who can open it
+(Restricted, or Everyone on this server: Can view / Can edit), then **Upload**.
+The deck's folder stays where it is and is kept in sync with the server from
+then on. A server must be connected first (Connect to Server…). **Save As… →
+Deck…** of a server deck makes a separate copy that does not sync.
 
 ## Your phone as a remote {#phone-remote}
 

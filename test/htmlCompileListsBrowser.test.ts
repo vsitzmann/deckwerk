@@ -206,6 +206,11 @@ describe.skipIf(!electronBinary).each(PAGES.map((page, index) => ({ ...page, ind
         );
         const target = await findTarget(browser.debugPort, (c) => c.url.includes(`deck=${deckId}`), browser.log);
         cdp = await Cdp.connect(target.webSocketDebuggerUrl!);
+        // Under CI's bare Xvfb (no window manager), parallel browser workers
+        // share the display and X never grants focus on its own; without
+        // emulated focus, CDP key events can be dropped on ArrowRight.
+        await cdp.call('Page.bringToFront');
+        await cdp.call('Emulation.setFocusEmulationEnabled', { enabled: true });
         const drawn: Array<{ html: string; baked: number; drawn: number }> = [];
         for (const [number, slide] of deck.slides.entries()) {
           const boxes = texts(slide).map((text) => ({ id: text.id, h: text.h }));
@@ -226,7 +231,10 @@ describe.skipIf(!electronBinary).each(PAGES.map((page, index) => ({ ...page, ind
           for (const text of texts(slide)) {
             drawn.push({ html: text.html.slice(0, 60), baked: text.h, drawn: Math.round(heights![text.id]) });
           }
-          await cdp.key('ArrowRight', 39);
+          if (number + 1 < deck.slides.length) {
+            await cdp.call('Page.bringToFront');
+            await cdp.key('ArrowRight', 39);
+          }
         }
         // A pixel of rounding either way; a list measured without the
         // player's metrics was off by a dozen pixels per item, and one stored

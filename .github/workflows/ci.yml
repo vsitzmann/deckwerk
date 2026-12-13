@@ -88,35 +88,61 @@ jobs:
           CI_NO_WINDOW_MANAGER: "1"
         run: xvfb-run -a --server-args="-screen 0 2560x1440x24" npm run test:serial
 
-  # The media transfer budgets and the editing latency budgets in real
-  # Safari. Its media stack (AVFoundation) fetches and re-fetches video, and
-  # its painting stalls, in ways Chromium never does, and it exists only on
-  # macOS, so this is the one place they run. Advisory: it cannot run on
-  # every platform, and hosted macOS runners are slow and Safari automation
-  # fragile there. The Chromium half of each suite runs in `browser`, which
-  # is required.
-  safari:
-    continue-on-error: true
-    runs-on: macos-15
-    timeout-minutes: 30
+  displays:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
-      - run: npm ci
-      - name: Allow Safari to be automated
-        run: sudo safaridriver --enable
-      - name: Media transfer budgets in Safari (advisory)
+      # The temporary collab server needs neither Electron nor the importers.
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps --no-shell chromium firefox webkit
+      - name: Configure Chromium sandbox and X11 dependencies
+        if: runner.os == 'Linux'
+        run: |
+          chrome=$(node -p 'require("playwright").chromium.executablePath()')
+          sudo install -o root -m 4755 "$(dirname "$chrome")/chrome_sandbox" "$(dirname "$chrome")/chrome-sandbox"
+          sudo apt-get install -y xserver-xorg-video-dummy x11-xserver-utils openbox
+      - name: Chromium virtual displays and Chromium, Firefox, WebKit fallbacks
+        if: runner.os == 'Linux'
+        run: npm run test:displays
+      - name: Chromium across macOS displays and Chromium, Firefox, WebKit fallbacks
+        if: runner.os == 'macOS'
+        run: |
+          clang -fobjc-arc -framework Foundation -framework CoreFoundation -framework CoreGraphics \
+            .github/mac-display.m -o "$RUNNER_TEMP/mac-display"
+          "$RUNNER_TEMP/mac-display" > "$RUNNER_TEMP/display-status" &
+          helper=$!
+          trap 'kill "$helper" || true' EXIT
+          for i in {1..150}; do
+            kill -0 "$helper"
+            grep -q ready "$RUNNER_TEMP/display-status" && break
+            sleep 0.1
+          done
+          grep -q ready "$RUNNER_TEMP/display-status"
+          DECKWERK_MAC_PROJECTOR=1 npm run test:displays
+      - name: Headed Chromium across two Xorg outputs
+        if: runner.os == 'Linux'
         env:
-          RUN_SAFARI_MEDIA_BUDGET: "1"
-        run: npx vitest run --config vitest.browser.config.ts test/mediaTransferBudgetBrowser.test.ts -t "Safari"
-      # Typing, stepping through slides and a collaborator's edits, timed in
-      # real Safari: its painting is where the editor was slow while Chromium
-      # was quick. The Chromium half of the suite runs in `browser`.
-      - name: Editing latency in Safari (advisory)
-        if: ${{ !cancelled() }}
-        env:
-          RUN_SAFARI_LATENCY: "1"
-        run: npx vitest run --config vitest.serial.config.ts test/editingLatencyBrowser.test.ts -t "Safari"
+          DISPLAY: ":99"
+          DECKWERK_REAL_DISPLAYS: "1"
+        run: |
+          /usr/lib/xorg/Xorg "$DISPLAY" -noreset -nolisten tcp -config "$PWD/.github/dual-display.conf" &
+          server=$!
+          trap 'kill "$server"' EXIT
+          for i in {1..50}; do
+            xrandr --query >/dev/null 2>&1 && break
+            sleep 0.1
+          done
+          xrandr --addmode DUMMY1 1920x1080
+          xrandr --output DUMMY0 --mode 1280x800 --primary --output DUMMY1 --mode 1920x1080 --right-of DUMMY0
+          xrandr --listmonitors
+          openbox &
+          npm run test:displays -- -t 'Chromium places'
