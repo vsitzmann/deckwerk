@@ -360,11 +360,10 @@ export function createPdfWindow(query: string): BrowserWindow {
     show: false,
     backgroundColor: '#000000',
     webPreferences: {
-      backgroundThrottling: !HEADLESS_TEST,
-      // A hidden window is never mapped, so it gets no compositor frames and
-      // every DevTools input event waits out a ~1 s fallback. Offscreen
-      // rendering keeps producing frames with nothing on screen.
-      offscreen: HEADLESS_TEST,
+      // PDF readiness waits for image decodes and animation frames. A
+      // never-mapped Linux window can stop producing both mid-export.
+      backgroundThrottling: false,
+      offscreen: true,
       preload: preload(),
       contextIsolation: true,
       nodeIntegration: false,
