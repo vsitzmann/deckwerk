@@ -1,10 +1,15 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyDeck, parseDeck, type Deck } from '../src/shared/deck.js';
 import type { PresentationCommand, PresentationState } from '../src/shared/ipc.js';
 import {
   bindSpeakerKeys,
   createSpeakerView,
+  NEXT_SPLIT,
+  NOTES_SCALE_KEY,
+  NOTES_SCALES,
+  SIDEBAR_SPLIT,
+  SLIDE_TIMER_HIDDEN_KEY,
   type SpeakerViewOptions,
 } from '../src/renderer/presenter/speakerView.js';
 
@@ -48,6 +53,9 @@ describe('speaker view', () => {
     onCommand: (command) => commands.push(command),
     ...over,
   });
+
+  // Stubs (storage, the window api) never outlive the test that made them, pass or fail.
+  afterEach(() => vi.unstubAllGlobals());
 
   beforeEach(() => {
     document.body.replaceChildren();
@@ -176,12 +184,374 @@ describe('speaker view', () => {
     host.querySelector<HTMLButtonElement>('.speaker-prev')!.click();
     host.querySelector<HTMLButtonElement>('.speaker-next-button')!.click();
     host.querySelector<HTMLButtonElement>('.speaker-blank')!.click();
+    host.querySelector<HTMLButtonElement>('.speaker-reset-timer')!.click();
     host.querySelector<HTMLButtonElement>('.speaker-swap')!.click();
     host.querySelector<HTMLButtonElement>('.speaker-end')!.click();
 
     expect(commands.map((command) => command.type))
-      .toEqual(['prev', 'next', 'toggleBlank', 'swapDisplays', 'exit']);
+      .toEqual(['prev', 'next', 'toggleBlank', 'resetTimer', 'swapDisplays', 'exit']);
     view.destroy();
+  });
+
+  it('steps the notes text size with − and +, within limits, and remembers it per machine', () => {
+    const stored = memoryStorage();
+    const view = open();
+    view.setDeck(deckOf(['Intro']));
+    const smaller = host.querySelector<HTMLButtonElement>('.speaker-notes-smaller')!;
+    const larger = host.querySelector<HTMLButtonElement>('.speaker-notes-larger')!;
+    const scale = () => host.style.getPropertyValue('--speaker-notes-scale');
+    expect(scale()).toBe('1');
+
+    larger.click();
+    larger.click();
+    expect(scale()).toBe('1.35');
+    smaller.click();
+    expect(scale()).toBe('1.15');
+    // Resizing the text is not a presenter command.
+    expect(commands).toEqual([]);
+
+    for (let i = 0; i < NOTES_SCALES.length; i += 1) larger.click();
+    expect(scale()).toBe(String(NOTES_SCALES.at(-1)));
+    expect(larger.disabled).toBe(true);
+    for (let i = 0; i < NOTES_SCALES.length; i += 1) smaller.click();
+    expect(scale()).toBe(String(NOTES_SCALES[0]));
+    expect(smaller.disabled).toBe(true);
+    expect(larger.disabled).toBe(false);
+    view.destroy();
+    expect(scale()).toBe('');
+
+    // The next Speaker View on this machine opens at the size last chosen.
+    const reopened = open();
+    expect(host.style.getPropertyValue('--speaker-notes-scale')).toBe(String(NOTES_SCALES[0]));
+    expect(stored.get(NOTES_SCALE_KEY)).toBe(String(NOTES_SCALES[0]));
+    reopened.destroy();
+  });
+
+  /** This environment's own localStorage is not a working Storage; the view's is per machine. */
+  const memoryStorage = (): Map<string, string> => {
+    const stored = new Map<string, string>();
+    vi.stubGlobal('localStorage', {
+      getItem: (key: string) => stored.get(key) ?? null,
+      setItem: (key: string, value: string) => void stored.set(key, value),
+      removeItem: (key: string) => void stored.delete(key),
+    });
+    return stored;
+  };
+
+  /** jsdom lays nothing out: give an element the box a browser would have. */
+  const placeAt = (element: Element, box: { left?: number; top?: number; width: number; height: number }) => {
+    const left = box.left ?? 0;
+    const top = box.top ?? 0;
+    Object.defineProperty(element, 'getBoundingClientRect', {
+      configurable: true,
+      value: () => ({
+        left, top, x: left, y: top, width: box.width, height: box.height,
+        right: left + box.width, bottom: top + box.height, toJSON: () => ({}),
+      }),
+    });
+  };
+  /** A pointer event as a mouse sends it; jsdom has no PointerEvent constructor. */
+  const pointer = (element: Element, type: string, at: { x?: number; y?: number } = {}) => {
+    const event = new MouseEvent(type, { bubbles: true, cancelable: true, button: 0, clientX: at.x ?? 0, clientY: at.y ?? 0 });
+    Object.defineProperty(event, 'pointerId', { value: 1 });
+    element.dispatchEvent(event);
+  };
+
+  it('drags the split between the slide and the notes, within limits, and remembers it', () => {
+    const stored = memoryStorage();
+    const view = open();
+    view.setDeck(deckOf(['Intro', 'Method']));
+    const unbind = bindSpeakerKeys(window, (command) => commands.push(command), view);
+    const splitter = host.querySelector<HTMLElement>('.speaker-splitter')!;
+    // A layout 1000 wide with the 20px bar: the two sides divide the other 980.
+    placeAt(host.querySelector('.speaker-layout')!, { width: 1000, height: 700 });
+    placeAt(splitter, { width: 20, height: 700 });
+    /** Where the bar's centre is for a share: right of it lie the notes side and half the bar. */
+    const barCentre = (share: number) => 1000 - share * 980 - 10;
+    const side = () => Number.parseFloat(host.style.getPropertyValue('--speaker-side-share'));
+
+    expect(side()).toBeCloseTo(SIDEBAR_SPLIT.defaultShare, 4);
+    expect(splitter.getAttribute('role')).toBe('separator');
+
+    // Pressing on the bar's centre and moving nowhere leaves the split where it was: no jump.
+    pointer(splitter, 'pointerdown', { x: barCentre(SIDEBAR_SPLIT.defaultShare) });
+    pointer(splitter, 'pointermove', { x: barCentre(SIDEBAR_SPLIT.defaultShare) });
+    expect(side()).toBeCloseTo(SIDEBAR_SPLIT.defaultShare, 6);
+    // The bar's centre follows the pointer.
+    pointer(splitter, 'pointermove', { x: barCentre(0.4) });
+    expect(side()).toBeCloseTo(0.4, 6);
+    // Kept once the drag ends, not on every move.
+    expect(stored.has(SIDEBAR_SPLIT.key)).toBe(false);
+    pointer(splitter, 'pointermove', { x: 50 });
+    expect(side()).toBeCloseTo(SIDEBAR_SPLIT.max, 6);
+    pointer(splitter, 'pointermove', { x: 990 });
+    expect(side()).toBeCloseTo(SIDEBAR_SPLIT.min, 6);
+    pointer(splitter, 'pointerup', { x: 990 });
+    expect(Number(stored.get(SIDEBAR_SPLIT.key))).toBeCloseTo(SIDEBAR_SPLIT.min, 4);
+    // A move after the drag ended changes nothing; a drag is not a presenter command.
+    pointer(splitter, 'pointermove', { x: 500 });
+    expect(side()).toBeCloseTo(SIDEBAR_SPLIT.min, 6);
+    expect(commands).toEqual([]);
+
+    // The browser taking the pointer capture away ends a drag as a release does.
+    pointer(splitter, 'pointerdown', { x: 990 });
+    pointer(splitter, 'pointermove', { x: barCentre(0.4) });
+    expect(host.classList.contains('resizing-split')).toBe(true);
+    pointer(splitter, 'lostpointercapture');
+    expect(host.classList.contains('resizing-split')).toBe(false);
+    expect(splitter.classList.contains('dragging')).toBe(false);
+    expect(Number(stored.get(SIDEBAR_SPLIT.key))).toBeCloseTo(0.4, 4);
+    pointer(splitter, 'pointermove', { x: 990 });
+    expect(side()).toBeCloseTo(0.4, 6);
+
+    // The bar has no keyboard control: an arrow on it is the presenter's, as anywhere else.
+    expect(splitter.hasAttribute('tabindex')).toBe(false);
+    splitter.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    expect(side()).toBeCloseTo(0.4, 6);
+    expect(commands.map((command) => command.type)).toEqual(['prev']);
+    view.destroy();
+    expect(host.style.getPropertyValue('--speaker-side-share')).toBe('');
+
+    // The next Speaker View opens at the split last chosen; double-click restores the default and forgets it.
+    const reopened = open();
+    expect(side()).toBeCloseTo(0.4, 6);
+    host.querySelector<HTMLElement>('.speaker-splitter')!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    expect(side()).toBeCloseTo(SIDEBAR_SPLIT.defaultShare, 4);
+    expect(stored.has(SIDEBAR_SPLIT.key)).toBe(false);
+    reopened.destroy();
+    unbind();
+  });
+
+  it('drags the bar between the next slide and the notes, within limits, and remembers it', () => {
+    const stored = memoryStorage();
+    const view = open();
+    view.setDeck(deckOf(['Intro', 'Method']));
+    const unbind = bindSpeakerKeys(window, (command) => commands.push(command), view);
+    const bar = host.querySelector<HTMLElement>('.speaker-next-splitter')!;
+    const next = () => Number.parseFloat(host.style.getPropertyValue('--speaker-next-track'));
+    const notes = () => Number.parseFloat(host.style.getPropertyValue('--speaker-notes-track'));
+
+    expect(bar.getAttribute('role')).toBe('separator');
+    expect(bar.getAttribute('aria-orientation')).toBe('horizontal');
+    expect(bar.hasAttribute('tabindex')).toBe(false);
+    // It sits between the next slide and the timers.
+    expect(bar.previousElementSibling?.classList.contains('next-panel')).toBe(true);
+    expect(bar.nextElementSibling?.classList.contains('timers')).toBe(true);
+    expect(next()).toBeCloseTo(NEXT_SPLIT.defaultShare, 6);
+    expect(next() + notes()).toBeCloseTo(1, 6);
+
+    // The next slide from y=100, 300 tall, and notes 278 tall: 578px for the
+    // two to divide; the 22px bar's centre follows the pointer.
+    placeAt(host.querySelector('.next-panel')!, { top: 100, width: 500, height: 300 });
+    placeAt(bar, { top: 400, width: 500, height: 22 });
+    placeAt(host.querySelector('.notes-panel')!, { top: 622, width: 500, height: 278 });
+    const at = (share: number) => ({ y: 100 + 11 + share * 578 });
+    pointer(bar, 'pointerdown', at(NEXT_SPLIT.defaultShare));
+    pointer(bar, 'pointermove', at(0.3));
+    expect(next()).toBeCloseTo(0.3, 6);
+    expect(notes()).toBeCloseTo(0.7, 6);
+    expect(stored.has(NEXT_SPLIT.key)).toBe(false);
+    pointer(bar, 'pointermove', at(2));
+    expect(next()).toBeCloseTo(NEXT_SPLIT.max, 6);
+    pointer(bar, 'pointermove', at(-1));
+    expect(next()).toBeCloseTo(NEXT_SPLIT.min, 6);
+    pointer(bar, 'pointerup', at(-1));
+    expect(Number(stored.get(NEXT_SPLIT.key))).toBeCloseTo(NEXT_SPLIT.min, 4);
+    // The other bar is a separate choice.
+    expect(stored.has(SIDEBAR_SPLIT.key)).toBe(false);
+
+    // Arrows on the bar are the presenter's, as anywhere else.
+    bar.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    expect(next()).toBeCloseTo(NEXT_SPLIT.min, 6);
+    expect(commands.map((command) => command.type)).toEqual(['next']);
+    view.destroy();
+    expect(host.style.getPropertyValue('--speaker-next-track')).toBe('');
+
+    const reopened = open();
+    expect(next()).toBeCloseTo(NEXT_SPLIT.min, 6);
+    host.querySelector<HTMLElement>('.speaker-next-splitter')!
+      .dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+    expect(next()).toBeCloseTo(NEXT_SPLIT.defaultShare, 6);
+    expect(stored.has(NEXT_SPLIT.key)).toBe(false);
+    reopened.destroy();
+    stored.set(NEXT_SPLIT.key, '3');
+    const clamped = open();
+    expect(next()).toBeCloseTo(NEXT_SPLIT.max, 6);
+    clamped.destroy();
+    unbind();
+  });
+
+  it('leaves a bar where it is when a drag has no layout to measure against', () => {
+    memoryStorage();
+    const view = open();
+    const bar = host.querySelector<HTMLElement>('.speaker-next-splitter')!;
+    pointer(bar, 'pointerdown', { y: 10 });
+    pointer(bar, 'pointermove', { y: 500 });
+    expect(Number.parseFloat(host.style.getPropertyValue('--speaker-next-track'))).toBeCloseTo(NEXT_SPLIT.defaultShare, 6);
+    pointer(bar, 'pointerup', { y: 500 });
+    view.destroy();
+  });
+
+
+  it('ignores a stored split outside the limits rather than opening unusable', () => {
+    const stored = memoryStorage();
+    stored.set(SIDEBAR_SPLIT.key, '0.99');
+    const view = open();
+    expect(Number.parseFloat(host.style.getPropertyValue('--speaker-side-share'))).toBeCloseTo(SIDEBAR_SPLIT.max, 6);
+    view.destroy();
+    // Garbled or empty is the default, not the minimum `Number('')` would make it.
+    for (const raw of ['wide', '']) {
+      stored.set(SIDEBAR_SPLIT.key, raw);
+      const garbled = open();
+      expect(Number.parseFloat(host.style.getPropertyValue('--speaker-side-share'))).toBeCloseTo(SIDEBAR_SPLIT.defaultShare, 4);
+      garbled.destroy();
+    }
+  });
+
+  describe('the laser pointer', () => {
+    const lasers = () => commands.filter((command) => command.type === 'laser')
+      .map((command) => (command as Extract<PresentationCommand, { type: 'laser' }>).at);
+    /** A view on slide 1 whose current preview's slide is 800×450 at (100, 50). */
+    const pointingView = (over: Partial<SpeakerViewOptions> = {}) => {
+      const view = open(over);
+      view.setDeck(deckOf(['Intro', 'Method']));
+      const stage = host.querySelector('.speaker-current .stage')!;
+      placeAt(stage, { left: 100, top: 50, width: 800, height: 450 });
+      return { view, current: host.querySelector<HTMLElement>('.speaker-current')! };
+    };
+    const dot = () => document.querySelector<HTMLElement>('.laser-pointer');
+
+    it('is toggled by its button under the current slide and by L, but not Ctrl/Cmd+L', () => {
+      const { view } = pointingView();
+      const unbind = bindSpeakerKeys(window, (command) => commands.push(command), view);
+      const button = host.querySelector<HTMLButtonElement>('.current-panel .speaker-current-tools .speaker-laser')!;
+      expect(button.getAttribute('aria-pressed')).toBe('false');
+
+      button.click();
+      expect(view.isLaserOn()).toBe(true);
+      expect(button.getAttribute('aria-pressed')).toBe('true');
+      expect(host.classList.contains('laser-on')).toBe(true);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+      expect(view.isLaserOn()).toBe(false);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'L', bubbles: true }));
+      expect(view.isLaserOn()).toBe(true);
+      for (const modifier of ['ctrlKey', 'metaKey', 'altKey'] as const) {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', [modifier]: true, bubbles: true }));
+      }
+      expect(view.isLaserOn()).toBe(true);
+      // Toggling is the speaker's own: nothing goes to the audience until it points.
+      expect(commands).toEqual([]);
+      unbind();
+      view.destroy();
+    });
+
+    it('sends where the pointer is on the slide, as fractions of it, and shows the same dot locally', () => {
+      const { view, current } = pointingView();
+      // Off: moving over the slide points at nothing.
+      pointer(current, 'pointermove', { x: 500, y: 275 });
+      expect(lasers()).toEqual([]);
+
+      view.toggleLaser();
+      pointer(current, 'pointermove', { x: 500, y: 275 });
+      pointer(current, 'pointermove', { x: 300, y: 140 });
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }, { x: 0.25, y: 0.2 }]);
+      // The speaker sees it too, centred on the pointer.
+      const local = dot()!;
+      expect(local.hidden).toBe(false);
+      const size = Number.parseFloat(local.style.width);
+      expect(Number.parseFloat(local.style.left) + size / 2).toBeCloseTo(300, 6);
+      expect(Number.parseFloat(local.style.top) + size / 2).toBeCloseTo(140, 6);
+
+      // The same point again is not sent again.
+      pointer(current, 'pointermove', { x: 300, y: 140 });
+      expect(lasers()).toHaveLength(2);
+      // Off the slide (the letterbox around it) and out of the preview both take it away, once.
+      pointer(current, 'pointermove', { x: 50, y: 140 });
+      pointer(current, 'pointerleave');
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }, { x: 0.25, y: 0.2 }, null]);
+      expect(local.hidden).toBe(true);
+      view.destroy();
+    });
+
+    it('shows the dot at once when turned on with the pointer already over the slide', () => {
+      const { view, current } = pointingView();
+      // Resting on the slide with the laser off: the cursor is the pointer.
+      pointer(current, 'pointermove', { x: 500, y: 275 });
+      expect(lasers()).toEqual([]);
+      // L hides the cursor; the dot must appear where it was, before any move.
+      view.toggleLaser();
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }]);
+      expect(dot()!.hidden).toBe(false);
+      view.toggleLaser();
+
+      // With the pointer gone from the slide, turning it on shows nothing.
+      pointer(current, 'pointerleave');
+      view.toggleLaser();
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }, null]);
+      expect(dot()!.hidden).toBe(true);
+      view.destroy();
+    });
+
+    it('takes the dot off the audience when it is turned off, or the view goes away', () => {
+      const { view, current } = pointingView();
+      view.toggleLaser();
+      pointer(current, 'pointermove', { x: 500, y: 275 });
+      view.toggleLaser();
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }, null]);
+      expect(dot()!.hidden).toBe(true);
+
+      // Back on with the pointer still over the slide: the dot is back where it rests.
+      view.toggleLaser();
+      pointer(current, 'pointermove', { x: 700, y: 275 });
+      view.destroy();
+      expect(lasers()).toEqual([{ x: 0.5, y: 0.5 }, null, { x: 0.5, y: 0.5 }, { x: 0.75, y: 0.5 }, null]);
+      // Its dot goes with it.
+      expect(dot()).toBeNull();
+    });
+
+    it('is absent where the shell cannot carry it', () => {
+      const { view, current } = pointingView({ laser: false });
+      expect(host.querySelector('.speaker-laser')).toBeNull();
+      expect(host.querySelector('.speaker-current-tools')).toBeNull();
+      const unbind = bindSpeakerKeys(window, (command) => commands.push(command), view);
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true }));
+      expect(view.isLaserOn()).toBe(false);
+      pointer(current, 'pointermove', { x: 500, y: 275 });
+      expect(commands).toEqual([]);
+      unbind();
+      view.destroy();
+    });
+  });
+
+  it('hides and shows the time on the current slide, and remembers the choice', () => {
+    const stored = memoryStorage();
+    let now = 1_000_000;
+    const view = open({ now: () => now });
+    view.setDeck(deckOf(['Intro']));
+    view.setState(state({ startedAt: now - 90_000, slideStartedAt: now - 30_000 }));
+    const toggle = host.querySelector<HTMLButtonElement>('.speaker-slide-timer-toggle')!;
+    const timer = host.querySelector<HTMLElement>('.speaker-slide-timer')!;
+    expect(timer.hidden).toBe(false);
+    expect(toggle.textContent).toBe('Hide');
+
+    toggle.click();
+    expect(timer.hidden).toBe(true);
+    expect(toggle.textContent).toBe('Show');
+    // Only the slide clock goes; the talk's own clock keeps counting.
+    now += 5_000;
+    view.tick();
+    expect(host.querySelector('.speaker-presentation-timer')!.textContent).toBe('01:35');
+    expect(commands).toEqual([]);
+    expect(stored.get(SLIDE_TIMER_HIDDEN_KEY)).toBe('1');
+    view.destroy();
+
+    const reopened = open();
+    const toggleAgain = host.querySelector<HTMLButtonElement>('.speaker-slide-timer-toggle')!;
+    expect(host.querySelector<HTMLElement>('.speaker-slide-timer')!.hidden).toBe(true);
+    toggleAgain.click();
+    expect(host.querySelector<HTMLElement>('.speaker-slide-timer')!.hidden).toBe(false);
+    expect(stored.has(SLIDE_TIMER_HIDDEN_KEY)).toBe(false);
+    reopened.destroy();
   });
 
   it('opens a docked slide rail and jumps to a chosen slide', () => {
@@ -407,6 +777,5 @@ describe('desktop Speaker View window', () => {
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', cancelable: true }));
     expect(sent.map((command) => command.type)).toEqual(['swapDisplays', 'exit', 'next']);
 
-    vi.unstubAllGlobals();
   });
 });

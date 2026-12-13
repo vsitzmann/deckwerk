@@ -28,6 +28,7 @@ import type { PresenceState, RemoteCommand, RemoteState } from '@shared/collab.j
 import { bindSwipe, PresenterRemotes } from './remoteControl.js';
 import { SERVER_TUTORIAL_DECK_ID } from '@shared/tutorial.js';
 import { mountTutorialBar } from './tutorialBar.js';
+import { createLaserPointer } from '../player/laserPointer.js';
 
 /**
  * The collab presentation page, in either of its two roles.
@@ -176,6 +177,8 @@ function borrowFromEditor(): ((url: string) => string | undefined) | undefined {
 
 const stageHost = document.getElementById('stage')!;
 const speakerHost = document.getElementById('speaker')!;
+/** Speaker View's laser pointer, over this surface's slide while it is the audience. */
+const laser = createLaserPointer(() => stageHost.querySelector<HTMLElement>(':scope > .stage'));
 
 let deck: Deck | null = null;
 let themeCss = '';
@@ -341,12 +344,15 @@ function mountAudience(): void {
     onNext: advance,
     onPrev: retreat,
     onHome: () => player?.goToSlide(range?.start ?? 0, { play: true }),
+    // Through runCommand, as the speaker's Blank is, so the laser goes dark too.
+    onBlank: () => runCommand({ type: 'toggleBlank' }),
   });
   goFullscreen();
   window.focus();
 }
 
 function unmountAudience(): void {
+  laser.show(null);
   unbindAudienceKeys?.();
   unbindAudienceKeys = null;
   player?.destroy();
@@ -528,11 +534,13 @@ bus?.subscribe((message) => {
   if (role !== 'audience' || !player) return;
   const command = message.command;
   if (command.type === 'goTo') runCommand(command);
-  else if (command.type === 'next' || command.type === 'prev' || command.type === 'toggleBlank') {
+  else if (command.type === 'next' || command.type === 'prev' || command.type === 'toggleBlank' || command.type === 'resetTimer') {
     runCommand({ type: command.type });
   } else if (command.type === 'exit') {
     if (embedded) window.parent.postMessage({ type: 'present-exit' }, location.origin);
     else window.close();
+  } else if (command.type === 'laser') {
+    laser.show(player.isBlanked() ? null : command.at);
   } else if (command.type === 'swapDisplays') {
     // The audience decides the exchange so there is one authority for the
     // cursor; the speaker takes over from exactly where this surface was.
@@ -550,8 +558,16 @@ function runCommand(command: RemoteCommand): void {
   }
   if (command.type === 'next') advance();
   else if (command.type === 'prev') retreat();
-  else if (command.type === 'toggleBlank') player.toggleBlank();
-  else {
+  else if (command.type === 'toggleBlank') {
+    // A blanked screen shows nothing, the laser included.
+    if (player.toggleBlank()) laser.show(null);
+  } else if (command.type === 'resetTimer') {
+    // The audience owns the clocks as it owns the cursor; a swap hands the new start over.
+    startedAt = Date.now();
+    slideStartedAt = startedAt;
+    timedSlide = player.getCursor().slide;
+    publishState(player.getCursor(), lastState.steps);
+  } else {
     player.goToSlide(range
       ? Math.min(Math.max(command.slide, range.start), range.end)
       : command.slide, { play: true });
