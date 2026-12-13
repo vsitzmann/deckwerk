@@ -8590,8 +8590,7 @@ export class EditorCanvas {
           w: probes[i].width ?? (file.name.toLowerCase().endsWith('.pdf') ? 1400 : 1600),
           h: probes[i].height ?? (file.name.toLowerCase().endsWith('.pdf') ? 1000 : 900),
         };
-        const maxW = deck.canvas.w * 0.6;
-        const scale = kind === 'audio' ? 1 : Math.min(1, maxW / natural.w);
+        const scale = kind === 'audio' ? 1 : droppedMediaScale(deck.canvas, natural.w, natural.h);
         const id = makeId(kind);
         created.push(id);
         return {
@@ -8705,7 +8704,7 @@ export class EditorCanvas {
     const { deck } = this.store.get();
     const naturalW = probe.width ?? 1600;
     const naturalH = probe.height ?? 900;
-    const scale = Math.min(1, (deck.canvas.w * 0.6) / naturalW);
+    const scale = droppedMediaScale(deck.canvas, naturalW, naturalH);
     const w = Math.round(naturalW * scale);
     const h = Math.round(naturalH * scale);
 
@@ -8803,8 +8802,7 @@ export class EditorCanvas {
           // If the box is untouched and the real dimensions differ from the
           // local guess (a PDF, or an undecodable codec), refit it in place.
           if (el.w === w && el.h === h && asset.width && asset.height) {
-            const maxW = d.canvas.w * 0.6;
-            const scale = Math.min(1, maxW / asset.width);
+            const scale = droppedMediaScale(d.canvas, asset.width, asset.height);
             const fitW = Math.round(asset.width * scale);
             const fitH = Math.round(asset.height * scale);
             el.x = Math.round(el.x + (el.w - fitW) / 2);
@@ -8816,6 +8814,15 @@ export class EditorCanvas {
       }
     });
   }
+}
+
+/**
+ * How much a dropped picture shrinks to land on the slide: at most 60% of its
+ * width, and — as a paste already does — at most 80% of its height, so a
+ * portrait page or a phone screenshot does not hang off the bottom.
+ */
+function droppedMediaScale(canvas: { w: number; h: number }, w: number, h: number): number {
+  return Math.min(1, (canvas.w * 0.6) / w, (canvas.h * 0.8) / h);
 }
 
 /** A readable name for a dropped web image: its file name where the URL has

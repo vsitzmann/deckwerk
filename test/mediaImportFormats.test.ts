@@ -139,14 +139,15 @@ describe('media import formats', () => {
     expect(codec.stdout.trim()).toBe('aac');
   }, 60_000);
 
-  it('substitutes a page-shaped box for a PDF, which nothing can probe', async () => {
+  it('sizes a PDF from its page, which ffprobe cannot open', async () => {
     const deckDir = join(root, 'deck-pdf');
     await createDeck(deckDir);
 
     const asset = await importAsset(deckDir, files.get('paper.pdf')!);
 
     expect(asset.kind).toBe('image');
-    expect([asset.width, asset.height]).toEqual([1400, 1000]);
+    // The fixture's MediaBox is 140x105 pt, at 96 px per 72 pt.
+    expect([asset.width, asset.height]).toEqual([187, 140]);
   }, 60_000);
 
   it('content-addresses every format, so a re-drop copies nothing', async () => {

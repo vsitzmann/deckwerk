@@ -156,7 +156,8 @@ export const MEDIA_FIXTURES: readonly MediaFixture[] = [
     kind: 'image',
     src: /^assets\/paper\.[0-9a-f]{8}\.pdf$/,
     converted: false,
-    // Nothing probes a PDF; importAsset substitutes a page-shaped default box.
+    // Sized from its page (140x105 pt), not the 64x48 the others share:
+    // mediaImportFormats checks it on its own.
     sized: false,
     why: 'A figure dragged straight out of a paper.',
   },
@@ -422,19 +423,24 @@ const SVG = [
  * A one-page PDF, hand-assembled because nothing in the toolchain writes one.
  * Byte offsets in the xref table have to match the body exactly, so they are
  * measured rather than written down.
+ *
+ * `padding` puts an unused stream of that many bytes before the page tree, so
+ * a reader that fetches the file in ranges has to ask for more than its first.
  */
-function minimalPdf(): Buffer {
+export function minimalPdf(padding = 0): Buffer {
   const content = '1 0 0 RG 4 w 10 10 120 85 re S\n';
   const objects = [
+    ...(padding > 0 ? [`5 0 obj\n<< /Length ${padding} >>\nstream\n${'%'.repeat(padding)}\nendstream\nendobj\n`] : []),
     '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
     '2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n',
     '3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 140 105] /Contents 4 0 R >>\nendobj\n',
     `4 0 obj\n<< /Length ${content.length} >>\nstream\n${content}endstream\nendobj\n`,
   ];
   let body = '%PDF-1.4\n';
+  // The xref lists objects by number, whatever order the file holds them in.
   const offsets: number[] = [];
   for (const object of objects) {
-    offsets.push(body.length);
+    offsets[Number(object.split(' ')[0]) - 1] = body.length;
     body += object;
   }
   const xref = body.length;

@@ -7,6 +7,9 @@ import { sourceHash } from './src/main/sharedBuild.js';
 const exportAliases = [
   // Classic scripts opened from file:// load code-highlight.js themselves.
   { find: /^\.\/codeAssets\.js$/, replacement: resolve(__dirname, 'src/renderer/export/codeAssetsStandalone.ts') },
+  // pdf.js can neither start its worker nor fetch a PDF from file://; the
+  // export shows PDFs in Chromium's viewer instead.
+  { find: /^\.\/pdfPages\.js$/, replacement: resolve(__dirname, 'src/renderer/export/pdfPagesStandalone.ts') },
   { find: '@shared', replacement: resolve(__dirname, 'src/shared') },
 ];
 

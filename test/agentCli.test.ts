@@ -707,9 +707,10 @@ describe('slide-agent CLI', { timeout: 60_000 }, () => {
         expect(asset.src.startsWith('assets/')).toBe(true);
         expect(asset.kind).toBe('image');
       }
-      // Rasters get real dimensions; a PDF falls back to a sane page box.
+      // Rasters get real dimensions; a PDF its first page's, read from the
+      // file (US Letter, 612x792 pt, at 96 px per 72 pt).
       expect(json.assets[0]).toMatchObject({ width: 800, height: 600 });
-      expect(json.assets[3]).toMatchObject({ width: 1400, height: 1000 });
+      expect(json.assets[3]).toMatchObject({ width: 816, height: 1056 });
     }, 60_000);
 
     it('reports an unsupported file without losing the rest of the batch', async () => {
