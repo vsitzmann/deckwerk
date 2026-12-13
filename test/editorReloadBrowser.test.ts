@@ -13,9 +13,12 @@ beforeAll(async () => {
 afterAll(async () => { await close?.(); });
 
 async function reload(): Promise<void> {
+  // Mark the old document so we never mistake its collabReady flag for the
+  // reloaded page before navigation starts.
+  await session.cdp.evaluate('window.__reloading = true');
   await session.cdp.call('Page.reload');
   await eventually(() => session.cdp.evaluate<boolean>(
-    'document.documentElement.dataset.collabReady === "true"'),
+    '!window.__reloading && document.documentElement.dataset.collabReady === "true" && Boolean(window.store?.slide?.id)'),
   'the editor did not reconnect after reload', Boolean);
 }
 
