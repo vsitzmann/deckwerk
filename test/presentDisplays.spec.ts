@@ -48,10 +48,12 @@ async function checkShow(editor: Page, audience: Page | FrameLocator, speaker: P
   expect(editor.context().pages()).toHaveLength(2);
   await speaker.locator('.speaker-next-button').click();
   await audience.locator('#stage [data-element-id="t2"]').waitFor();
-  await speaker.locator('.speaker-end').click();
+  // WebKit on macOS can restore the editor before the native window closes.
+  const companion = editor.context().pages().find(page => page !== editor)!;
+  await Promise.all([companion.waitForEvent('close'), speaker.locator('.speaker-end').click()]);
   await editor.locator(overlay).waitFor({ state: 'detached' });
   await editor.locator('[data-slide-id="s2"].active').waitFor();
-  await expect.poll(() => editor.context().pages().length).toBe(1);
+  expect(editor.context().pages()).toEqual([editor]);
 }
 
 for (const engine of [chromium, firefox, webkit]) {
@@ -95,7 +97,13 @@ async function dualScreenEditor(layout: string) {
     '--disable-infobars', '--no-first-run', '--use-mock-keychain', '--disable-background-networking',
     '--no-default-browser-check', '--remote-debugging-port=0',
     `--user-data-dir=${profile}`,
-    ...(hardware ? [] : ['--headless', `--screen-info=${layout}`]),
+    ...(hardware ? [] : [
+      '--headless', `--screen-info=${layout}`,
+      // A virtual display has no macOS CVDisplayLink. Keep the hidden
+      // window rendering while Playwright waits for the button to settle.
+      '--disable-gpu', '--disable-backgrounding-occluded-windows',
+      '--disable-background-timer-throttling', '--disable-renderer-backgrounding',
+    ]),
     'about:blank',
   ], { stdio: 'inherit' });
   const port = await vi.waitUntil(async () => {
@@ -147,7 +155,33 @@ it.each(layouts)('Chromium places the audience and Speaker View on separate disp
     expect(local).toEqual([localX, 0]);
   }
 
-  const [speaker] = await Promise.all([editor.waitForEvent('popup'), present(editor)]);
+  // Report the browser's fullscreen and activation state if a popup never
+  // appears. A bare timeout hides whether the editor even received the click.
+  editor.on('console', message => {
+    if (['warning', 'error'].includes(message.type())) console.warn(message.text());
+  });
+  const events = await editor.evaluateHandle(() => {
+    const log: string[] = [];
+    for (const name of ['click', 'fullscreenchange', 'fullscreenerror']) {
+      document.addEventListener(name, () => log.push(`${name} (active: ${navigator.userActivation.isActive})`), true);
+    }
+    return log;
+  });
+  await editor.bringToFront();
+  const [speaker] = await Promise.all([editor.waitForEvent('popup'), present(editor)]).catch(async error => {
+    console.error('After Present', {
+      events: await events.jsonValue(),
+      ...await displays(editor),
+      ...await editor.evaluate(() => ({
+        status: document.getElementById('status')?.textContent,
+        focused: document.hasFocus(),
+        fullscreen: document.fullscreenElement?.tagName,
+        overlay: document.querySelector('iframe[src*="present.html"]')?.getAttribute('src'),
+      })),
+      pages: editor.context().pages().map(page => page.url()),
+    });
+    throw error;
+  });
   await speaker.locator('.speaker-current .slide').waitFor();
   await expectFullscreen(editor);
   expect((await displays(editor)).current).toEqual(external);
