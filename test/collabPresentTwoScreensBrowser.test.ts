@@ -1,10 +1,9 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { saveDeck } from '../src/main/deckStore.js';
-import { startCollabServer, type RunningCollabServer } from '../src/server/collabServer.js';
-import { emptyDeck, type Deck } from '../src/shared/deck.js';
+import type { RunningCollabServer } from '../src/server/collabServer.js';
+import { DECK_ID, presentationServer, USER } from './support/presentScreens.js';
 import {
   Cdp,
   electronBinary,
@@ -14,7 +13,6 @@ import {
   stopBrowser,
   type RunningBrowser,
 } from './support/browserSession.js';
-import { collabClientDir } from './support/collabClient.js';
 
 /**
  * Present in a browser that can see a second screen (Chrome's Window
@@ -33,25 +31,6 @@ import { collabClientDir } from './support/collabClient.js';
  * the present page in both roles, the bus between them, and ending the show
  * from Speaker View.
  */
-
-const SLIDES = ['ALPHA SLIDE', 'BRAVO SLIDE', 'CHARLIE SLIDE'];
-const DECK_ID = 'two-screens';
-const USER = 'Presenter';
-
-function deck(): Deck {
-  const base = emptyDeck('Two screens');
-  base.slides = SLIDES.map((text, index) => ({
-    ...structuredClone(base.slides[0]),
-    id: `s${index + 1}`,
-    name: text,
-    elements: [{
-      id: `t${index + 1}`, type: 'text' as const, x: 160, y: 400, w: 1600, h: 200,
-      rot: 0, z: 1, opacity: 1, class: [], style: {},
-      html: text, align: 'center' as const, valign: 'middle' as const,
-    }],
-  }));
-  return base;
-}
 
 /** A MacBook with a projector to its right, as Chrome would describe them. */
 const TWO_SCREENS = `(() => {
@@ -82,8 +61,12 @@ const TWO_SCREENS = `(() => {
     // Chrome moves the window to the screen asked for, unless the window
     // manager keeps it where it is (Hyprland).
     if (options && options.screen && !window.__windowStaysPut) {
-      details.currentScreen = options.screen;
-      details.dispatchEvent(new Event('currentscreenchange'));
+      const arrive = () => {
+        details.currentScreen = options.screen;
+        details.dispatchEvent(new Event('currentscreenchange'));
+      };
+      if (window.__moveDelay) setTimeout(arrive, window.__moveDelay);
+      else arrive();
     }
     return requestFullscreen.call(this);
   };
@@ -124,17 +107,9 @@ afterEach(async () => {
 /** The deck open in a browser editor tab that sees two screens. */
 async function openEditorWithTwoScreens(): Promise<Cdp> {
   workDir = await mkdtemp(join(tmpdir(), 'collab-two-screens-'));
-  const decksRoot = join(workDir, 'decks');
-  const deckDir = join(decksRoot, DECK_ID);
   const profileDir = join(workDir, 'electron-profile');
-  await mkdir(deckDir, { recursive: true });
   await mkdir(profileDir, { recursive: true });
-  await saveDeck(deckDir, deck());
-  await writeFile(join(deckDir, 'theme.css'), '.slide { background: #fff; color: #111; }\n', 'utf8');
-
-  server = await startCollabServer({
-    rootDir: decksRoot, clientDir: await collabClientDir(), host: '127.0.0.1', port: 0,
-  });
+  server = await presentationServer(workDir);
   browser = await launchBrowser(
     `http://127.0.0.1:${server.port}/?deck=${DECK_ID}&name=${encodeURIComponent(USER)}`,
     profileDir,
@@ -227,6 +202,21 @@ describe.skipIf(!electronBinary)('presenting from the browser with a second scre
       (id) => id === 's2',
     );
   }, 90_000);
+
+  it('waits for a cross-display fullscreen animation before deciding the window stayed put', async () => {
+    const editor = await openEditorWithTwoScreens();
+    await editor.evaluate('window.__moveDelay = 500');
+    await editor.clickByText('#toolbar button', 'Present', 'Present');
+
+    const [popup] = await eventually(
+      async () => editor.evaluate<Array<{ url: string }>>('window.__opened'),
+      'no companion window opened after fullscreen',
+      (list) => list.length === 1,
+    );
+    expect(new URL(popup.url, 'http://x/').searchParams.get('role')).toBe('speaker');
+    expect(await editor.evaluate('document.fullscreenElement?.tagName')).toBe('IFRAME');
+  }, 90_000);
+
   it('falls back to Speaker View here, slides in their own window, when the window manager keeps the fullscreen on the laptop', async () => {
     // BUG (fixed): on Hyprland (Omarchy) the fullscreen meant for the
     // projector stayed on the laptop, Speaker View's pop-up took it over, and

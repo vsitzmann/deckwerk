@@ -28,6 +28,20 @@ hash, with every window hidden. Never point a test at the checkout's `out/`
 directory — that is whatever was last built by hand — and never leave a suite
 skipping itself when a build is missing.
 
+### Browser presentation displays
+
+Run `npx playwright install --with-deps --no-shell chromium firefox webkit`
+once, then `npm run test:displays`. This separate CI suite uses Chromium's
+virtual displays and tests the move to the projector in a visible browser
+on macOS (WindowServer) and Linux (Xorg with Openbox). It checks plain Present and the
+manual Speaker View flow in Chromium, Firefox and WebKit.
+
+On a desktop with exactly two extended displays, run
+`DECKWERK_REAL_DISPLAYS=1 npm run test:displays -- -t 'Chromium places'`.
+This opens visible windows and takes focus. It uses a temporary browser
+profile and grants window management to the temporary test server. If neither
+display identifies as internal, the initial editor screen is the local one.
+
 ### Agent collaboration suites
 
 Three suites guard the loop agents work in — export a page, edit it, save it —

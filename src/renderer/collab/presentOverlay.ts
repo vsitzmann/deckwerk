@@ -86,13 +86,10 @@ export const PRESENT_ON_THIS_SCREEN = 'Presenting on this screen — allow windo
 export const PRESENT_SPEAKER_VIEW_HERE = 'Speaker View is here — move the new window to the projector and press F for fullscreen.';
 export const PRESENT_WINDOW_NOT_PLACED = 'This desktop keeps windows where it puts them, so the slides could not go to the other screen by themselves. '
   + 'Speaker View is here — move the new window to the projector and press F for fullscreen.';
-/**
- * How long a fullscreen sent to another screen may take to show up there
- * before Present decides the window manager kept it here. Chrome reports the
- * new screen together with the fullscreen; this is a margin, and short enough
- * that the one pop-up the click still allows is still allowed.
- */
-const LANDING_GRACE_MS = 250;
+// The fullscreen promise can resolve while the desktop is still animating
+// the move. A 250 ms cutoff sent those shows down the misplaced-window
+// fallback. currentscreenchange ends the wait as soon as the window lands.
+const LANDING_GRACE_MS = 1_000;
 let seedProvider: (() => PresentSeed) | null = null;
 /**
  * The pop-up that is the presentation's other surface — the audience for a
