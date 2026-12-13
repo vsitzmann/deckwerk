@@ -87,3 +87,46 @@ jobs:
         env:
           CI_NO_WINDOW_MANAGER: "1"
         run: xvfb-run -a --server-args="-screen 0 2560x1440x24" npm run test:serial
+
+  displays:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # The temporary collab server needs neither Electron nor the importers.
+      - run: npm ci --ignore-scripts
+      - run: npx playwright install --with-deps --no-shell chromium firefox webkit
+      - name: Configure Chromium sandbox and X11 dependencies
+        if: runner.os == 'Linux'
+        run: |
+          chrome=$(node -p 'require("playwright").chromium.executablePath()')
+          sudo install -o root -m 4755 "$(dirname "$chrome")/chrome_sandbox" "$(dirname "$chrome")/chrome-sandbox"
+          sudo apt-get install -y xserver-xorg-video-dummy x11-xserver-utils openbox
+      - name: Chromium virtual displays and Chromium, Firefox, WebKit fallbacks
+        run: npm run test:displays
+      - name: Headed Chromium across two Xorg outputs
+        if: runner.os == 'Linux'
+        env:
+          DISPLAY: ":99"
+          DECKWERK_REAL_DISPLAYS: "1"
+        run: |
+          /usr/lib/xorg/Xorg "$DISPLAY" -noreset -nolisten tcp -config "$PWD/.github/dual-display.conf" &
+          server=$!
+          trap 'kill "$server"' EXIT
+          for i in {1..50}; do
+            xrandr --query >/dev/null 2>&1 && break
+            sleep 0.1
+          done
+          xrandr --addmode DUMMY1 1920x1080
+          xrandr --output DUMMY0 --mode 1280x800 --primary --output DUMMY1 --mode 1920x1080 --right-of DUMMY0
+          xrandr --listmonitors
+          openbox &
+          npm run test:displays -- -t 'Chromium places'
