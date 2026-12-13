@@ -47,4 +47,24 @@ describe('renderer window Content Security Policies', () => {
     const governing = /font-src([^;]*)/i.exec(policy)?.[1] ?? /default-src([^;]*)/i.exec(policy)?.[1] ?? '';
     expect(governing, `${name}: ${policy}`).toMatch(/(^|\s)deck:(\s|$)/);
   });
+
+  // A PDF on a slide is drawn by pdf.js (player pdfPages.ts): it reads the
+  // file's byte ranges with fetch, governed by connect-src, and hands the drawn
+  // page to an <img> as a blob: URL. Without either, a PDF imports fine and
+  // shows as an empty box in every window that draws slides.
+  it.each(windows)('%s lets pdf.js read a deck\'s PDFs', (name) => {
+    const html = readFileSync(join(root, name, 'index.html'), 'utf8');
+    const policy = /http-equiv="Content-Security-Policy"[\s\S]*?content="([^"]*)"/i.exec(html)?.[1];
+    if (!policy) return;
+    const connect = /connect-src([^;]*)/i.exec(policy)?.[1] ?? /default-src([^;]*)/i.exec(policy)?.[1] ?? '';
+    expect(connect, `${name}: ${policy}`).toMatch(/(^|\s)deck:(\s|$)/);
+  });
+
+  it.each(windows)('%s shows a drawn PDF page', (name) => {
+    const html = readFileSync(join(root, name, 'index.html'), 'utf8');
+    const policy = /http-equiv="Content-Security-Policy"[\s\S]*?content="([^"]*)"/i.exec(html)?.[1];
+    if (!policy) return;
+    const img = /img-src([^;]*)/i.exec(policy)?.[1] ?? /default-src([^;]*)/i.exec(policy)?.[1] ?? '';
+    expect(img, `${name}: ${policy}`).toMatch(/(^|\s)blob:(\s|$)/);
+  });
 });

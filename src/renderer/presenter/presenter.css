@@ -1,22 +1,56 @@
 html, body { width: 100%; height: 100%; overflow: hidden; }
 .speaker-view { display: grid; grid-template-rows: minmax(0, 1fr) auto; gap: 16px; height: 100%; padding: 20px; }
 .speaker-view.overview-open { grid-template-columns: clamp(190px, 22%, 300px) minmax(0, 1fr); }
-.speaker-layout { grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(300px, .8fr); gap: 20px; min-height: 0; }
+/* The current slide takes what the notes side leaves. The side is its share of the
+   width beside the 20px bar, sized directly: two fractional columns whose
+   weights sum below 1 once the side is held at its 240px minimum would not
+   fill the row, leaving an empty strip on the right. */
+.speaker-layout { grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 1fr) 20px max(240px, calc((100% - 20px) * var(--speaker-side-share, .3077))); min-height: 0; }
+
+/* The drag bars: the gutter between the current slide and the notes side,
+   and the one between the next slide and the timers. Each is the gap
+   itself, with a line that shows on hover and while dragging. */
+.speaker-bar { position: relative; touch-action: none; }
+.speaker-bar::after { content: ""; position: absolute; border-radius: 1px; }
+.speaker-bar:is(:hover, .dragging)::after { background: var(--accent); }
+.speaker-splitter { cursor: ew-resize; }
+.speaker-splitter::after { inset: 0 auto 0 calc(50% - 1px); width: 2px; }
+.speaker-next-splitter { cursor: ns-resize; }
+.speaker-next-splitter::after { inset: calc(50% - 1px) 0 auto 0; height: 2px; }
+.resizing-split { user-select: none; }
+
 .overview-open .speaker-layout { grid-column: 2; }
-.preview-panel { display: grid; grid-template-rows: 30px minmax(0, 1fr); min-width: 0; min-height: 0; }
-.panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-.speaker-sidebar { display: grid; grid-template-rows: auto auto minmax(0, 1fr); gap: 22px; min-width: 0; min-height: 0; }
-.next-panel { grid-template-rows: 30px auto; }
-.next-panel .preview { aspect-ratio: 16 / 9; }
-.timers { display: flex; flex-direction: column; justify-content: center; gap: clamp(18px, 3vh, 32px); min-height: 0; }
+/* One column that may be narrower than its content: dragged narrow, a panel
+   shrinks its heading rather than spilling, preview and all, into the next. */
+.preview-panel { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: 30px minmax(0, 1fr); min-width: 0; min-height: 0; }
+.panel-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; min-width: 0; }
+.panel-heading > :is(h2, .speaker-position) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The current slide, then its tools (the laser pointer) under it; with none, the row takes no room. */
+.current-panel { grid-template-rows: 30px minmax(0, 1fr) auto; }
+.speaker-current-tools { display: flex; justify-content: center; gap: 10px; padding-top: 12px; }
+/* While the laser is on, the dot replaces the cursor over the slide. */
+.laser-on .speaker-current { cursor: none; }
+
+/* Next slide, its drag bar, the timers at their own height, then the notes:
+   the next slide and the notes divide what is left between them. */
+.speaker-sidebar { display: grid; grid-template-rows: minmax(0, var(--speaker-next-track, .5fr)) 22px auto minmax(0, var(--speaker-notes-track, .5fr)); min-width: 0; min-height: 0; }
+.next-panel { grid-template-rows: 30px minmax(0, 1fr); }
+/* The largest 16:9 box that fits the height the bar leaves it, centered across the frame. */
+.speaker-next-frame { container-type: size; min-width: 0; min-height: 0; }
+.speaker-next-frame .preview { width: min(100cqw, 100cqh * 16 / 9); aspect-ratio: 16 / 9; margin-inline: auto; }
+.timers { display: flex; flex-direction: column; justify-content: center; gap: clamp(18px, 3vh, 32px); min-height: 0; margin-bottom: 22px; }
 .presenter-clock { display: grid; gap: 6px; }
+.presenter-clock-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .presenter-clock span { color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; }
 .presenter-clock strong { font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, "Liberation Mono", monospace; font-variant-numeric: tabular-nums; line-height: .95; }
 .presentation-clock strong { font-size: clamp(58px, 6vw, 84px); font-weight: 750; letter-spacing: -.06em; }
 .slide-clock strong { font-size: clamp(42px, 4.5vw, 62px); font-weight: 700; letter-spacing: -.05em; }
 .wall-clock strong { color: var(--text); font-size: clamp(28px, 3vw, 42px); font-weight: 650; letter-spacing: -.04em; }
 .notes-panel { display: grid; grid-template-rows: 30px minmax(0, 1fr); min-height: 0; }
-.speaker-notes { width: 100%; height: 100%; min-height: 0; resize: none; overflow-y: auto; white-space: pre-wrap; font-size: clamp(16px, 1.6vw, 24px); line-height: 1.4; }
+.speaker-notes { width: 100%; height: 100%; min-height: 0; resize: none; overflow-y: auto; white-space: pre-wrap; font-size: calc(clamp(16px, 1.6vw, 24px) * var(--speaker-notes-scale, 1)); line-height: 1.4; }
+.notes-panel .panel-heading { align-items: center; }
+.speaker-notes-size { display: flex; gap: 4px; }
+.speaker-notes-size button { min-width: 28px; padding: 2px 8px; }
 .speaker-position { color: var(--muted); font-size: 15px; white-space: nowrap; }
 .speaker-view h2 { margin: 0; color: var(--muted); font-size: 14px; text-transform: uppercase; letter-spacing: .08em; }
 .preview { position: relative; min-height: 0; overflow: hidden; background: #000; box-shadow: 0 8px 30px rgb(0 0 0 / 40%); }
@@ -24,6 +58,7 @@ html, body { width: 100%; height: 100%; overflow: hidden; }
 .speaker-swap { margin-left: auto; }
 .speaker-slides[aria-expanded="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .speaker-grid[aria-expanded="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.speaker-laser[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .speaker-overview { grid-area: 1 / 1; display: grid; grid-template-rows: auto minmax(0, 1fr); gap: 10px; min-height: 0; padding: 10px; border: 1px solid var(--line); background: var(--panel); }
 .overview-grid .speaker-overview { z-index: 1; grid-column: 1 / -1; gap: 12px; padding: 16px; background: var(--bg); box-shadow: 0 8px 30px rgb(0 0 0 / 40%); }
 .speaker-overview[hidden] { display: none; }
@@ -41,5 +76,6 @@ html, body { width: 100%; height: 100%; overflow: hidden; }
 @media (max-width: 700px) {
   .speaker-view.overview-open { grid-template-columns: minmax(120px, 40%) minmax(0, 1fr); }
   .overview-open .speaker-layout { grid-template-columns: minmax(0, 1fr); }
-  .overview-open .speaker-sidebar { display: none; }
+  .overview-open .speaker-sidebar,
+  .overview-open .speaker-splitter { display: none; }
 }

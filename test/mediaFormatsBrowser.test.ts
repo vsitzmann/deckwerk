@@ -182,7 +182,8 @@ describe.skipIf(!electronBinary)('media formats in the browser', () => {
     // The right rendering branch, not merely something that painted.
     expect(painted.map((value) => value.tag)).toEqual(
       media.map((name) => {
-        if (name.endsWith('.pdf')) return 'embed';
+        // A PDF's first page is drawn by pdf.js into a picture (pdfPages.ts).
+        if (name.endsWith('.pdf')) return 'img';
         const kind = fixture(name).kind;
         return kind === 'video' || kind === 'audio' ? kind : 'img';
       }),

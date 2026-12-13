@@ -245,3 +245,14 @@
 }
 .element.shadow-curved::before { left: 2.5%; transform-origin: 0 100%; transform: skewX(-18deg) rotate(-3.5deg); }
 .element.shadow-curved::after { right: 2.5%; transform-origin: 100% 100%; transform: skewX(18deg) rotate(3.5deg); }
+
+/* The presenter's laser pointer (laserPointer.ts): above everything, never in the way of a click. */
+.laser-pointer {
+  position: fixed;
+  z-index: 2147483000;
+  border-radius: 50%;
+  background: radial-gradient(circle, #fff 0 14%, #ff3b30 30% 62%, rgb(255 59 48 / 0%) 100%);
+  box-shadow: 0 0 10px 3px rgb(255 59 48 / 55%);
+  pointer-events: none;
+}
+.laser-pointer[hidden] { display: none; }
