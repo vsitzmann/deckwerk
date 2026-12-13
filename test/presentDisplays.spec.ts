@@ -54,7 +54,22 @@ async function checkShow(editor: Page, audience: Page | FrameLocator, speaker: P
   await companion.evaluate(() => { window.opener.__companion = window; });
   const closed = () => editor.evaluate(() => (window as Window & { __companion?: Window }).__companion?.closed);
   expect(await closed()).toBe(false);
-  await speaker.locator('.speaker-end').click();
+  const end = speaker.locator('.speaker-end');
+  if (speaker === companion) {
+    // End show closes its own popup. Chromium can drop the click response
+    // after dispatch, so record delivery in the surviving editor.
+    await end.evaluate(button => {
+      button.addEventListener('click', event => {
+        if (event.isTrusted) window.opener.__endClicked = true;
+      }, { capture: true, once: true });
+    });
+    await end.click().catch((error: Error) => {
+      if (!error.message.includes('Target page, context or browser has been closed')) throw error;
+    });
+    expect(await editor.evaluate(() => (window as Window & { __endClicked?: boolean }).__endClicked)).toBe(true);
+  } else {
+    await end.click();
+  }
   await editor.locator(overlay).waitFor({ state: 'detached' });
   await editor.locator('[data-slide-id="s2"].active').waitFor();
   await expect.poll(closed, { timeout: 10_000 }).toBe(true);
