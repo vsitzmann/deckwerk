@@ -28,6 +28,31 @@ export const CONVERTED_IMAGE_EXTS = new Set(['.heic', '.heif', '.tif', '.tiff', 
 export const VIDEO_EXTS = new Set(['.mp4', '.mov', '.qt', '.m4v', '.webm', '.mkv', '.avi']);
 
 /**
+ * Sound files. `.mp4` and `.webm` can hold sound alone too, but they stay
+ * video: a clip dropped as `.mp4` is a clip far more often than a song.
+ */
+export const AUDIO_EXTS = new Set([
+  '.mp3', '.wav', '.wave', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.flac',
+  '.aif', '.aiff', '.aifc', '.caf', '.wma', '.weba',
+]);
+
+/**
+ * Sound files played as they are, in Chromium and in Safari alike. The rest
+ * (AIFF, Ogg, Opus, WMA…) are re-encoded to AAC on the way in, as an HEVC
+ * screen recording is to H.264: Chromium cannot play AIFF, and Safari, where
+ * talks are given, plays no Ogg.
+ */
+export const WEB_SAFE_AUDIO_EXTS = new Set(['.mp3', '.wav', '.wave', '.m4a', '.aac', '.flac']);
+
+/** Content types the asset servers send sound files with. */
+export const AUDIO_MIME: Record<string, string> = {
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.wave': 'audio/wav', '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg', '.aif': 'audio/aiff', '.aiff': 'audio/aiff', '.aifc': 'audio/aiff',
+  '.caf': 'audio/x-caf', '.weba': 'audio/webm',
+};
+
+/**
  * The extension a source file is kept under in `assets/`. A `.qt` is plain
  * QuickTime (Keynote keeps some movies that way), but nothing serves `.qt` as
  * video: it goes in as the `.mov` it is.
@@ -37,13 +62,17 @@ export function importedVideoExtension(ext: string): string {
 }
 
 /** Classify by file name/path extension; null means "not droppable media". */
-export function classifyMediaName(name: string): 'image' | 'video' | null {
+export function classifyMediaName(name: string): DroppedMediaKind | null {
   const m = /\.[^./\\]+$/.exec(name);
   const ext = m ? m[0].toLowerCase() : '';
   if (IMAGE_EXTS.has(ext)) return 'image';
   if (VIDEO_EXTS.has(ext)) return 'video';
+  if (AUDIO_EXTS.has(ext)) return 'audio';
   return null;
 }
+
+/** The kinds of file that can be dropped or pasted onto a slide. */
+export type DroppedMediaKind = 'image' | 'video' | 'audio';
 
 /** Extensions for media a file names only by MIME type. */
 const EXTENSION_BY_TYPE: Record<string, string> = {
@@ -52,6 +81,10 @@ const EXTENSION_BY_TYPE: Record<string, string> = {
   'image/tiff': '.tiff', 'image/bmp': '.bmp', 'application/pdf': '.pdf',
   'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm',
   'video/x-matroska': '.mkv', 'video/x-m4v': '.m4v',
+  'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav',
+  'audio/wave': '.wav', 'audio/vnd.wave': '.wav', 'audio/mp4': '.m4a', 'audio/x-m4a': '.m4a',
+  'audio/aac': '.aac', 'audio/ogg': '.ogg', 'audio/opus': '.opus', 'audio/flac': '.flac',
+  'audio/x-flac': '.flac', 'audio/aiff': '.aiff', 'audio/x-aiff': '.aiff', 'audio/webm': '.weba',
 };
 
 /**
@@ -145,6 +178,8 @@ export const importedAssetName = {
   convertedImage: (stem: string, hash: string): string => `${stem}.${hash}.png`,
   /** A video in a codec Chromium cannot play, transcoded to H.264. */
   h264: (stem: string, hash: string): string => `${stem}.${hash}.h264.mp4`,
+  /** A sound in a format Safari or Chromium cannot play, re-encoded to AAC. */
+  aac: (stem: string, hash: string): string => `${stem}.${hash}.aac.m4a`,
   /** A playable video with its index moved to the front, byte for byte otherwise. */
   fastStart: (stem: string, hash: string, ext: string): string => `${stem}.${hash}.fs${ext}`,
 };
@@ -159,6 +194,10 @@ const DERIVED_NAMES: Array<{
   {
     pattern: new RegExp(`^(.+)\\.(${HASH})\\.h264\\.mp4$`),
     originals: (stem, hash) => [...VIDEO_EXTS].map((ext) => importedAssetName.original(stem, hash, ext)),
+  },
+  {
+    pattern: new RegExp(`^(.+)\\.(${HASH})\\.aac\\.m4a$`),
+    originals: (stem, hash) => [...AUDIO_EXTS].map((ext) => importedAssetName.original(stem, hash, ext)),
   },
   {
     pattern: new RegExp(`^(.+)\\.(${HASH})\\.fs(\\.[a-z0-9]+)$`),

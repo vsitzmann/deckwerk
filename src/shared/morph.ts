@@ -217,6 +217,7 @@ function similarity(a: SlideElement, b: SlideElement): number {
     }
     case 'image': return b.type === 'image' && a.src === b.src ? 110 : 0;
     case 'video': return b.type === 'video' && a.src === b.src ? 110 : 0;
+    case 'audio': return b.type === 'audio' && a.src === b.src ? 110 : 0;
     case 'shape': {
       if (b.type !== 'shape' || a.shape !== b.shape || a.fill !== b.fill ||
         a.stroke !== b.stroke || a.strokeWidth !== b.strokeWidth ||

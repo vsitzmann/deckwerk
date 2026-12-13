@@ -24,7 +24,15 @@ export const UPDATE_IPC = {
   flush: 'updates:flush',
   /** Renderer → main: the answer to `flush`. */
   flushed: 'updates:flushed',
+  /** Main → renderer: the automatic check found a newer release (an UpdateRelease). */
+  available: 'updates:available',
+  /** Renderer → main: turn the automatic check on or off. */
+  setAutoCheck: 'updates:setAutoCheck',
 } as const;
+
+/** The automatic check runs this long after launch, then once a day. */
+export const AUTO_CHECK_DELAY_MS = 15_000;
+export const AUTO_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 export const RELEASES_URL = 'https://github.com/vsitzmann/deckwerk/releases';
 
@@ -34,9 +42,44 @@ export function releasePageUrl(version?: string | null): string {
 }
 
 /**
+ * Where an install that does not replace itself (.deb, tar.gz, Flatpak)
+ * reads the newest version: the Linux manifest of the latest release, the
+ * same file an AppImage's updater reads. A feed override serves its own.
+ */
+export function releasePageFeedUrl(feedOverride?: string): string {
+  if (feedOverride) return `${feedOverride.replace(/\/+$/, '')}/latest-linux.yml`;
+  return `${RELEASES_URL}/latest/download/latest-linux.yml`;
+}
+
+/**
+ * The version, date and notes of an electron-builder manifest (latest*.yml).
+ * Only the top-level scalar keys are read; null when there is no version.
+ */
+export function parseReleaseManifest(text: string): { version: string; releaseDate: string | null; notes: string } | null {
+  const value = (key: string): string | null => {
+    const match = new RegExp(`^${key}:[ \\t]*(.*)$`, 'm').exec(text);
+    if (!match) return null;
+    const raw = match[1].trim();
+    if (raw.startsWith('"')) {
+      try {
+        return JSON.parse(raw) as string;
+      } catch {
+        return raw.slice(1, -1);
+      }
+    }
+    if (raw.startsWith("'") && raw.endsWith("'")) return raw.slice(1, -1).replace(/''/g, "'");
+    return raw;
+  };
+  const version = value('version');
+  if (!version || compareVersions(version, version) === null) return null;
+  return { version, releaseDate: value('releaseDate'), notes: value('releaseNotes') ?? '' };
+}
+
+/**
  * How this install updates.
  * - `auto`: electron-updater downloads and installs (Squirrel.Mac, NSIS, AppImage).
- * - `release-page`: no self-update; the menu opens the release page (.deb,
+ * - `release-page`: no self-update; a check reads the latest version and
+ *   offers the release page (.deb,
  *   tar.gz, Flatpak — a package manager owns those files).
  * - `none`: nothing to update — a development run or an unpackaged checkout.
  */
@@ -135,6 +178,8 @@ export interface UpdateState {
   downloading: boolean;
   /** The found release is downloaded and installs when the person restarts into it. */
   downloaded: boolean;
+  /** The app looks for a newer release by itself, after launch and once a day. */
+  autoCheck: boolean;
 }
 
 export type UpdateCheckResult =

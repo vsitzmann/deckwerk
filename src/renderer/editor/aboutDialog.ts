@@ -9,7 +9,7 @@ const ABOUT_DIALOG_ID = 'deckwerk-about';
 
 /**
  * The product wordmark at the leading edge of editor toolbars. It opens the
- * app menu: About, Check for Updates (desktop only), Question? Ask your agent!
+ * app menu: Search… (when the editor has a deck to search), About, Check for Updates (desktop only), Question? Ask your agent!
  * (when the host can say where its tutorial is), and the editor chrome's
  * appearance — settings that are set once rather than reached for while
  * editing, so they stay out of the toolbar.
@@ -19,6 +19,8 @@ export function createDeckWerkButton(options: {
   askAgentPrompt?: () => Promise<string | null>;
   /** Where the dialog reports that the prompt was copied. */
   onStatus?: (message: string) => void;
+  /** Opens the search dialog (Cmd/Ctrl+F); no entry without it. */
+  onSearch?: () => void;
 } = {}): HTMLElement {
   const button = document.createElement('button');
   button.className = 'brand-button';
@@ -26,7 +28,7 @@ export function createDeckWerkButton(options: {
   button.setAttribute('aria-label', 'DeckWerk menu');
   button.title = 'DeckWerk';
   const updates = updateMenuEntries();
-  const { askAgentPrompt, onStatus } = options;
+  const { askAgentPrompt, onStatus, onSearch } = options;
   const ask = askAgentPrompt
     ? [{
       label: ASK_AGENT_LABEL,
@@ -40,6 +42,7 @@ export function createDeckWerkButton(options: {
     }]
     : [];
   return createToolbarPicker('DeckWerk', [
+    ...(onSearch ? [{ label: 'Search…', action: onSearch }] : []),
     { label: 'About DeckWerk', action: showAboutDialog },
     ...updates,
     ...ask,

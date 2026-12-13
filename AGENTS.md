@@ -28,6 +28,20 @@ hash, with every window hidden. Never point a test at the checkout's `out/`
 directory — that is whatever was last built by hand — and never leave a suite
 skipping itself when a build is missing.
 
+### Browser presentation displays
+
+Run `npx playwright install --with-deps --no-shell chromium firefox webkit`
+once, then `npm run test:displays`. This separate CI suite uses Chromium's
+virtual displays and tests the move to the projector in a visible browser
+on macOS (WindowServer) and Linux (Xorg with Openbox). It checks plain Present and the
+manual Speaker View flow in Chromium, Firefox and WebKit.
+
+On a desktop with exactly two extended displays, run
+`DECKWERK_REAL_DISPLAYS=1 npm run test:displays -- -t 'Chromium places'`.
+This opens visible windows and takes focus. It uses a temporary browser
+profile and grants window management to the temporary test server. If neither
+display identifies as internal, the initial editor screen is the local one.
+
 ### Agent collaboration suites
 
 Three suites guard the loop agents work in — export a page, edit it, save it —
@@ -304,6 +318,16 @@ turns into, not a list of things to opt into.
   `data-trim` lands as `src: "x.mp4"`, `start: 15`, `end: 20`. A clip's
   speed is `data-playback-rate="2"` (`playbackRate` in `deck.json`; absent
   means normal speed), so don't re-encode a clip just to speed it up.
+- **Sound** — `<div data-element="audio" data-src="assets/voice.mp3"
+  data-display="waveform">` with its box in the style (a bare `<audio src
+  controls>` with a box works too). `data-display="icon"` shows a speaker
+  icon instead of the waveform, as Keynote and PowerPoint do;
+  `data-controls="false"` takes away the presenter's play button (an icon is
+  then hidden while presenting). It plays from a build — give it a `play`
+  entry on a click (`data-build` on it, or the timeline block), or
+  `data-autoplay="true"` — and stops when the slide is left. `data-trim`,
+  `data-loop` and `data-playback-rate` work as on a video. Leave
+  `data-waveform` (the measured waveform) as exported.
 - **Crops** — `object-fit: cover/contain` with an `object-position` that is
   not the default is a crop, and it is measured into the deck's own
   `sourceBox`, so the framing you chose is what the crop tool picks up when
@@ -344,6 +368,69 @@ turns into, not a list of things to opt into.
   owner as the CSS said.
 - **Backgrounds** — a photograph or gradient on a container that dissolves is
   kept as a painted box underneath the words it was behind.
+
+### Morph and build animations
+
+Author transitions and builds directly in HTML with `data-*` attributes; run
+`slide-agent capabilities morph builds equation-builds` for worked examples.
+
+**Morph (slide-to-slide transitions).** Pair objects across two consecutive
+`<section>`s by giving both the same `data-morph="<id>"` (any unique string per
+slide) and marking the destination `<section>` with
+`data-morph-from-previous="true"` (and optional `data-morph-duration="800"` in
+ms, default `1000`):
+
+```html
+<section class="slide">
+  <h1 class="role-title" data-morph="eq">$$\nabla \cdot \sigma = 0$$</h1>
+</section>
+<section class="slide" data-morph-from-previous="true" data-morph-duration="800">
+  <h1 class="role-title" data-morph="eq" style="font-size: 48px;">
+    $$\nabla \cdot \sigma + f = \rho \ddot{u}$$
+  </h1>
+</section>
+```
+
+- Objects that are visually identical on both slides stay put automatically
+  without needing `data-morph`.
+- Unpaired objects on the outgoing slide fade out; unpaired objects on the
+  incoming slide fade in.
+- Pair only objects of the same type, and keep each `data-morph` value unique
+  within a slide.
+- **Equation Morph:** when two paired math elements have different TeX, DeckWerk
+  matches shared KaTeX glyphs and moves each glyph individually while fading
+  added and removed terms.
+
+**Build animations (within a slide).** Objects without a build attribute are
+visible from the start.
+
+- **Appear / reveal:** add `data-build="click"` (or `"afterPrev"`, `"withPrev"`,
+  `"mediaEnd"`; append `+ms` for a delay, e.g. `data-build="afterPrev+300"`).
+  Optional effect: `data-build-effect="dissolve"` | `"blur"` | `"pop"`
+  (`data-build-pop-from="0.6"`, `data-build-pop-peak="1.06"`) | `"draw"` (Line
+  Draw on shapes), plus `data-build-duration="600"` in ms.
+- **Order:** builds run in document order by default; add `data-build-order="2"`
+  (1-based) to place an object's appearance at a specific step regardless of
+  paint order.
+- **Emphasis actions** (animate an object and return it to rest):
+  `data-pulse="click"` (`data-pulse-scale="1.6"`, `data-pulse-duration="800"`,
+  `data-pulse-damping="0.8"`, `data-pulse-lift="true"`),
+  `data-jiggle="click"` (`data-jiggle-duration`, `data-jiggle-damping`), and
+  `data-pop="click"` (`data-pop-scale="1.3"`, `data-pop-duration`,
+  `data-pop-damping`).
+- **Equation term builds:** wrap terms in `\step{1}{…}`, `\step{2}{…}` (or named
+  `\step{force}{…}`) inside `$…$`/`$$…$$` and add `data-term-build="click"` on
+  the element (`data-term-effect="color"`, `data-term-color="#d9480f"`,
+  `data-term-duration="400"`, `data-term="2"` optional). Emphasis actions also
+  target a single term via `data-pulse-term="2"`, `data-jiggle-term`, or
+  `data-pop-term`.
+- **Code line builds:** `data-build-lines="each; highlight:3-5; dim:7"` on
+  `<pre>`.
+- **Complex timelines:** for disappears, by-paragraph reveals, media
+  play/pause/seek, or multiple builds on one object, include a
+  `<script type="application/deckwerk-timeline">[…]</script>` block in the
+  `<section>` referencing elements by `data-element-id` (one timeline entry per
+  line; see `slide-agent capabilities builds`).
 
 ### What to avoid
 
@@ -967,7 +1054,11 @@ slide-agent asset import ~/talks/millivid ~/Downloads/teaser.mov
 ```
 
 It returns deck-relative `src` paths ready to drop into an element. One
-unsupported file does not lose the rest of a batch — check `failures`.
+unsupported file does not lose the rest of a batch — check `failures`. Sound
+files import the same way (mp3, wav, m4a, flac as they are; AIFF, Ogg, Opus
+and WMA re-encoded to AAC, which Safari and Chromium both play); each comes
+back with its duration and a `markup` line to paste, whose `data-waveform` is the
+measured waveform.
 
 Research, figure extraction and citation lookup are yours, not the editor's. A
 reference is an ordinary text element ("SIREN, Sitzmann et al."); there is no

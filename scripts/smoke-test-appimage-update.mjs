@@ -170,7 +170,7 @@ async function main() {
 
   const before = new Set(deckwerkProcesses().map((process) => process.pid));
   const child = spawn(installed, ['--remote-debugging-port=0', `--user-data-dir=${join(work, 'profile')}`], {
-    env: { ...process.env, DECKWERK_UPDATE_FEED: feed },
+    env: { ...process.env, DECKWERK_UPDATE_FEED: feed, DECKWERK_UPDATE_AUTO_CHECK: '0' },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';

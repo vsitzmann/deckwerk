@@ -136,6 +136,17 @@ const ELEMENT_PROPERTIES: Record<SlideElement['type'], PropertyDoc[]> = {
     { path: 'start', type: 'number >= 0', description: 'Non-destructive trim in-point in seconds.', example: 1.5 },
     { path: 'end', type: 'number >= 0|null', description: 'Non-destructive trim out-point; null means media end.', example: 8.25 },
   ],
+  audio: [
+    { path: 'src', type: 'deck-relative asset path', description: 'Sound file path (mp3, wav, m4a, flac). Import assets before setting it.', example: 'assets/voice.mp3' },
+    { path: 'display', type: 'enum', values: ['waveform', 'icon'], description: 'How the clip shows: its waveform with a play button, or a Keynote/PowerPoint-style speaker icon (hidden while presenting unless controls is on).', example: 'waveform' },
+    { path: 'controls', type: 'boolean', description: 'Let the presenter play, pause and seek it: the waveform\'s play button, or the icon\'s control bar.', example: true },
+    { path: 'autoplay', type: 'boolean', description: 'Start playing when the clip is on screen, without a build.', example: false },
+    { path: 'loop', type: 'boolean', description: 'Loop between the trim points.', example: false },
+    { path: 'start', type: 'number >= 0', description: 'Non-destructive trim in-point in seconds.', example: 1.5 },
+    { path: 'end', type: 'number >= 0|null', description: 'Non-destructive trim out-point; null means media end.', example: 8.25 },
+    { path: 'playbackRate', type: 'number > 0', description: 'Playback speed as a multiple of normal (2 = twice as fast).', example: 1.5, unset: 'Unset for normal speed.' },
+    { path: 'color', type: 'CSS color|null', description: 'Colour of the played part of the waveform and of the play button.', example: '#2463eb', unset: 'Unset for the deck accent.' },
+  ],
   shape: [
     { path: 'shape', type: 'enum', values: ['rect', 'ellipse', 'line', 'arrow', 'path', 'brace'], description: 'Shape kind.', example: 'rect' },
     { path: 'fill', type: 'CSS paint|null', description: 'Fill color or gradient.', example: '#2463eb' },

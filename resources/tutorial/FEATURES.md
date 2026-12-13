@@ -349,7 +349,7 @@ Cmd on macOS is Ctrl on Windows and Linux; Option is Alt.
 - **Editing:** Cmd+Z undo, Cmd+Shift+Z redo, Cmd+C / X / V, Cmd+D duplicate,
   Cmd+A select all objects, Delete, Escape deselect, arrows nudge 1 px (Shift:
   10 px), ] / [ forward / backward, Shift+] / Shift+[ to front / to back, N new
-  slide, Cmd+S save.
+  slide, Cmd+S save, Cmd+F search the deck.
 - **Slide rail (focused):** ↑ / ↓ previous / next slide, Return add a slide,
   Delete delete the slide, Cmd+A select all slides.
 - **Text:** Cmd+B / I / U, Cmd+Shift+X strikethrough, Cmd+Shift+= superscript,
@@ -431,6 +431,18 @@ slide…, Delete. A hidden slide stays in the deck, dimmed with a **Hidden** bad
 presenting and exports skip it, and runs of hidden slides fold into one row.
 G (or the grid button) opens **All slides**: click a card to open it, drag to
 reorder, G or Esc returns. Cmd+D duplicates objects, not slides.
+
+## Search {#search}
+
+Also called: find, find text, search slides, search notes, look up a word
+Where: DeckWerk menu (the DeckWerk button at the left of the toolbar) → Search…; Cmd+F
+
+**Search…** opens a field that finds text on every slide (text boxes, tables,
+code blocks) and in the speaker notes, ignoring case and accents. Each matching
+slide is listed with its number and the words around the first match; below
+the list, **Slide previews** shows those slides as thumbnails and folds away
+with its toggle. Click a row or a thumbnail, or press Return for the first
+match, to open that slide. The dialog remembers the last search.
 
 ## Import from Keynote and PowerPoint {#import}
 

@@ -1,6 +1,7 @@
 import { createReadStream, statSync } from 'node:fs';
 import { Readable } from 'node:stream';
 import { protocol } from 'electron';
+import { AUDIO_MIME } from '@shared/media.js';
 import { resolveAsset } from './deckStore.js';
 import { deckDirForKey } from './deckWindows.js';
 import { POSTER_HOST, posterCacheDir } from './posterCache.js';
@@ -62,6 +63,7 @@ export function parseRange(
 }
 
 const MIME: Record<string, string> = {
+  ...AUDIO_MIME,
   '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.qt': 'video/quicktime',
   '.webm': 'video/webm', '.mkv': 'video/x-matroska',
   '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.jfif': 'image/jpeg',

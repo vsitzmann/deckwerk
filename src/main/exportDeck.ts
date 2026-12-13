@@ -489,7 +489,7 @@ export function referencedAssets(deck: Deck): Set<string> {
   for (const slide of deck.slides) {
     if (slide.background.image) wanted.add(slide.background.image);
     for (const el of slide.elements) {
-      if (el.type === 'image' || el.type === 'video') wanted.add(el.src);
+      if (el.type === 'image' || el.type === 'video' || el.type === 'audio') wanted.add(el.src);
       if (el.type === 'video' && el.poster) wanted.add(el.poster);
       if (el.type === 'web') {
         wanted.add(el.src);
