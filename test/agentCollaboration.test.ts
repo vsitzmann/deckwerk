@@ -1034,7 +1034,8 @@ describe.skipIf(!electronBinary)('a hosted session', { timeout: 240_000 }, () =>
     }, 'the person\'s selection to reach ./deck');
     expect(context).toMatchObject({ slideCount: 8, live: true });
     expect((await hosted.run('inspect', '--html', '--selected')).stdout).toContain('data-slide-id="media"');
-    expect((await hosted.run('validate', '--slide', '4')).json).toMatchObject({ valid: true, scope: ['media'] });
+    // `media` is visible rail slide 3 (after skipped `review`).
+    expect((await hosted.run('validate', '--slide', '3')).json).toMatchObject({ valid: true, scope: ['media'] });
     const rendered = await hosted.run('render', '--slide', 'media', '--output', join(hosted.dir, 'shots'));
     expect(rendered.code, rendered.stderr).toBe(0);
     expect(existsSync(rendered.json.images[0].path)).toBe(true);
