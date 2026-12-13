@@ -6,8 +6,8 @@ export function presentInEditorWindow(
   endSlideIndex: number | undefined,
   onEnd: (slideIndex: number) => void,
   playbackHost?: PlaybackHost,
-): void {
-  if (document.querySelector('.in-window-presentation')) return;
+): () => void {
+  if (document.querySelector('.in-window-presentation')) return () => {};
   const frame = document.createElement('iframe');
   frame.className = 'in-window-presentation';
   frame.title = 'Presentation';
@@ -19,7 +19,10 @@ export function presentInEditorWindow(
   const playback = playbackHost?.beginPlayback(() => {});
   if (playback) frame.dataset.editorPresentation = 'true';
   frame.style.cssText = `position:${playback ? 'absolute' : 'fixed'};inset:0;width:100%;height:100%;border:0;background:#000;z-index:9999`;
+  let closed = false;
   const end = (): void => {
+    if (closed) return;
+    closed = true;
     window.removeEventListener('message', onMessage);
     window.removeEventListener('keydown', onKey, true);
     frame.remove();
@@ -44,4 +47,5 @@ export function presentInEditorWindow(
   if (playback) window.addEventListener('keydown', onKey, true);
   (playback?.surface ?? document.body).appendChild(frame);
   frame.focus();
+  return end;
 }

@@ -56,12 +56,12 @@ function setup(): { store: EditorStore; host: HTMLElement } {
   return { store, host };
 }
 
-/** The clip's trim preview, once the probed duration has rebuilt the panel. */
-async function trimPreview(host: HTMLElement): Promise<HTMLVideoElement> {
-  for (let i = 0; i < 10 && !host.querySelector('video.trim-preview'); i++) await Promise.resolve();
-  const video = host.querySelector<HTMLVideoElement>('video.trim-preview');
-  expect(video, 'the trim preview never appeared').toBeTruthy();
-  return video!;
+/** Wait until the probed duration has rendered the trim controls (no sidebar <video>). */
+async function waitForTrimControls(host: HTMLElement): Promise<HTMLElement> {
+  for (let i = 0; i < 10 && !host.querySelector('.trim-reset'); i++) await Promise.resolve();
+  const bar = host.querySelector<HTMLElement>('.trim-reset');
+  expect(bar, 'the trim controls never appeared').toBeTruthy();
+  return bar!;
 }
 
 function geometryInput(host: HTMLElement, label: string): HTMLInputElement {
@@ -84,10 +84,11 @@ afterEach(() => {
 });
 
 describe('inspector during a canvas resize of a video', () => {
-  it('keeps the panel and its trim preview, and shows the live size', async () => {
+  it('keeps the panel without spawning a sidebar video, and shows the live size', async () => {
     const { store, host } = setup();
     store.select(['clip']);
-    const preview = await trimPreview(host);
+    await waitForTrimControls(host);
+    expect(host.querySelector('video')).toBeNull();
     const panel = host.querySelector('.insp-type-sections');
     const create = vi.spyOn(document, 'createElement');
 
@@ -97,45 +98,40 @@ describe('inspector during a canvas resize of a video', () => {
     const videosCreated = create.mock.calls.filter(([tag]) => String(tag).toLowerCase() === 'video');
     expect(videosCreated, 'a resize frame created a <video>').toHaveLength(0);
     expect(host.querySelector('.insp-type-sections'), 'a resize frame rebuilt the panel').toBe(panel);
-    expect(host.querySelector('video.trim-preview')).toBe(preview);
     // The readouts still follow the pointer.
     expect(geometryInput(host, 'W').value).toBe(String(640 + 30 * 12));
     expect(geometryInput(host, 'H').value).toBe(String(360 - 30 * 4));
 
     // Letting go rebuilds the panel against the result (the fit checkbox, for
-    // one, now reads "stretched") and the clip's preview carries over.
+    // one, now reads "stretched") while still previewing directly on the canvas.
     store.endTransaction();
     expect(host.querySelector('.insp-type-sections')).not.toBe(panel);
-    expect(host.querySelector('video.trim-preview')).toBe(preview);
-    expect(preview.getAttribute('src')).toBe('deck://assets/clip.mp4');
+    expect(host.querySelector('video')).toBeNull();
     expect(geometryInput(host, 'W').value).toBe(String(640 + 30 * 12));
   });
 
-  it('reuses the preview across ordinary rebuilds and lets it go with the selection', async () => {
+  it('keeps trim controls across ordinary rebuilds and drops them with the selection', async () => {
     const { store, host } = setup();
     store.select(['clip']);
-    const preview = await trimPreview(host);
+    await waitForTrimControls(host);
 
     store.updateSelected((el) => {
       if (el.type === 'video') el.loop = false;
     });
-    expect(host.querySelector('video.trim-preview')).toBe(preview);
-    expect(preview.dataset.seekTo).toBe('7');
+    expect(host.querySelector('.trim-reset')).toBeTruthy();
+    expect(host.querySelector('video')).toBeNull();
 
-    // Selecting something else releases the file instead of leaving a
-    // detached element holding it.
     store.select(['text']);
-    expect(host.querySelector('video.trim-preview')).toBeNull();
-    expect(preview.hasAttribute('src')).toBe(false);
+    expect(host.querySelector('.trim-reset')).toBeNull();
   });
 
   it('still rebuilds when a gesture changes the selection', async () => {
     const { store, host } = setup();
     store.select(['clip']);
-    await trimPreview(host);
+    await waitForTrimControls(host);
     store.beginTransaction();
     store.select(['text']);
-    expect(host.querySelector('video.trim-preview')).toBeNull();
+    expect(host.querySelector('.trim-reset')).toBeNull();
     store.endTransaction();
   });
 });

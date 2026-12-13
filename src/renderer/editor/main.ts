@@ -684,6 +684,8 @@ function buildToolbar(): void {
   installResponsiveToolbar(bar);
 }
 
+let closeEditorPresentation: (() => void) | null = null;
+
 async function startPresentation(speakerView = false, mode: 'fullscreen' | 'windowed' | 'editor' = 'fullscreen'): Promise<void> {
   await runOperation('Preparing presentation…', async (operation) => {
     // Presentation reads the main process's in-memory session. When the deck
@@ -703,11 +705,24 @@ async function startPresentation(speakerView = false, mode: 'fullscreen' | 'wind
       operation.update('Synchronizing presentation');
       await cssEditor.flush();
       if (agentSessionReady || store.get().dirty) await syncMainSessionSnapshot();
+      const closeInEditor = closeEditorPresentation;
+      if (closeInEditor) {
+        closeEditorPresentation = null;
+        closeInEditor();
+      }
       const { deck, slideIndex, slideSelection } = store.get();
       const range = rangeForSlideSelection(deck.slides, slideSelection);
       if (mode === 'editor') {
-        presentInEditorWindow(range?.start ?? slideIndex, range?.end, (shown) => store.selectSlide(shown),
-          mode === 'editor' ? canvas : undefined);
+        window.api.sendPresentCommand({ type: 'exit' });
+        closeEditorPresentation = presentInEditorWindow(
+          range?.start ?? slideIndex,
+          range?.end,
+          (shown) => {
+            closeEditorPresentation = null;
+            store.selectSlide(shown);
+          },
+          canvas,
+        );
         return;
       }
       operation.update('Opening presentation windows');

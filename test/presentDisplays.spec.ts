@@ -90,9 +90,10 @@ for (const engine of [chromium, firefox, webkit]) {
       browser = await engine.launch(engine === chromium ? { channel: 'chromium' } : {});
       const editor = await editorPage();
       await editor.getByLabel('Presentation options').click();
+      await editor.getByText('Speaker View', { exact: true }).click();
       const [audience] = await Promise.all([
         editor.waitForEvent('popup'),
-        editor.getByText('Present in Speaker View', { exact: true }).click(),
+        editor.getByRole('button', { name: 'Present', exact: true }).click(),
       ]);
       await checkShow(editor, audience, editor.frameLocator(overlay));
     });

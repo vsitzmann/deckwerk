@@ -137,6 +137,10 @@ const tutorialViewer = deckId === SERVER_TUTORIAL_DECK_ID && !agentViewer;
 // fullscreen is somebody else's job and exiting means telling the parent.
 const embedded = params.get('embed') === '1' && window.parent !== window;
 const editorWindow = embedded ? window.parent : null;
+// In windowed mode the iframe lives in a popup whose opener is the editor tab.
+const editorTab: Window | null = embedded
+  ? ((window.parent.opener && window.parent.opener !== window ? window.parent.opener : window.parent) as Window)
+  : null;
 
 let role: PresentationRole = params.get('role') === 'speaker' ? 'speaker' : 'audience';
 
@@ -158,7 +162,7 @@ const mediaBlobs = agentViewer ? undefined : new MediaBlobCache({
   borrow: borrowFromEditor(),
   // A file the editor's offline copy is downloading is waited for and then
   // read from that copy (the service worker answers), not fetched again.
-  ...(embedded ? { fetch: fetchAfterOfflineCopy(() => window.parent) } : {}),
+  ...(editorTab ? { fetch: fetchAfterOfflineCopy(() => editorTab) } : {}),
 });
 
 declare global {
@@ -178,9 +182,9 @@ if (mediaBlobs) window.deckwerkPresentationMemory = { holdsAll: () => mediaBlobs
  * clips a second time.
  */
 function borrowFromEditor(): ((url: string) => string | undefined) | undefined {
-  if (!embedded) return undefined;
+  if (!editorTab) return undefined;
   // Both pages build a clip's URL the same way (pinMediaVariant).
-  return (url) => window.parent.deckwerkVideoMemory?.objectUrl(url);
+  return (url) => editorTab.deckwerkVideoMemory?.objectUrl(url);
 }
 
 const stageHost = document.getElementById('stage')!;
@@ -701,7 +705,7 @@ bindEditorPresentationNavigation((index) => {
  */
 if (editorWindow) {
   window.addEventListener('message', (event: MessageEvent) => {
-    if (event.origin !== location.origin || event.source !== editorWindow) return;
+    if (event.origin !== location.origin || (event.source !== editorWindow && event.source !== editorTab)) return;
     const data = event.data as {
       type?: string; deck?: unknown; themeCss?: string; mediaVariants?: Record<string, string>; hostClientId?: string;
     } | null;
