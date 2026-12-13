@@ -35,6 +35,8 @@ const OVERLAP = 64;
 const OBJECT_READ = 64 * 1024;
 /** Page trees deeper than this are taken as broken (or cyclic). */
 const MAX_DEPTH = 32;
+/** Cap object-stream reads and decompression to prevent OOM on crafted PDFs. */
+const MAX_OBJSTM_BYTES = 16 * 1024 * 1024;
 
 const inflateAsync = promisify(inflate);
 
@@ -185,10 +187,10 @@ class ObjectReader {
       // `/Length 12 0 R` names another object; read up to `endstream` then.
       const declared = /\/Length\s+(\d+)(\s+\d+\s+R)?/.exec(dictionary);
       const length = declared && !declared[2] ? Number(declared[1]) : await this.lengthToEndstream(offset + start.index + start[0].length);
-      if (!Number.isFinite(count) || !Number.isFinite(first) || !(length > 0)) continue;
+      if (!Number.isFinite(count) || !Number.isFinite(first) || !(length > 0) || length > MAX_OBJSTM_BYTES) continue;
       try {
         const compressed = await this.readAt(offset + start.index + start[0].length, length);
-        const text = (await inflateAsync(compressed)).toString('latin1');
+        const text = (await inflateAsync(compressed, { maxOutputLength: MAX_OBJSTM_BYTES })).toString('latin1');
         const pairs = text.slice(0, first).trim().split(/\s+/).map(Number);
         for (let i = 0; i + 1 < pairs.length && i / 2 < count; i += 2) {
           const from = first + pairs[i + 1];

@@ -130,8 +130,10 @@ async function captureSlides(request: RenderRequest, bundleDir: string): Promise
  * How long one slide's media may take to become paintable before the
  * capture goes ahead and names what is missing. Well inside the per-slide
  * share of `captureTimeoutMs`, so a deck of slow clips is reported, not killed.
+ * CI runners decode large fixtures alongside parallel browser suites, so give
+ * CI the same 3x headroom as `WEB_CHECK_BUDGET` and `captureTimeoutMs`.
  */
-const MEDIA_TIMEOUT_MS = 8_000;
+const MEDIA_TIMEOUT_MS = process.env.CI ? 30_000 : 8_000;
 
 function captureScript(): string {
   // Resolved from this module, not from the cwd: the CLI is normally run from

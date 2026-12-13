@@ -1300,21 +1300,26 @@ export class Player {
         zIndexInUse ||= domRank.has(to.id);
         continue;
       }
+      const textLayout = textLayouts.get(to.id) ?? null;
       const {
         start: startTransform,
         final: finalTransform,
         origin,
-      } = morphTransforms(from, to, textLayouts.get(to.id) ?? null);
+      } = morphTransforms(from, to, textLayout);
       const stacking = stackingFrames(to.id) ?? [];
       if (stacking.length) zIndexInUse = true;
       // The ease lives on the first keyframe, not the timing options: keyframe
       // easing applies per property segment, so the motion still eases across
       // the whole duration while the stacking offsets below stay in wall time,
       // flipping at the same real midpoint as every discrete switch.
-      const motion = (opacity: [string, string]): Keyframe[] => [
+      const motionFor = (
+        start: string,
+        final: string,
+        transformOrigin: string,
+      ) => (opacity: [string, string]): Keyframe[] => [
         {
-          transform: startTransform,
-          transformOrigin: origin,
+          transform: start,
+          transformOrigin,
           opacity: opacity[0],
           offset: 0,
           easing,
@@ -1322,15 +1327,24 @@ export class Player {
         },
         ...stacking.slice(1, 3),
         {
-          transform: finalTransform,
-          transformOrigin: origin,
+          transform: final,
+          transformOrigin,
           opacity: opacity[1],
           offset: 1,
           ...(stacking.length ? { zIndex: stacking[3].zIndex } : {}),
         },
       ];
+      const motion = motionFor(startTransform, finalTransform, origin);
       node.animate(motion([String(from.opacity), String(to.opacity)]), { duration, easing: 'linear', fill: 'none' });
-      this.blendMorphPaint(from, to, node, previousNodes, motion, { duration, easing });
+      const reverseTextLayout: TextLayout | null = textLayout ? {
+        sourceInk: textLayout.targetInk,
+        targetInk: textLayout.sourceInk,
+        fontScale: textLayout.fontScale > 0 ? 1 / textLayout.fontScale : 1,
+        squeeze: textLayout.squeeze > 0 ? 1 / textLayout.squeeze : 1,
+      } : null;
+      const ghostTransforms = morphTransforms(to, from, reverseTextLayout);
+      const ghostMotion = motionFor(ghostTransforms.final, ghostTransforms.start, ghostTransforms.origin);
+      this.blendMorphPaint(from, to, node, previousNodes, ghostMotion, { duration, easing });
     }
 
     // Genuinely new objects (nothing on the source slide is even essentially
@@ -1479,10 +1493,9 @@ export class Player {
     ghost.setAttribute('aria-hidden', 'true');
     ghost.style.pointerEvents = 'none';
     ghost.style.visibility = 'visible';
-    // Laid in the target's box, so the target's motion is the ghost's too.
-    for (const property of ['left', 'top', 'width', 'height', 'transform'] as const) {
-      ghost.style[property] = node.style[property];
-    }
+    // Keep the ghost in the source's own box and layout so it starts pixel-for-
+    // pixel identical to the source slide (same font size, alignment, crop,
+    // SVG viewBox) and animates from its own settled transform onto the target.
     node.after(ghost);
     // Text that changed its words is a different title in the same place:
     // dissolving one through the other shows both, overlapping, for most of
@@ -2431,11 +2444,24 @@ function condenseScale(node: HTMLElement | null | undefined): number {
   return Number.isFinite(value) && value > 0 ? value : 1;
 }
 
-/** The font size the text actually rendered at, theme rules included. */
+/** The font size the text actually rendered at, theme rules and whole-block inline spans included. */
 function renderedFontSize(node: HTMLElement | null | undefined): number {
   const content = node?.querySelector<HTMLElement>('.text-content');
   if (!content || typeof getComputedStyle !== 'function') return 0;
-  const size = Number.parseFloat(getComputedStyle(content).fontSize);
+  // Unwrap single-child inline wrappers (e.g. `<span style="font-size: 38px;">…</span>`)
+  // that wrap the entire text block, stopping before KaTeX's internal `.katex` tree.
+  let target: HTMLElement = content;
+  for (;;) {
+    const meaningful: ChildNode[] = [...target.childNodes].filter(
+      (child) => child.nodeType === Node.ELEMENT_NODE
+        || (child.nodeType === Node.TEXT_NODE && (child.textContent ?? '').trim().length > 0),
+    );
+    if (meaningful.length !== 1 || !(meaningful[0] instanceof HTMLElement)) break;
+    const only: HTMLElement = meaningful[0];
+    if (only.classList.contains('katex') || only.classList.contains('katex-display')) break;
+    target = only;
+  }
+  const size = Number.parseFloat(getComputedStyle(target).fontSize);
   return Number.isFinite(size) && size > 0 ? size : 0;
 }
 
