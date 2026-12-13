@@ -205,6 +205,7 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
 
   it('keeps everything a page cannot say when the agent edits the slide', async () => {
     const workspace = await open(kind);
+    await personEdits(workspace, 'review', (slide) => { slide.indentLevel = 1; });
     const before = await workspace.deck();
     const page = (await exportPage(workspace, 'review,builds'))
       .replace('Review body text', 'Review body text, revised')
@@ -219,6 +220,7 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     expect(plainText(review)).toContain('Review body text, revised');
     expect(review.notes).toBe(reviewBefore.notes);
     expect(review.skipped).toBe(true);
+    expect(review.indentLevel).toBe(1);
     expect(review.comments).toEqual(reviewBefore.comments);
     expect(review.elements.find((element) => element.id === 'review-body')?.comments)
       .toEqual(reviewBefore.elements.find((element) => element.id === 'review-body')?.comments);
@@ -284,18 +286,21 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     expect(slideById(await workspace.deck(), 'details')).toEqual(after);
   });
 
-  it('lands a speed the agent writes on a clip, and normal speed as none', async () => {
+  it('lands video speed and an independent editing frame, and clears both', async () => {
     const workspace = await open(kind);
     const page = await exportPage(workspace, 'details');
     expect(page).toContain('data-playback-rate="0.5"');
-    await workspace.write('speed.html', page.replace('data-playback-rate="0.5"', 'data-playback-rate="2"'));
+    await workspace.write('speed.html', page.replace('data-playback-rate="0.5"', 'data-playback-rate="2" data-editing-preview-time="4"'));
     expect(landed(await apply(workspace, 'speed.html'), workspace).changes.replaced).toEqual(['details']);
     const clip = () => workspace.deck().then((deck) => slideById(deck, 'details').elements
       .find((element) => element.id === 'details-clip') as Extract<Slide['elements'][number], { type: 'video' }>);
     expect((await clip()).playbackRate).toBe(2);
-    await workspace.write('normal.html', (await exportPage(workspace, 'details')).replace(' data-playback-rate="2"', ''));
+    expect((await clip()).editingPreviewTime).toBe(4);
+    expect(await exportPage(workspace, 'details')).toContain('data-editing-preview-time="4"');
+    await workspace.write('normal.html', (await exportPage(workspace, 'details')).replace(' data-playback-rate="2"', '').replace(' data-editing-preview-time="4"', ''));
     landed(await apply(workspace, 'normal.html'), workspace);
     expect((await clip()).playbackRate).toBeUndefined();
+    expect((await clip()).editingPreviewTime).toBeUndefined();
   });
 
   it('lands a sound the agent writes, with the build that plays it, and re-saves it as no change', async () => {
@@ -501,7 +506,9 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     const workspace = await open(kind);
     const order = async () => (await workspace.deck()).slides.map((slide) => slide.id);
     const before = await order();
-    await workspace.write('scattered.html', (await exportPage(workspace, '2,5,8'))
+    // `review` is skipped (no rail number, so named by id); `details` and
+    // `closing` are visible rail numbers 4 and 7.
+    await workspace.write('scattered.html', (await exportPage(workspace, 'review,4,7'))
       .replace('Review body text', 'Review body text, revised')
       .replace('Agent fixture closing', 'Agent fixture closing, revised'));
     const result = landed(await apply(workspace, 'scattered.html'), workspace);
@@ -898,10 +905,11 @@ describe.skipIf(!electronBinary)('a hosted session', { timeout: 240_000 }, () =>
     const synced = sectionIds(await hosted.read('placed.html')) as string[];
     expect((await hosted.deck()).slides.slice(-2).map((slide) => slide.id)).toEqual(synced);
 
+    // Slide 2 in the visible rail is `builds` (index 2, after skipped `review`).
     const placed = landed(await apply(hosted, 'placed.html', '--after', '2'), hosted);
     expect(placed.changes.inserted).toEqual(synced);
     const ids = (await hosted.deck()).slides.map((slide) => slide.id);
-    expect(ids.slice(2, 4)).toEqual(synced);
+    expect(ids.slice(3, 5)).toEqual(synced);
     expect(ids).toHaveLength(new Set(ids).size);
     await until(async () => (await hosted.mirrorDeck()).slides.map((slide) => slide.id).join() === ids.join(), 'the mirror');
 
@@ -1026,7 +1034,8 @@ describe.skipIf(!electronBinary)('a hosted session', { timeout: 240_000 }, () =>
     }, 'the person\'s selection to reach ./deck');
     expect(context).toMatchObject({ slideCount: 8, live: true });
     expect((await hosted.run('inspect', '--html', '--selected')).stdout).toContain('data-slide-id="media"');
-    expect((await hosted.run('validate', '--slide', '4')).json).toMatchObject({ valid: true, scope: ['media'] });
+    // `media` is visible rail slide 3 (after skipped `review`).
+    expect((await hosted.run('validate', '--slide', '3')).json).toMatchObject({ valid: true, scope: ['media'] });
     const rendered = await hosted.run('render', '--slide', 'media', '--output', join(hosted.dir, 'shots'));
     expect(rendered.code, rendered.stderr).toBe(0);
     expect(existsSync(rendered.json.images[0].path)).toBe(true);

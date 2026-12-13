@@ -1,3 +1,7 @@
+import { jumpToEditorPresentation } from './editorPresentationNavigation.js';
+import { applyEditorPreferences } from '../editorPreferences.js';
+import { presentInEditorWindow } from './inWindowPresentation.js';
+import { createPresentationButton } from './presentationButton.js';
 import '../player/player.css';
 import '../appChrome.css';
 import './editor.css';
@@ -81,6 +85,7 @@ import { reconcileOffline } from './remoteSync.js';
 
 applyUiTheme();
 applyUiScale();
+applyEditorPreferences();
 
 /**
  * Editor shell: wires the panels to one store, owns the toolbar, the keyboard
@@ -671,12 +676,7 @@ function buildToolbar(): void {
   right.append(
     secondaryActions,
     compactSecondary,
-    createToolbarSplitButton(
-      'Present',
-      () => void startPresentation(),
-      [{ label: 'Present in Speaker View', action: () => void startPresentation(true) }],
-      { variant: 'primary', menuLabel: 'Presentation options' },
-    ),
+    createPresentationButton((speakerView, mode) => void startPresentation(speakerView, mode)),
   );
 
   bar.append(left, mid, right);
@@ -684,7 +684,9 @@ function buildToolbar(): void {
   installResponsiveToolbar(bar);
 }
 
-async function startPresentation(speakerView = false): Promise<void> {
+let closeEditorPresentation: (() => void) | null = null;
+
+async function startPresentation(speakerView = false, mode: 'fullscreen' | 'windowed' | 'editor' = 'fullscreen'): Promise<void> {
   await runOperation('Preparing presentation…', async (operation) => {
     // Presentation reads the main process's in-memory session. When the deck
     // is dirty, mirror that state directly rather than making window creation
@@ -703,11 +705,30 @@ async function startPresentation(speakerView = false): Promise<void> {
       operation.update('Synchronizing presentation');
       await cssEditor.flush();
       if (agentSessionReady || store.get().dirty) await syncMainSessionSnapshot();
+      const closeInEditor = closeEditorPresentation;
+      if (closeInEditor) {
+        closeEditorPresentation = null;
+        closeInEditor();
+      }
       const { deck, slideIndex, slideSelection } = store.get();
       const range = rangeForSlideSelection(deck.slides, slideSelection);
+      if (mode === 'editor') {
+        window.api.sendPresentCommand({ type: 'exit' });
+        closeEditorPresentation = presentInEditorWindow(
+          range?.start ?? slideIndex,
+          range?.end,
+          (shown) => {
+            closeEditorPresentation = null;
+            store.selectSlide(shown);
+          },
+          canvas,
+        );
+        return;
+      }
       operation.update('Opening presentation windows');
       await window.api.present(range?.start ?? slideIndex, {
         speakerView,
+        mode,
         endSlideIndex: range?.end,
       });
     } finally {
@@ -1451,9 +1472,10 @@ const themePanel = createThemePanel({
   onPreviewSlide: (slide, label) => designWorkspace.previewSlideOnCanvas(slide, label),
   onPreviewThemeDraft: (theme) => designWorkspace.previewThemeDraft(theme),
 });
-rail.onSlideActivate = () => {
+rail.onSlideActivate = (index) => {
   themePanel.dismiss();
   designWorkspace.hide();
+  return jumpToEditorPresentation(index);
 };
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;

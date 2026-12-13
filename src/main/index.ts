@@ -183,8 +183,10 @@ function sendStateWhenLoaded(state: DeckWindowState, win: BrowserWindow): void {
  */
 function endShowWhenClosed(state: DeckWindowState, win: BrowserWindow): void {
   win.on('closed', () => {
+    if (state.present !== win && state.presenter !== win) return;
     if (state.present === win) {
       state.present = null;
+      state.presentationWindowed = false;
       // Leaving the show lands the editor where the show was, not where it
       // started.
       const ended = state.presentationState?.cursor.slide;
@@ -802,9 +804,30 @@ app.whenReady().then(async () => {
   for (const url of tutorialLinksIn(process.argv)) void openTutorialLink(url);
 
   screen.on('display-removed', () => {
-    const { primary } = presentationScreens();
+    const { displays, primary } = presentationScreens();
     for (const state of editorStates()) {
       if (!state.present || state.present.isDestroyed()) continue;
+      if (state.presentationWindowed) {
+        // Keep an In Window presentation windowed rather than forcing it fullscreen.
+        const id = state.presentationDisplays?.audienceDisplayId;
+        if (id !== undefined && !displays.some((display) => display.id === id)) {
+          state.presentationDisplays = {
+            audienceDisplayId: primary.id,
+            presenterDisplayId: primary.id,
+          };
+          const b = state.present.getBounds();
+          const area = primary.workArea;
+          const width = Math.min(b.width, area.width);
+          const height = Math.min(b.height, area.height);
+          state.present.setBounds({
+            x: area.x + Math.round((area.width - width) / 2),
+            y: area.y + Math.round((area.height - height) / 2),
+            width,
+            height,
+          });
+        }
+        continue;
+      }
       state.presentationDisplays = {
         audienceDisplayId: primary.id,
         presenterDisplayId: primary.id,
@@ -1267,34 +1290,45 @@ function registerHandlers(): void {
     // presentation's projector, if there is one, is left exactly as it is.
     const state = requireOwner(event);
     const { displays, primary } = presentationScreens();
+    const windowed = options.mode === 'windowed';
     if (state.present && !state.present.isDestroyed()) {
-      if (options.speakerView && (!state.presenter || state.presenter.isDestroyed())) {
-        const audienceDisplay = chooseDisplayById(
-          displays,
-          state.presentationDisplays?.audienceDisplayId,
-          chooseAudienceDisplay(displays, primary),
-        );
-        const presenterDisplay = chooseDisplayById(
-          displays,
-          options.presenterDisplayId,
-          primary,
-        );
-        state.presentationDisplays = {
-          audienceDisplayId: audienceDisplay.id,
-          presenterDisplayId: presenterDisplay.id,
-        };
-        openSpeakerWindow(
-          state,
-          presenterDisplay.id,
-          audienceDisplay.id === presenterDisplay.id,
-        );
+      if (state.presentationWindowed && !windowed) {
+        // Switching from a floating In Window show to Fullscreen or Speaker View
+        // replaces the floating window cleanly instead of pairing or trapping it.
+        const previous = state.present;
+        state.present = null;
+        state.presentationWindowed = false;
+        state.presentationDisplays = null;
+        previous.close();
+      } else {
+        if (options.speakerView && (!state.presenter || state.presenter.isDestroyed())) {
+          const audienceDisplay = chooseDisplayById(
+            displays,
+            state.presentationDisplays?.audienceDisplayId,
+            chooseAudienceDisplay(displays, primary),
+          );
+          const presenterDisplay = chooseDisplayById(
+            displays,
+            options.presenterDisplayId,
+            primary,
+          );
+          state.presentationDisplays = {
+            audienceDisplayId: audienceDisplay.id,
+            presenterDisplayId: presenterDisplay.id,
+          };
+          openSpeakerWindow(
+            state,
+            presenterDisplay.id,
+            audienceDisplay.id === presenterDisplay.id,
+          );
+        }
+        (state.presenter ?? state.present).focus();
+        return;
       }
-      (state.presenter ?? state.present).focus();
-      return;
     }
     const audienceDisplay = chooseDisplayById(
       displays,
-      options.audienceDisplayId,
+      windowed ? screen.getDisplayMatching(state.editor.getBounds()).id : options.audienceDisplayId,
       chooseAudienceDisplay(displays, primary),
     );
     const presenterDisplay = chooseDisplayById(
@@ -1302,7 +1336,7 @@ function registerHandlers(): void {
       options.presenterDisplayId,
       primary,
     );
-    const openSpeakerView = shouldOpenSpeakerView(
+    const openSpeakerView = !windowed && shouldOpenSpeakerView(
       audienceDisplay,
       presenterDisplay,
       options.speakerView,
@@ -1323,8 +1357,10 @@ function registerHandlers(): void {
       audienceDisplay.id,
       options.endSlideIndex,
       showAudienceWindow,
+      windowed ? state.session?.deck.canvas : undefined,
     );
     state.present = audience;
+    state.presentationWindowed = windowed;
     attachWindow(state, audience);
     state.presenter = openSpeakerView
       ? openSpeakerWindow(state, presenterDisplay.id, false)

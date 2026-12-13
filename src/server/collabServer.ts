@@ -3659,7 +3659,7 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
         // The id or the 1-based number, like every other --slide.
         const wanted = String(body.slide);
         const slide = deck.slides.find((candidate) => candidate.id === wanted)
-          ?? (/^\d+$/.test(wanted) ? deck.slides[Number(wanted) - 1] : undefined);
+          ?? (/^\d+$/.test(wanted) ? deck.slides.filter((candidate) => !candidate.skipped)[Number(wanted) - 1] : undefined);
         if (!slide) return respondJson(response, 404, { error: `no slide ${wanted}; this deck has ${deck.slides.length}` });
         ref = { slideId: slide.id };
       } else if (body.ref !== undefined) {
@@ -5590,10 +5590,11 @@ async function collectMirrorFiles(deckDir: string, themeFile: string): Promise<M
  */
 function slidesByRef(deck: Deck, raw: string | null): { slides: Slide[] } | { error: string } {
   if (!raw || raw === 'all') return { slides: deck.slides };
+  const visible = deck.slides.filter((slide) => !slide.skipped);
   const slides: Slide[] = [];
   for (const ref of raw.split(',').map((part) => part.trim()).filter(Boolean)) {
     const byId = deck.slides.find((slide) => slide.id === ref);
-    const slide = byId ?? (/^\d+$/.test(ref) ? deck.slides[Number(ref) - 1] : undefined);
+    const slide = byId ?? (/^\d+$/.test(ref) ? visible[Number(ref) - 1] : undefined);
     if (!slide) return { error: `no slide ${ref}` };
     if (!slides.includes(slide)) slides.push(slide);
   }
