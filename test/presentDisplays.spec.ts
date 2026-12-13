@@ -101,7 +101,7 @@ async function dualScreenEditor(layout: string) {
     '--disable-infobars', '--no-first-run', '--use-mock-keychain', '--disable-background-networking',
     '--no-default-browser-check', '--remote-debugging-port=0',
     `--user-data-dir=${profile}`,
-    ...(hardware ? [] : [
+    ...(layout === 'desktop' ? ['--window-position=50,50'] : [
       '--headless', `--screen-info=${layout}`,
       // A virtual display has no macOS CVDisplayLink. Keep the hidden
       // window rendering while Playwright waits for the button to settle.
@@ -140,9 +140,12 @@ async function displays(page: Page) {
   });
 }
 
-const layouts: { layout: string; localX: number | null }[] = hardware ? [{ layout: 'desktop', localX: null }] : [
-  { layout: '{1512x982 isInternal=true}{1920x1080}', localX: 0 },
-  // An editor left on the projector must still open Speaker View on the laptop.
+// On macOS, headless Chromium can enumerate --screen-info displays but
+// keeps fullscreen on the original one. Exercise the actual move with
+// WindowServer. Keep the opposite layout to test the internal-panel flag.
+const desktop = { layout: 'desktop', localX: null };
+const layouts: { layout: string; localX: number | null }[] = hardware ? [desktop] : [
+  process.env.DECKWERK_MAC_PROJECTOR === '1' ? desktop : { layout: '{1512x982 isInternal=true}{1920x1080}', localX: 0 },
   { layout: '{1920x1080}{1512x982 isInternal=true}', localX: 1920 },
 ];
 
@@ -157,6 +160,8 @@ it.each(layouts)('Chromium places the audience and Speaker View on separate disp
   if (localX !== null) {
     expect(current).toEqual([0, 0]);
     expect(local).toEqual([localX, 0]);
+  } else {
+    expect(current).toEqual(local);
   }
 
   // Report the browser's fullscreen and activation state if a popup never
@@ -167,7 +172,9 @@ it.each(layouts)('Chromium places the audience and Speaker View on separate disp
   const events = await editor.evaluateHandle(() => {
     const log: string[] = [];
     for (const name of ['click', 'fullscreenchange', 'fullscreenerror']) {
-      document.addEventListener(name, () => log.push(`${name} (active: ${navigator.userActivation.isActive})`), true);
+      document.addEventListener(name, () => {
+        log.push(`${name} at ${screenX},${screenY} (${innerWidth}x${innerHeight}, active: ${navigator.userActivation.isActive})`);
+      }, true);
     }
     return log;
   });
