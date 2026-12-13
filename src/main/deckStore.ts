@@ -16,6 +16,7 @@ import {
 import { needsFastStart, writeFastStart } from './mp4FastStart.js';
 import { copyFileStreamed } from './copyFileStreamed.js';
 import { convertHeicToPng } from './heic.js';
+import { pdfPageSize } from './pdfPageSize.js';
 
 /**
  * Reading and writing deck folders.
@@ -340,7 +341,10 @@ export async function importAsset(
   }
 
   const info = await probeMedia(finalPath);
-  const fallback = ext === '.pdf' ? { width: 1400, height: 1000 } : { width: null, height: null };
+  // ffprobe cannot open a PDF; its page size is written in the file. Only a
+  // PDF it cannot read falls back to a landscape page-ish box.
+  const page = ext === '.pdf' ? await pdfPageSize(finalPath).catch(() => null) : null;
+  const fallback = page ?? (ext === '.pdf' ? { width: 1400, height: 1000 } : { width: null, height: null });
   return {
     src: `${ASSETS_DIR}/${finalName}`,
     kind,
