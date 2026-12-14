@@ -211,6 +211,7 @@ const unbindCommands = api.onPresentCommand((command: PresentationCommand) => {
     player.goToSlide(target, { play: true });
   }
   else if (command.type === 'toggleBlank') toggleBlank();
+  else if (command.type === 'toggleCaptions') player.toggleCaptions();
   else if (command.type === 'videoRate') player.changeVideoRate(command.change);
   else if (command.type === 'resetTimer') {
     // Published like any move, so Switch displays carries the new start along.

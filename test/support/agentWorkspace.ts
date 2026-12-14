@@ -207,7 +207,8 @@ export function agentFixtureDeck(): Deck {
           // A theme class with a margin, and one that frames the picture.
           text('details-nudged', 'Nudged by its class', { x: 120, y: 420, w: 800, h: 80 }, { class: ['role-body', 'nudged'] }),
           { id: 'details-framed', type: 'image', x: 1000, y: 420, w: 400, h: 300, src: 'assets/pic.png', fit: 'cover', class: ['framed'], sourceBox: null },
-          { id: 'details-clip', type: 'video', x: 1450, y: 420, w: 400, h: 225, src: 'assets/clip.mp4', loop: false, muted: false, autoplay: false, playbackRate: 0.5 },
+          { id: 'details-clip', type: 'video', x: 1450, y: 420, w: 400, h: 225, src: 'assets/clip.mp4', loop: false, muted: false, autoplay: false, playbackRate: 0.5,
+            captions: { name: 'talk.vtt', cues: [{ start: 1, end: 3, text: 'A & B' }] } },
           // A sound with every field a page carries on data attributes.
           {
             id: 'details-sound', type: 'audio', x: 120, y: 560, w: 360, h: 100, src: 'assets/tone.mp3',

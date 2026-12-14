@@ -343,6 +343,8 @@ new SpeakerNotesDrawer(el('canvas'), store, {
 new CanvasRulers(el('canvas'), canvas, store);
 new LightTable(el('canvas'), canvas, store);
 const inspector = new Inspector(el('inspector'), store);
+inspector.beginOperation = message => operationProgress.begin(message);
+inspector.onStatus = setStatusMessage;
 // Pointing at a build lights up its object on the slide, and pointing at an
 // object lights up its builds.
 const buildPanel = new TimelinePanel(

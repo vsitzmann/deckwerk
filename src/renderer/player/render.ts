@@ -1,3 +1,4 @@
+import { applyCaptions } from './captions.js';
 import { scheduleTextAutoSize } from './textAutoSize.js';
 import { curvedShadowClasses } from '@shared/shapeShadow.js';
 import { MIRRORED_TEXT_STYLE_PROPERTIES, videoSpeed } from '@shared/deck.js';
@@ -144,6 +145,7 @@ export function applyVideoPlaybackState(
   // Chromium refuses unmuted autoplay without a user gesture, so an unmuted
   // autoplaying video would silently never start. Muting is the only way the
   // default actually plays; sound is opt-in per element.
+  applyCaptions(video, el.captions);
   video.muted = el.muted;
   video.controls = el.controls;
   // Native looping always restarts at zero, which would ignore the trim. The

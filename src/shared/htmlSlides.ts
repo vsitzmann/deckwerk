@@ -1,5 +1,5 @@
 import type { AgentOperation } from './agent.js';
-import { ARROW_HEADS, MediaEffectSchema, MIRRORED_TEXT_STYLE_PROPERTIES, SlideSchema, STROKE_DASHES, STROKE_STYLES, TimelineEntrySchema } from './deck.js';
+import { VideoCaptionsSchema, ARROW_HEADS, MediaEffectSchema, MIRRORED_TEXT_STYLE_PROPERTIES, SlideSchema, STROKE_DASHES, STROKE_STYLES, TimelineEntrySchema } from './deck.js';
 import type { ArrowHead, Deck, MediaEffect, Slide, SlideElement, StrokeDash, StrokeStyle, TimelineEntry } from './deck.js';
 import { fitAutoTextElement } from './autoFit.js';
 import { KATEX_AUTO_RENDER_JS, KATEX_CSS, KATEX_JS } from './katexInline.js';
@@ -1852,6 +1852,7 @@ function elementFromMeasured(
       ...(node.dataset.syncGroup ? { syncGroup: node.dataset.syncGroup } : {}),
       ...syncLengthFromDataset(node.dataset),
       ...playbackRateFrom(node.dataset.playbackRate),
+      ...(node.dataset.captions ? { captions: VideoCaptionsSchema.parse(JSON.parse(node.dataset.captions)) } : {}),
       ...editingPreviewFrom(node.dataset.editingPreviewTime),
     };
   }
@@ -1889,6 +1890,7 @@ function elementFromMeasured(
       ...(node.dataset.syncGroup ? { syncGroup: node.dataset.syncGroup } : {}),
       ...syncLengthFromDataset(node.dataset),
       ...playbackRateFrom(node.dataset.playbackRate),
+      ...(node.dataset.captions ? { captions: VideoCaptionsSchema.parse(JSON.parse(node.dataset.captions)) } : {}),
       ...editingPreviewFrom(node.dataset.editingPreviewTime),
     };
   }
@@ -2368,6 +2370,7 @@ function elementToHtml(
         + (element.syncGroup ? ` data-sync-group="${escape(element.syncGroup)}"` : '')
         + (element.syncLength ? ` data-sync-length="${element.syncLength}"` : '')
         + (element.playbackRate !== undefined ? ` data-playback-rate="${element.playbackRate}"` : '')
+        + (element.captions ? ` data-captions="${escape(JSON.stringify(element.captions))}"` : '')
         + (element.editingPreviewTime !== undefined ? ` data-editing-preview-time="${element.editingPreviewTime}"` : '');
       if (element.sourceBox) {
         return `  <div ${attrs} data-element="video"`

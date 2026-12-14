@@ -61,6 +61,12 @@ export function bindPresentKeys(
         if (handlers.onHome) handlers.onHome();
         else player.goToSlide(0);
         break;
+      case 'c':
+      case 'C':
+        if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return;
+        e.preventDefault();
+        player.toggleCaptions();
+        break;
       case 'b':
       case 'B':
         e.preventDefault();
