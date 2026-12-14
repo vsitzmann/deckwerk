@@ -32,6 +32,7 @@ async function load(session: DeckSession): Promise<void> {
 
 window.api.onDeckState((session) => void load(session));
 window.api.onPresentState((state) => view.setState(state));
+window.api.onPresentVideos((videos) => view.setVideos(videos));
 window.addEventListener('resize', () => view.refresh());
 bindSpeakerKeys(window, (command) => window.api.sendPresentCommand(command), view);
 

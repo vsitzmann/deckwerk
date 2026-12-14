@@ -1,6 +1,6 @@
 import type { Deck } from '@shared/deck.js';
 import { fitScale } from '@shared/geometry.js';
-import type { PresentationCommand, PresentationState } from '@shared/ipc.js';
+import type { PresentationCommand, PresentationState, PresentationVideos } from '@shared/ipc.js';
 import type { Player } from '../player/player.js';
 import { createLaserPointer } from '../player/laserPointer.js';
 import { bindSpeakerKeys, createSpeakerView } from '../presenter/speakerView.js';
@@ -11,6 +11,11 @@ const SPEAKER_HASH = /^#speaker=([a-f0-9]{32})$/;
 const OPEN_SPEAKER = 'deckwerk:open-export-speaker';
 const CONTROLS_IDLE_MS = 3_000;
 const CONTROLS_REVEAL_MARGIN = 32;
+
+/** What the presentation tells its Speaker View over their port. */
+type SpeakerMessage =
+  | { kind: 'state'; state: PresentationState }
+  | { kind: 'videos'; videos: PresentationVideos };
 
 function style(css: string): HTMLStyleElement {
   const node = document.createElement('style');
@@ -72,7 +77,10 @@ export function mountExportSpeakerWindow(root: HTMLElement, deck: Deck): boolean
   const unbind = bindSpeakerKeys(window, send, speaker);
   const refresh = (): void => speaker.refresh();
   window.addEventListener('resize', refresh);
-  port1.onmessage = (event: MessageEvent<PresentationState>) => speaker.setState(event.data);
+  port1.onmessage = (event: MessageEvent<SpeakerMessage>) => {
+    if (event.data?.kind === 'state') speaker.setState(event.data.state);
+    else if (event.data?.kind === 'videos') speaker.setVideos(event.data.videos);
+  };
   window.addEventListener('pagehide', () => {
     unbind();
     window.removeEventListener('resize', refresh);
@@ -90,6 +98,7 @@ export function exportSpeakerControls(root: HTMLElement, canvas: Deck['canvas'])
   mount: (player: Player) => void;
   onCursor: (cursor: PresentationState['cursor'], steps: number) => void;
   onBlank: (blanked: boolean) => void;
+  onVideos: (videos: PresentationVideos) => void;
 } {
   let popup: Window | null = null;
   let token: string | null = null;
@@ -98,7 +107,8 @@ export function exportSpeakerControls(root: HTMLElement, canvas: Deck['canvas'])
   let state: PresentationState = {
     cursor: { slide: 0, step: 0 }, steps: 1, startedAt: openedAt, slideStartedAt: openedAt,
   };
-  const publish = (): void => port?.postMessage(state);
+  const post = (message: SpeakerMessage): void => port?.postMessage(message);
+  const publish = (): void => post({ kind: 'state', state });
   /** Speaker View's laser pointer, over this window's slide. */
   const laser = createLaserPointer(() => root.querySelector<HTMLElement>(':scope > .stage'));
   const setBlanked = (blanked: boolean): void => {
@@ -117,6 +127,7 @@ export function exportSpeakerControls(root: HTMLElement, canvas: Deck['canvas'])
       publish();
     },
     onBlank: setBlanked,
+    onVideos: (videos) => post({ kind: 'videos', videos }),
     mount(player) {
       const host = document.createElement('div');
       host.dataset.exportControls = '';
@@ -314,6 +325,9 @@ export function exportSpeakerControls(root: HTMLElement, canvas: Deck['canvas'])
               break;
             case 'videoRate':
               if (['faster', 'slower', 'normal'].includes(message.data.change)) player.changeVideoRate(message.data.change);
+              break;
+            case 'toggleVideo':
+              if (typeof message.data.element === 'string') player.toggleVideo(message.data.element);
               break;
             case 'resetTimer': {
               // The presentation owns the clocks, as it owns the cursor.

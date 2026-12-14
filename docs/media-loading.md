@@ -44,7 +44,11 @@ white screen, then black, then eventually the first slide.
   below); the canvas keeps live elements because it plays them on demand. It fetches the
   container header only, then seeks one frame (the element's in-point, or a
   hair past zero) so the element shows a picture instead of black. Cost per
-  element: a few hundred KB, not the whole file.
+  element: a few hundred KB, not the whole file. The one exception is Speaker
+  View's *current* slide on a presenter screen (desktop, browser, offline
+  export; never the phone remote): it plays its clips muted, following the
+  audience's playback reports (`onVideos` on the Player), and releases them
+  when the slide changes.
 
 Preview loads are additionally **gated**
 (src/renderer/player/mediaLoadGate.ts): the element mounts with its `src` in
