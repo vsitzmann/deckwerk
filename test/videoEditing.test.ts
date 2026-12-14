@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyDeck, parseDeck } from '../src/shared/deck.js';
 import { EditorCanvas } from '../src/renderer/editor/canvas.js';
@@ -519,11 +520,11 @@ describe('editing preview frame', () => {
     const saved = parseDeck(JSON.parse(JSON.stringify(store.get().deck)));
     const el = saved.slides[0].elements[0];
     if (el.type !== 'video') throw new Error('expected video');
-    const preview = renderElement(el, { resolveSrc: s => s, mediaPreload: 'metadata' }).querySelector('video')!;
+    const preview = renderElement(el, { math: PLAIN_MATH, resolveSrc: s => s, mediaPreload: 'metadata' }).querySelector('video')!;
     preview.dispatchEvent(new Event('loadedmetadata'));
     expect(preview.currentTime).toBe(5);
     // A live presentation only sees the trim in-point, even for its initial paused frame.
-    const live = renderElement(el, { resolveSrc: s => s }).querySelector('video')!;
+    const live = renderElement(el, { math: PLAIN_MATH, resolveSrc: s => s }).querySelector('video')!;
     live.dispatchEvent(new Event('loadedmetadata'));
     expect(live.currentTime).toBe(1);
     expect(posterFrameTime({ ...el, start: 0 }, true)).toBeNull();

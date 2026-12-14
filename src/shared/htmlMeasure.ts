@@ -1,6 +1,6 @@
 import { renameRetiredDataAttributes } from './fieldAliases.js';
 import {
-  AUTHORING_LISTS_ATTRIBUTE, authoringCss, authoringListStyle, KATEX_PAGE_HTML,
+  AUTHORING_LISTS_ATTRIBUTE, authoringCss, authoringListStyle, KATEX_PAGE_HTML, mathPreambleScript, withMathPreambleScript,
   type MeasuredNode, type MeasuredSlide,
 } from './htmlSlides.js';
 
@@ -27,6 +27,13 @@ export interface AuthoringPage {
   canvas: { w: number; h: number };
   /** What deck-relative asset paths resolve against: a `file://` or `deck://` root. */
   base: string;
+  /**
+   * The deck's maths preamble. Required: a page measured without it would
+   * bake each macro at the size of a red error message. Whatever preamble
+   * the file itself carries is replaced, since an exported file's copy is
+   * only as new as the export.
+   */
+  mathPreamble: string;
 }
 
 /**
@@ -68,7 +75,7 @@ export function authoringPageHtml(input: AuthoringPage): string {
     // second.)
     const exported = linkedTheme
       && (/\bdata-element-id\s*=/.test(structured) || /<section\b[^>]*\sdata-canvas\s*=/i.test(structured));
-    return withKatex(exported ? themed : markIndependentDocument(themed));
+    return withMathPreambleScript(withKatex(exported ? themed : markIndependentDocument(themed)), page.mathPreamble);
   }
   // Same order as the player: structural defaults, then the semantic type
   // fallback, then the deck's own theme, which wins.
@@ -81,6 +88,7 @@ export function authoringPageHtml(input: AuthoringPage): string {
 <style>${page.typeCss}</style>
 ${authoringListStyle(page.typeCss)}
 <style>${page.theme}</style>
+${mathPreambleScript(page.mathPreamble)}
 ${KATEX_PAGE_HTML}
 </head>
 <body>

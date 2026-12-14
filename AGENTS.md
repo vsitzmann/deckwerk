@@ -306,6 +306,10 @@ turns into, not a list of things to opt into.
   `$a<b$` starts a tag and everything after it vanishes from the text. `apply`
   warns when that happened (naming the slide, element and the spot) and
   `validate` lists maths left unclosed as `mathProblems`. `>` is safe.
+  A deck can define its own macros once (`deck.mathPreamble`, a LaTeX
+  preamble; Design › Maths in the editor). `context` lists them under
+  `style.math`; use them rather than spelling the maths out. Change them with
+  an `updateDeck` transaction, not on a page.
 - **Media** — `<img>` and `<video>`. A border, a radius, a circular mask, a
   ring shadow or a backdrop colour on the media *or on a frame that wraps only
   that media* becomes the picture's own, so a framed photograph is one object

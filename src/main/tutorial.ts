@@ -145,7 +145,7 @@ export function loadShippedTutorial(shippedDir: string): Promise<Deck> {
  * slide: `slide-agent new`'s page, for installations without the CLI.
  */
 export function tutorialTemplate(deck: Deck): string {
-  return slidesToHtml([], deck.canvas, { typeCss: PLAYER_TYPE_CSS, base: '../', blank: 1 });
+  return slidesToHtml([], deck.canvas, { typeCss: PLAYER_TYPE_CSS, base: '../', blank: 1, mathPreamble: deck.mathPreamble });
 }
 
 async function readMarker(dir: string): Promise<TutorialMarker | null> {

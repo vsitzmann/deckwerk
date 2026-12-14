@@ -93,9 +93,10 @@ describe('theme panel', () => {
       'insp-option-section theme-current-section',
       'insp-option-section theme-apply-section',
       'insp-option-section layouts-section',
+      'insp-option-section math-preamble-section',
     ]);
     expect([...panel.element.querySelectorAll('.insp-subtitle')].map((h) => h.textContent))
-      .toEqual(['Current theme', 'Apply theme', 'Layouts']);
+      .toEqual(['Current theme', 'Apply theme', 'Layouts', 'Maths']);
     expect(panel.element.querySelectorAll('.theme-active-host .theme-card')).toHaveLength(1);
     expect(panel.element.querySelector('.theme-chooser')?.hasAttribute('hidden')).toBe(true);
     expect(onThemePreview).not.toHaveBeenCalled();
@@ -116,6 +117,43 @@ describe('theme panel', () => {
       'Typography', 'Type scale', 'Colour', 'Detect roles for untagged text',
     ]);
     expect(labels).not.toContain('Heading');
+  });
+
+  it('edits the deck\'s maths macros as one undoable change, and summarises them', () => {
+    const store = new EditorStore(emptyDeck('Theme panel'), '/tmp/theme-panel');
+    const panel = createThemePanel({
+      store,
+      cssEditor: { getValue: () => '', setValue: vi.fn() } as unknown as CssEditor,
+      save: vi.fn(),
+      setStatusMessage: vi.fn(),
+      saveThemeCss: vi.fn(),
+    });
+    document.body.appendChild(panel.element);
+    const section = panel.element.querySelector<HTMLElement>('.math-preamble-section')!;
+    const summary = section.querySelector<HTMLElement>('.math-preamble-summary')!;
+    expect(summary.textContent).toBe('No macros');
+
+    section.querySelector<HTMLButtonElement>('button')!.click();
+    const dialog = document.querySelector<HTMLElement>('.math-preamble-dialog')!;
+    const source = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
+    const status = dialog.querySelector<HTMLElement>('.math-preamble-status')!;
+    const save = dialog.querySelector<HTMLButtonElement>('.workflow-actions .primary')!;
+    expect(save.disabled).toBe(true);
+    source.value = '\\newcommand{\\norm}[1]{\\lVert #1 \\rVert}\n\\newcommand{\\bad}{';
+    source.dispatchEvent(new Event('input'));
+    expect(status.textContent).toMatch(/^Line 2/);
+    source.value = '\\newcommand{\\norm}[1]{\\lVert #1 \\rVert}';
+    source.dispatchEvent(new Event('input'));
+    expect(status.textContent).toBe('1 macro');
+    expect(dialog.querySelector('.math-preamble-preview code')!.textContent).toBe('\\norm{x}');
+    save.click();
+
+    expect(document.querySelector('.math-preamble-dialog')).toBeNull();
+    expect(store.get().deck.mathPreamble).toBe('\\newcommand{\\norm}[1]{\\lVert #1 \\rVert}');
+    expect(summary.textContent).toBe('\\norm');
+    store.undo();
+    expect(store.get().deck.mathPreamble).toBe('');
+    expect(summary.textContent).toBe('No macros');
   });
 
   it('dismisses theme picking and the inline theme editor', () => {

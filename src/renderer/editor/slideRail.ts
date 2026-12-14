@@ -1,3 +1,4 @@
+import { deckMath, type DeckMath } from '@shared/mathPreamble.js';
 import { slideNumberLabel } from '@shared/slideNumbering.js';
 import { slideSections, canChangeSlideIndent, changeSlideIndent, moveSlideSection, type SlideSection } from '@shared/slideSections.js';
 import { openContextMenu } from './contextMenuPlacement.js';
@@ -67,13 +68,14 @@ function undoShortcutLabel(): string {
  * list's, which draw a slide holding one object. Media load a single frame
  * and freeze into stills; nothing plays.
  */
-export function previewSurface(slide: Slide, canvas: { w: number; h: number }): HTMLElement {
+export function previewSurface(slide: Slide, deck: Pick<Deck, 'canvas' | 'mathPreamble'>): HTMLElement {
+  const { canvas } = deck;
   const inner = document.createElement('div');
   inner.className = 'rail-thumb-inner';
   inner.style.width = `${canvas.w}px`;
   inner.style.height = `${canvas.h}px`;
   if (slide.background.color) inner.style.background = slide.background.color;
-  inner.appendChild(renderSlide(slide, previewRenderOptions()));
+  inner.appendChild(renderSlide(slide, previewRenderOptions(deckMath(deck))));
   for (const video of inner.querySelectorAll('video')) {
     video.removeAttribute('autoplay');
     // renderSlide's 'metadata' preload decodes exactly one poster frame,
@@ -87,8 +89,8 @@ export function previewSurface(slide: Slide, canvas: { w: number; h: number }): 
   return inner;
 }
 
-function previewRenderOptions(): RenderOptions {
-  return { resolveSrc: (src) => window.api.assetUrl(src), mediaPreload: 'metadata', deferVideoSrc: true, decodeImagesAsync: true };
+function previewRenderOptions(math: DeckMath): RenderOptions {
+  return { math, resolveSrc: (src) => window.api.assetUrl(src), mediaPreload: 'metadata', deferVideoSrc: true, decodeImagesAsync: true };
 }
 
 /**
@@ -98,7 +100,7 @@ function previewRenderOptions(): RenderOptions {
  * page, whose previews are frozen and gated by `previewSurface`: the caller
  * then builds afresh.
  */
-function previewPatch(thumb: HTMLElement, previous: Slide, slide: Slide): (() => void) | null {
+function previewPatch(thumb: HTMLElement, previous: Slide, slide: Slide, math: DeckMath): (() => void) | null {
   const changed = changedSlideObjects(previous, slide);
   if (!changed) return null;
   const before = new Map(previous.elements.map((element) => [element.id, element]));
@@ -113,7 +115,7 @@ function previewPatch(thumb: HTMLElement, previous: Slide, slide: Slide): (() =>
   const nodes = changed.map((element) => drawn.get(element.id));
   if (nodes.some((node) => !node)) return null;
   return () => {
-    const options = previewRenderOptions();
+    const options = previewRenderOptions(math);
     changed.forEach((element, i) => nodes[i]!.replaceWith(renderElement(element, options)));
   };
 }
@@ -160,6 +162,8 @@ export class SlideRail {
    * each drop and each keystroke in the notes drawer.
    */
   private rowCache = new Map<Slide, { row: HTMLElement; index: number }>();
+  /** The preamble the cached miniatures were drawn with. */
+  private drawnMathPreamble: string | null = null;
   /** The slide object last drawn for each id, so a note edit can keep its row and thumbnail. */
   private slideById = new Map<string, Slide>();
   /**
@@ -371,7 +375,7 @@ export class SlideRail {
       this.highlight(slideIndex, slideSelection);
       return;
     }
-    if (deck.slides === this.renderedSlides || this.redrawInPlace(deck)) {
+    if (deck.mathPreamble === this.drawnMathPreamble && (deck.slides === this.renderedSlides || this.redrawInPlace(deck))) {
       this.highlight(slideIndex, slideSelection);
       return;
     }
@@ -410,7 +414,7 @@ export class SlideRail {
         continue;
       }
       const thumb = this.thumbCache.get(previous);
-      const patch = thumb && cached.row.contains(thumb) ? previewPatch(thumb, previous, slide) : null;
+      const patch = thumb && cached.row.contains(thumb) ? previewPatch(thumb, previous, slide, deckMath(deck)) : null;
       if (!patch) return false;
       updates.push({ previous, slide, row: cached.row, index, patch });
     }
@@ -507,8 +511,11 @@ export class SlideRail {
     this.thumbVisibilityObserver?.disconnect();
     this.rowBySlideId.clear();
     this.rekeyNoteOnlyChanges(deck);
-    // Drop cache entries for slides that no longer exist in this deck version.
-    const live = new Set<unknown>(deck.slides);
+    // Drop cache entries for slides that no longer exist in this deck version
+    // -- and every entry when the maths preamble changed, which is drawn into
+    // each miniature without changing any slide object.
+    const live = new Set<unknown>(deck.mathPreamble === this.drawnMathPreamble ? deck.slides : []);
+    this.drawnMathPreamble = deck.mathPreamble;
     for (const key of this.thumbCache.keys()) {
       if (!live.has(key)) {
         const thumb = this.thumbCache.get(key);
@@ -744,7 +751,7 @@ export class SlideRail {
       thumb.className = 'rail-thumb';
       thumb.dataset.canvasWidth = String(deck.canvas.w);
       thumb.style.setProperty('--rail-thumb-aspect', `${deck.canvas.w} / ${deck.canvas.h}`);
-      thumb.appendChild(previewSurface(slide, deck.canvas));
+      thumb.appendChild(previewSurface(slide, deck));
       this.scaleThumb(thumb);
       this.thumbResizeObserver?.observe(thumb);
       this.thumbCache.set(slide, thumb);

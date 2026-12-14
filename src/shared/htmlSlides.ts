@@ -3,6 +3,7 @@ import { ARROW_HEADS, MediaEffectSchema, MIRRORED_TEXT_STYLE_PROPERTIES, SlideSc
 import type { ArrowHead, Deck, MediaEffect, Slide, SlideElement, StrokeDash, StrokeStyle, TimelineEntry } from './deck.js';
 import { fitAutoTextElement } from './autoFit.js';
 import { KATEX_AUTO_RENDER_JS, KATEX_CSS, KATEX_JS } from './katexInline.js';
+import { evaluateMathPreamble } from './mathPreamble.js';
 import {
   equationBuildAttributes,
   equationBuildSpec,
@@ -218,6 +219,37 @@ export interface HtmlExportOptions {
    * it cannot replace or delete one, whatever is done to it.
    */
   blank?: number;
+  /**
+   * The deck's maths preamble (`Deck.mathPreamble`), carried in the page so
+   * its equations show the deck's macros when the file is opened in a
+   * browser. Required so no page is written without it — a measuring page
+   * that left it out would bake each macro at the size of a red error. A
+   * compile still replaces it with the deck's current one (htmlMeasure.ts).
+   */
+  mathPreamble: string;
+}
+
+/** Marks the element that carries the deck's maths preamble in a page. */
+export const MATH_PREAMBLE_ATTRIBUTE = 'data-deckwerk-math-preamble';
+
+/**
+ * The deck's preamble as an inert JSON script — data, not code, and escaped
+ * so no `</script>` in a TeX comment can end it. Nothing when there is none.
+ */
+export function mathPreambleScript(preamble: string | undefined): string {
+  if (!preamble?.trim()) return '';
+  return `<script type="application/json" ${MATH_PREAMBLE_ATTRIBUTE}>${JSON.stringify(preamble).replace(/</g, '\\u003c')}</script>`;
+}
+
+/** `html` with any preamble it carries replaced by `preamble` (or removed). */
+export function withMathPreambleScript(html: string, preamble: string | undefined): string {
+  const stripped = html.replace(
+    new RegExp(`<script\\b[^>]*\\b${MATH_PREAMBLE_ATTRIBUTE}\\b[^>]*>[\\s\\S]*?<\\/script>\\s*`, 'gi'),
+    '',
+  );
+  const script = mathPreambleScript(preamble);
+  if (!script || !/<\/head>/i.test(stripped)) return stripped;
+  return stripped.replace(/<\/head>/i, () => `${script}\n</head>`);
 }
 
 /**
@@ -238,7 +270,7 @@ export interface HtmlExportOptions {
 export function slidesToHtml(
   slides: Slide[],
   canvas: { w: number; h: number },
-  options: HtmlExportOptions = {},
+  options: HtmlExportOptions,
 ): string {
   const blank = options.blank ?? 0;
   const scope = encodeURIComponent(JSON.stringify(slides.map((slide) => slide.id)));
@@ -262,6 +294,7 @@ ${blank > 0 ? BLANK_RULES : `<!-- ${SCOPE_MARKER}${scope} -->\n${SCOPE_RULES}`}
 ${authoringListStyle(options.typeCss ?? '')}
 <link rel="stylesheet" href="${escape(options.theme ?? 'theme.css')}">
 <style>${PREVIEW_CSS}</style>
+${mathPreambleScript(options.mathPreamble)}
 ${usesMath(body) ? KATEX_PAGE_HTML : ''}
 <script>${AUTO_FIT_SCRIPT}</script>
 </head>
@@ -313,10 +346,14 @@ const PREVIEW_CSS = `
  * Self-contained (no captures) because it is serialised into the exported
  * page below; the editor's frame, whose policy blocks page scripts, calls it
  * directly with its own bundled KaTeX instead.
+ *
+ * `macros` is the deck's compiled preamble (`deckMath(deck).macros`); without
+ * it only the term markers are defined.
  */
 export function renderAuthoredMath(
   doc: Document,
   renderMath: (el: Element, opts: unknown) => void,
+  macros?: Readonly<Record<string, unknown>>,
 ): void {
   if (!doc.body) return;
   // A section's speaker notes are words to say, not maths to render: set
@@ -346,7 +383,10 @@ export function renderAuthoredMath(
     trust: (context: { command?: string; class?: string }) => context.command === '\\htmlClass'
       && (context.class ?? '').trim().split(/\s+/)
         .every((name) => /^step-[A-Za-z0-9_-]+$/.test(name)),
-    macros: { '\\step': '\\htmlClass{step-#1}{#2}', '\\class': '\\htmlClass{#1}{#2}' },
+    // A copy: KaTeX writes a page's `\gdef`s into the table it is given.
+    macros: macros
+      ? { ...macros }
+      : { '\\step': '\\htmlClass{step-#1}{#2}', '\\class': '\\htmlClass{#1}{#2}' },
   });
   // An escaped dollar shows as a dollar, but stays recognisably escaped: the
   // compile reads this page back into the deck, where a bare `$` would be
@@ -404,9 +444,21 @@ export const KATEX_PAGE_HTML = `<style data-katex-inline>${KATEX_CSS}</style>
 <script>${escapeInlineScript(KATEX_AUTO_RENDER_JS)}</script>
 <script>${renderAuthoredMath.toString()}
 (() => {
+  const evaluatePreamble = (${evaluateMathPreamble.toString()});
   const run = () => {
     const render = globalThis.renderMathInElement;
-    if (render) renderAuthoredMath(document, render);
+    if (!render) return;
+    // The deck's preamble, when the page carries one (mathPreambleScript).
+    const holder = document.querySelector('script[${MATH_PREAMBLE_ATTRIBUTE}]');
+    let macros;
+    if (holder && globalThis.katex) {
+      try {
+        macros = evaluatePreamble(globalThis.katex, JSON.parse(holder.textContent || '""')).macros;
+      } catch (error) {
+        console.warn('DeckWerk: the deck maths preamble could not be read', error);
+      }
+    }
+    renderAuthoredMath(document, render, macros);
   };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', run);
   else run();

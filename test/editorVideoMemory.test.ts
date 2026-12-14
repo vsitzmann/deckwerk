@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { SlideElement } from '../src/shared/deck.js';
 import { renderElement, startVideoSource, videoNetworkSrc } from '../src/renderer/player/render.js';
@@ -58,7 +59,7 @@ class FakeMemory implements VideoMemory {
 
 const resolveSrc = (src: string) => `/net/${src}`;
 const render = (el: SlideElement) => {
-  const node = renderElement(el, { resolveSrc, mediaPreload: 'metadata' });
+  const node = renderElement(el, { math: PLAIN_MATH, resolveSrc, mediaPreload: 'metadata' });
   document.body.appendChild(node);
   return node.querySelector('video')!;
 };
@@ -137,7 +138,7 @@ describe('an editing surface with clips in memory', () => {
   it('leaves preview surfaces, which have stills of their own, alone', () => {
     const memory = new FakeMemory();
     setVideoMemory(memory);
-    const node = renderElement(clip('a.mp4'), { resolveSrc, mediaPreload: 'metadata', deferVideoSrc: true });
+    const node = renderElement(clip('a.mp4'), { math: PLAIN_MATH, resolveSrc, mediaPreload: 'metadata', deferVideoSrc: true });
     expect(node.querySelector('video')!.dataset.networkSrc).toBeUndefined();
     expect(memory.requested).toEqual([]);
   });

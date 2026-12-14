@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { describe, expect, it } from 'vitest';
 import {
   addAudioClip,
@@ -226,7 +227,7 @@ describe('rendering', () => {
 
   it('draws a waveform beside a play button, with the played part clipped by progress', () => {
     const element = clip({ waveform: WAVE, color: '#123456' });
-    const wrapper = renderElement(element, { resolveSrc, mediaPreload: 'metadata' });
+    const wrapper = renderElement(element, { math: PLAIN_MATH, resolveSrc, mediaPreload: 'metadata' });
     const body = wrapper.querySelector<HTMLElement>('.audio-body')!;
     expect(body.classList.contains('audio-show-waveform')).toBe(true);
     expect(body.dataset.audioControls).toBe('true');
@@ -244,9 +245,9 @@ describe('rendering', () => {
   });
 
   it('draws a speaker icon, with a control bar only where it will play', () => {
-    const preview = renderElement(clip({ display: 'icon' }), { resolveSrc, mediaPreload: 'metadata' });
+    const preview = renderElement(clip({ display: 'icon' }), { math: PLAIN_MATH, resolveSrc, mediaPreload: 'metadata' });
     expect(preview.querySelector('.audio-icon')).not.toBeNull();
-    const live = renderElement(clip({ display: 'icon' }), { resolveSrc });
+    const live = renderElement(clip({ display: 'icon' }), { math: PLAIN_MATH, resolveSrc });
     const body = live.querySelector<HTMLElement>('.audio-body')!;
     expect(body.dataset.audioLive).toBe('true');
     expect(body.querySelector('.audio-bar .audio-play')).not.toBeNull();
@@ -255,7 +256,7 @@ describe('rendering', () => {
   });
 
   it('writes the trim and the speed onto the `<audio>`, and patches them in place', () => {
-    const wrapper = renderElement(clip({ start: 2, end: 6, playbackRate: 2, loop: true }), { resolveSrc, mediaPreload: 'metadata' });
+    const wrapper = renderElement(clip({ start: 2, end: 6, playbackRate: 2, loop: true }), { math: PLAIN_MATH, resolveSrc, mediaPreload: 'metadata' });
     const body = wrapper.querySelector<HTMLElement>('.audio-body')!;
     const audio = body.querySelector('audio')!;
     expect(audio.dataset.start).toBe('2');
@@ -274,13 +275,13 @@ describe('rendering', () => {
   });
 
   it('shows an upload in progress as the usual placeholder', () => {
-    const wrapper = renderElement(clip({ src: 'pending:tok:voice.mp3' }), { resolveSrc });
+    const wrapper = renderElement(clip({ src: 'pending:tok:voice.mp3' }), { math: PLAIN_MATH, resolveSrc });
     expect(wrapper.querySelector('.pending-asset')).not.toBeNull();
     expect(wrapper.querySelector('audio')).toBeNull();
   });
 
   it('plays and pauses from its own button without the press reaching the page', () => {
-    const wrapper = renderElement(clip(), { resolveSrc });
+    const wrapper = renderElement(clip(), { math: PLAIN_MATH, resolveSrc });
     document.body.appendChild(wrapper);
     const audio = wrapper.querySelector('audio')!;
     const calls: string[] = [];

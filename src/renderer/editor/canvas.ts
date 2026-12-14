@@ -4,6 +4,7 @@ import { openContextMenu } from './contextMenuPlacement.js';
 import type { Deck, ShapeEl, Slide, SlideElement } from '@shared/deck.js';
 import { NEW_MEDIA_FIT } from '@shared/deck.js';
 import { lineSpacingValue } from '@shared/lineHeight.js';
+import { deckMath, type DeckMath } from '@shared/mathPreamble.js';
 import { canHoldText, shapeToTextBox } from '@shared/shapeText.js';
 import { flipped, moveCorner, polygonPoints } from '@shared/polygonShape.js';
 import { flipsOf } from '@shared/flip.js';
@@ -1013,6 +1014,8 @@ export class EditorCanvas {
   private videoPool = new DecodedVideoPool(16);
   /** The slide object currently drawn, used to skip needless rebuilds. */
   private renderedSlide: Slide | null = null;
+  /** The maths preamble the slide layer was drawn with (see `math`). */
+  private renderedMath: DeckMath | null = null;
   /** Position of `renderedSlide`, so lookahead images are adopted only on navigation. */
   private renderedSlideIndex: number | null = null;
   /** Decoded images for the next visible slide, bounded to that one slide. */
@@ -1260,6 +1263,11 @@ export class EditorCanvas {
     { label: string; action: () => void } | 'separator'
   >;
 
+  /** The deck's compiled maths preamble, which every text object is drawn with. */
+  private get math(): DeckMath {
+    return deckMath(this.store.get().deck);
+  }
+
   constructor(host: HTMLElement, store: EditorStore) {
     this.host = host;
     this.store = store;
@@ -1371,6 +1379,15 @@ export class EditorCanvas {
       return;
     }
 
+    // Every equation on the slide is drawn with the deck's macros, so a new
+    // preamble changes the picture of objects whose own data did not change:
+    // neither fast path below can see that, and the slide is drawn afresh.
+    const math = deckMath(deck);
+    if (math !== this.renderedMath) {
+      this.renderedSlide = null;
+      this.renderedMath = math;
+    }
+
     // A speaker-note edit hands out a new slide object that draws exactly the
     // same picture. Treat it like the same slide: re-styling every element and
     // repainting the slide layer for each keystroke in the notes drawer made
@@ -1421,6 +1438,7 @@ export class EditorCanvas {
         slide,
         (src) => window.api.assetUrl(src),
         {
+          math,
           context: 'an in-place patch',
           // Live pages deliberately differ from the preview render.
           skipElementIds: [
@@ -1480,7 +1498,7 @@ export class EditorCanvas {
     const rendered = renderSlide(
       slide,
       // A slide being stepped to shows at once, its pictures as they decode.
-      { resolveSrc: (src) => window.api.assetUrl(src), mediaPreload: 'metadata', decodeImagesAsync: slideChanged },
+      { math: this.math, resolveSrc: (src) => window.api.assetUrl(src), mediaPreload: 'metadata', decodeImagesAsync: slideChanged },
     );
     if (slideChanged) this.adoptWarmedImages(rendered);
     this.slideLayer.replaceChildren(rendered);
@@ -1784,7 +1802,7 @@ export class EditorCanvas {
       if (el.type !== 'video') continue;
       const video = this.videoNode(el.id);
       if (!video || !video.paused || !outdated(video)) continue;
-      const fresh = renderElement(el, { resolveSrc, mediaPreload: 'metadata' }).querySelector('video');
+      const fresh = renderElement(el, { math: this.math, resolveSrc, mediaPreload: 'metadata' }).querySelector('video');
       if (!fresh) continue;
       fresh.removeAttribute('autoplay');
       video.replaceWith(fresh);
@@ -1879,7 +1897,7 @@ export class EditorCanvas {
         `[data-element-id="${CSS.escape(el.id)}"]`,
       );
       if (!node) continue;
-      node.replaceWith(renderElement(el, { resolveSrc: (src) => window.api.assetUrl(src) }));
+      node.replaceWith(renderElement(el, { math: this.math, resolveSrc: (src) => window.api.assetUrl(src) }));
     }
   }
 
@@ -4633,8 +4651,8 @@ export class EditorCanvas {
       const live = this.liveWebIds.has(el.id);
       if (node.classList.contains('web-live') === live) continue;
       const fresh = renderElement(el, live
-        ? { resolveSrc: (src) => window.api.assetUrl(src) }
-        : { resolveSrc: (src) => window.api.assetUrl(src), mediaPreload: 'metadata' });
+        ? { math: this.math, resolveSrc: (src) => window.api.assetUrl(src) }
+        : { math: this.math, resolveSrc: (src) => window.api.assetUrl(src), mediaPreload: 'metadata' });
       if (live) {
         fresh.classList.add('web-live');
         const badge = document.createElement('span');
@@ -6776,7 +6794,7 @@ export class EditorCanvas {
       `[data-element-id="${CSS.escape(el.id)}"]`,
     );
     if (!node) return;
-    const fresh = renderElement(el, { resolveSrc: (src) => window.api.assetUrl(src) });
+    const fresh = renderElement(el, { math: this.math, resolveSrc: (src) => window.api.assetUrl(src) });
     const rendered = fresh.querySelector<HTMLElement>('.text-content');
     if (!rendered || rendered.innerHTML === body.innerHTML) return;
     node.replaceWith(fresh);

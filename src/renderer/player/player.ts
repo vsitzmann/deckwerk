@@ -1,3 +1,4 @@
+import { deckMath } from '@shared/mathPreamble.js';
 import { videoSpeed, type AudioEl, type Deck, type Slide, type SlideElement, type TimelineEntry } from '@shared/deck.js';
 import { audioOf, audioWindow } from './audioRender.js';
 import { mountAudioControls } from './audioControls.js';
@@ -601,7 +602,7 @@ export class Player {
     }
 
     this.keepShownImages();
-    const rendered = renderSlide(slide, { resolveSrc: this.resolveSrc, deferImageSrc: this.deferImageSrc });
+    const rendered = renderSlide(slide, { math: deckMath(this.deck), resolveSrc: this.resolveSrc, deferImageSrc: this.deferImageSrc });
     this.adoptWarmedImages(rendered);
     const awaited = this.awaitImagesOnTheirWayIntoMemory(rendered);
     revealImagesWhenDecoded(rendered);
