@@ -36,6 +36,41 @@ export async function openPdfForPicker(
   }
 }
 
+/** What placing a PDF already in the deck should show. */
+export type PdfPlacement =
+  /** The page chosen, and that page's size in CSS px (null if unread). */
+  | { page: number; size: { width: number; height: number } | null }
+  /** The person closed the picker: place nothing. */
+  | 'cancelled'
+  /** The PDF could not be read: place it as before, at page 1. */
+  | null;
+
+/**
+ * Ask which page of a PDF already in the deck to place: from the Media
+ * panel, or a pasted file once it is imported. One page asks nothing.
+ */
+export async function choosePdfPlacement(
+  url: string,
+  fileName: string,
+  beginOperation?: (message: string) => OperationHandle,
+): Promise<PdfPlacement> {
+  const pdf = await openPdfForPicker(url, fileName, beginOperation);
+  if (!pdf) return null;
+  try {
+    const page = pdf.pageCount > 1 ? await showPdfPagePicker(pdf, fileName) : 1;
+    if (page === null) return 'cancelled';
+    return { page, size: await pdf.pageSize(page).catch(() => null) };
+  } finally {
+    pdf.close();
+  }
+}
+
+/** `assets/paper.1a2b3c4d.pdf` → `paper.pdf`: the name a person gave it. */
+export function pdfDisplayName(src: string): string {
+  const file = src.split('/').pop() ?? src;
+  return file.replace(/\.[0-9a-f]{8}(\.pdf)$/i, '$1');
+}
+
 export interface PdfPagePickerOptions {
   /** The page selected when the picker opens. Default 1. */
   initialPage?: number;
