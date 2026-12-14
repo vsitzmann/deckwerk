@@ -13,7 +13,9 @@ export default defineConfig({
         // electron-updater picks its platform updater with lazy require()s
         // and reads its own package data at run time; it ships in
         // node_modules like any production dependency.
-        external: ['ws', 'bufferutil', 'utf-8-validate', 'electron-updater'],
+        // draco3dgltf (3D model import) is Emscripten output that finds its
+        // .wasm through __dirname, which an ES module bundle does not have.
+        external: ['ws', 'bufferutil', 'utf-8-validate', 'electron-updater', 'draco3dgltf'],
       },
     },
     resolve: { alias: { '@shared': shared } },
