@@ -353,6 +353,10 @@ canvas.onBuildHover = (id) => buildPanel.highlightBuildsOf(id);
 // desktop app (toolbarPanels.ts).
 const historyHost = popoverPanelHost('history');
 new HistoryPanel(historyHost, store);
+// Reading a large PDF's pages for the page picker, on drop or from
+// "Change page…", shows in the status bar like any other slow operation.
+canvas.beginOperation = (message) => operationProgress.begin(message);
+inspector.beginOperation = (message) => operationProgress.begin(message);
 const mediaHost = popoverPanelHost('media');
 const mediaPanel = new MediaPanel(mediaHost, store, {
   setStatusMessage,

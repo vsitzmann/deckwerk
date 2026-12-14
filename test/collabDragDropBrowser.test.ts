@@ -15,6 +15,7 @@ import {
   type RunningBrowser,
 } from './support/browserSession.js';
 import { collabClientDir } from './support/collabClient.js';
+import { minimalPdf, multiPagePdf } from './support/mediaFixtures.js';
 
 /**
  * Drag-and-drop of real image and video files into the browser collab client.
@@ -289,6 +290,94 @@ describe.skipIf(!electronBinary)('collab drag-and-drop', () => {
     expect(live.slides[0].elements).toHaveLength(1);
   }, 120_000);
 
+  /**
+   * A PDF on a slide is a picture of one page. Dropping one with several pages
+   * asks which: the picker shows every page, and the page chosen is the one
+   * the element keeps, at that page's own shape, after the upload lands.
+   */
+  it('asks which page of a multi-page PDF to place, and draws that page', async () => {
+    editor = await openEditor();
+    // Page 1 landscape red, page 2 portrait blue, page 3 square green.
+    const pdf = multiPagePdf([
+      { w: 400, h: 300, rgb: [1, 0, 0] },
+      { w: 300, h: 500, rgb: [0, 0, 1] },
+      { w: 300, h: 300, rgb: [0, 1, 0] },
+    ]).toString('base64');
+    await dropFile(editor, pdf, 'paper.pdf', 'application/pdf');
+
+    // Every page is offered, each drawn as it scrolls into view.
+    await eventually(async () => editor!.evaluate<number>(`
+      document.querySelectorAll('.pdf-page-picker .pdf-page-tile .pdf-page-thumb img').length`),
+    'the page picker did not show the pages', (count) => count === 3, 20_000);
+    expect(await editor.evaluate<number>('window.store.get().deck.slides[0].elements.length')).toBe(0);
+
+    await editor.evaluate(`(() => {
+      document.querySelector('.pdf-page-picker .pdf-page-tile[data-page="2"]').click();
+      document.querySelector('.pdf-page-picker .workflow-actions button.primary').click();
+    })()`);
+    expect(await editor.evaluate<boolean>(`Boolean(document.querySelector('.pdf-page-picker'))`)).toBe(false);
+
+    const read = `(() => window.store.get().deck.slides[0].elements
+      .map((el) => ({ id: el.id, src: el.src, w: el.w, h: el.h, pdfPage: el.pdfPage ?? null })))()`;
+    const [placed] = await eventually(
+      async () => editor!.evaluate<Array<{ id: string; src: string; w: number; h: number; pdfPage: number | null }>>(read),
+      'the chosen page never landed as an imported asset',
+      (els) => els.length === 1 && els[0].src.startsWith('assets/'),
+      30_000,
+    );
+    expect(placed.src).toMatch(/^assets\/paper\.[0-9a-f]+\.pdf$/);
+    expect(placed.pdfPage).toBe(2);
+    // Page 2's portrait shape, not page 1's landscape one the importer measures.
+    expect(placed.h / placed.w).toBeCloseTo(500 / 300, 1);
+
+    // The picture on the canvas is page 2: blue.
+    const centre = await eventually(async () => editor!.evaluate<number[] | null>(`(() => {
+      const img = document.querySelector('[data-element-id="${placed.id}"] img[data-pdf-page="2"]');
+      if (!img || !img.src.startsWith('blob:') || !img.complete || !img.naturalWidth) return null;
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const context = canvas.getContext('2d');
+      context.drawImage(img, 0, 0);
+      return [...context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data];
+    })()`), 'page 2 was not drawn on the canvas', (pixel) => pixel !== null, 20_000);
+    expect(centre!.slice(0, 3)).toEqual([0, 0, 255]);
+
+    // The server's deck keeps the page.
+    const live = await eventually(
+      async () => fetchDeck(server!.port),
+      'the chosen page never reached the server deck',
+      (deck) => deck.slides[0].elements.some((el) => el.id === placed.id && 'src' in el && el.src === placed.src),
+    );
+    expect(live.slides[0].elements.find((el) => el.id === placed.id)).toMatchObject({ pdfPage: 2 });
+  }, 120_000);
+
+  it('places a one-page PDF without asking, and cancelling the picker drops nothing', async () => {
+    editor = await openEditor();
+    await dropFile(editor, minimalPdf().toString('base64'), 'single.pdf', 'application/pdf');
+    const single = await eventually(
+      async () => editor!.evaluate<Array<{ src: string; pdfPage?: number }>>(
+        'window.store.get().deck.slides[0].elements.map((el) => ({ src: el.src, pdfPage: el.pdfPage }))'),
+      'the one-page PDF was not placed', (els) => els.length === 1, 20_000,
+    );
+    expect(single[0].pdfPage).toBeUndefined();
+    expect(await editor.evaluate<boolean>(`Boolean(document.querySelector('.pdf-page-picker'))`)).toBe(false);
+
+    const pages = multiPagePdf([
+      { w: 400, h: 300, rgb: [1, 0, 0] },
+      { w: 300, h: 500, rgb: [0, 0, 1] },
+    ]).toString('base64');
+    await dropFile(editor, pages, 'two.pdf', 'application/pdf');
+    await eventually(async () => editor!.evaluate<boolean>(`Boolean(document.querySelector('.pdf-page-picker'))`),
+      'the page picker did not open');
+    await editor.evaluate(`document.querySelector('.pdf-page-picker').dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }))`);
+    expect(await editor.evaluate<boolean>(`Boolean(document.querySelector('.pdf-page-picker'))`)).toBe(false);
+    // Give a wrongly placed element time to appear before saying none did.
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(await editor.evaluate<number>('window.store.get().deck.slides[0].elements.length')).toBe(1);
+  }, 120_000);
+
   it('drops a file whose name carries no extension, by its MIME type', async () => {
     // A drag out of Photos or a browser's image cache hands over a file named
     // just `image`. BUG (fixed): the drop was ignored without a word.
@@ -362,4 +451,19 @@ async function fetchDeck(port: number): Promise<Deck> {
   const response = await fetch(`http://127.0.0.1:${port}/api/deck?deck=${DECK_ID}`);
   if (!response.ok) throw new Error(`deck request failed (${response.status})`);
   return response.json() as Promise<Deck>;
+}
+
+/** Drop one file, given as base64, on the centre of the slide. */
+async function dropFile(cdp: Cdp, base64: string, name: string, type: string): Promise<void> {
+  await cdp.evaluate(`(() => {
+    const bytes = Uint8Array.from(atob(${JSON.stringify(base64)}), (c) => c.charCodeAt(0));
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([bytes], ${JSON.stringify(name)}, { type: ${JSON.stringify(type)} }));
+    const host = document.getElementById('canvas');
+    const box = host.querySelector('.slide').getBoundingClientRect();
+    host.dispatchEvent(new DragEvent('drop', {
+      bubbles: true, cancelable: true, dataTransfer: transfer,
+      clientX: Math.round(box.left + box.width / 2), clientY: Math.round(box.top + box.height / 2),
+    }));
+  })()`);
 }

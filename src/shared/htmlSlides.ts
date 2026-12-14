@@ -1835,6 +1835,7 @@ function elementFromMeasured(
     if (node.dataset.element === 'image') {
       return {
         ...common, type: 'image', alt: node.dataset.alt ?? '',
+        ...pdfPageFrom(node.dataset.pdfPage),
       };
     }
     const [start, end] = trimOf(node.dataset.trim, common.src);
@@ -1866,6 +1867,7 @@ function elementFromMeasured(
       fit: fitFrom(node.attrs.objectFit),
       alt: node.attrs.alt ?? '',
       sourceBox: cropFrom(node.dataset.crop),
+      ...pdfPageFrom(node.dataset.pdfPage),
     };
   }
 
@@ -2353,6 +2355,7 @@ function elementToHtml(
           + ` data-fit="${element.fit}" data-crop="${boxAttr(element.sourceBox)}"`
           + effectsDataAttrs(element)
           + mediaDataAttrs(element)
+          + pdfPageDataAttr(element)
           + ` ${styleAttr(position, inline, media(element), 'overflow:hidden;')}>`
           + `${notAnObject(croppedMedia('img', element.src, element.sourceBox,
             ` alt="${escape(element.alt)}"`))}</div>`;
@@ -2360,6 +2363,7 @@ function elementToHtml(
       return `  <img ${attrs} src="${escape(element.src)}" alt="${escape(element.alt)}"`
         + effectsDataAttrs(element)
         + mediaDataAttrs(element)
+        + pdfPageDataAttr(element)
         + ` ${styleAttr(position, inline, media(element), `object-fit:${element.fit};`)}>`;
     case 'video': {
       const flags = `${element.loop ? ' loop' : ''}${element.muted ? ' muted' : ''}`
@@ -2562,6 +2566,16 @@ function mediaDataAttrs(element: Extract<SlideElement, { type: 'image' | 'video'
     ? ` data-mask-shape="${element.maskShape}"`
     : '';
   return border + radius + mask + compareDataAttrs(element);
+}
+
+/** Which page of a PDF a picture shows; page 1 is the default and is left out. */
+function pdfPageDataAttr(element: Extract<SlideElement, { type: 'image' }>): string {
+  return element.pdfPage !== undefined && element.pdfPage > 1 ? ` data-pdf-page="${element.pdfPage}"` : '';
+}
+
+function pdfPageFrom(value: string | undefined): { pdfPage?: number } {
+  const page = Number(value);
+  return Number.isInteger(page) && page > 1 ? { pdfPage: page } : {};
 }
 
 function effectsDataAttrs(

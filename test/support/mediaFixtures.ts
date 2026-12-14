@@ -450,3 +450,33 @@ export function minimalPdf(padding = 0): Buffer {
   out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
   return Buffer.from(out, 'latin1');
 }
+
+/**
+ * A PDF of several pages, each its own size (in points) and filled with its
+ * own colour, so a test can tell from a drawing which page it shows.
+ */
+export function multiPagePdf(pages: Array<{ w: number; h: number; rgb: [number, number, number] }>): Buffer {
+  const kids = pages.map((_, i) => `${3 + i * 2} 0 R`).join(' ');
+  const objects = [
+    '1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n',
+    `2 0 obj\n<< /Type /Pages /Kids [${kids}] /Count ${pages.length} >>\nendobj\n`,
+  ];
+  pages.forEach(({ w, h, rgb }, i) => {
+    const page = 3 + i * 2;
+    const content = `${rgb.join(' ')} rg 0 0 ${w} ${h} re f\n`;
+    objects.push(`${page} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${w} ${h}] /Contents ${page + 1} 0 R >>\nendobj\n`);
+    objects.push(`${page + 1} 0 obj\n<< /Length ${content.length} >>\nstream\n${content}endstream\nendobj\n`);
+  });
+  let body = '%PDF-1.4\n';
+  const offsets: number[] = [];
+  for (const object of objects) {
+    offsets[Number(object.split(' ')[0]) - 1] = body.length;
+    body += object;
+  }
+  const xref = body.length;
+  let out = body;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  for (const offset of offsets) out += `${String(offset).padStart(10, '0')} 00000 n \n`;
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return Buffer.from(out, 'latin1');
+}

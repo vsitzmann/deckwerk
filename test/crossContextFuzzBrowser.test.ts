@@ -15,6 +15,7 @@ import {
   type CrossState,
 } from './support/crossContextSession.js';
 import { sidebarSelectionProbes } from './support/selectionSession.js';
+import { multiPagePdf } from './support/mediaFixtures.js';
 
 /**
  * Cross-context fuzz: a seeded random walk over a slide holding THREE
@@ -36,7 +37,9 @@ import { sidebarSelectionProbes } from './support/selectionSession.js';
  * a line from the Shape menu whose points are opened with a double-click
  * and bent with Cmd/Ctrl-drag, then undone, and builds added in the Build
  * tab, picked together with Shift or Cmd/Ctrl and deleted with a key, and
- * a sound file pasted, switched to its speaker icon in Props and undone.
+ * a sound file pasted, switched to its speaker icon in Props and undone, and
+ * a three-page PDF dropped, its page picked, changed from Props ("Change
+ * page…", once cancelled with Escape) and undone.
  *
  * After EVERY step five oracles run: the whole-editor invariant set from
  * selectionSession, keystroke routing via per-step nonce strings, an element
@@ -162,10 +165,18 @@ type OpName =
   | 'rail hop' | 'slide section round-trip' | 'undo' | 'redo' | 'undo round-trip' | 'delete selection'
   | 'cmd+a' | 'click with stray hover' | 'rail multi-delete' | 'stack key' | 'spelling fix'
   | 'size from sidebar' | 'flip from sidebar' | 'viewport gesture' | 'pen abandoned' | 'pen line undone'
-  | 'present in editor' | 'present in window' | 'present shortcut' | 'video badge preference' | 'style round-trip' | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'sound shown as icon and undone';
+  | 'present in editor' | 'present in window' | 'present shortcut' | 'video badge preference' | 'style round-trip' | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'sound shown as icon and undone'
+  | 'pdf page picked, changed and undone';
 
 /** A real mp3, pasted as a file copied in the file manager would be. */
 const TONE_BASE64 = readFileSync(join(process.cwd(), 'test', 'fixtures', 'media', 'tone.mp3')).toString('base64');
+
+/** Three pages, each its own shape and colour (red, blue, green). */
+const PAGES_BASE64 = multiPagePdf([
+  { w: 400, h: 300, rgb: [1, 0, 0] },
+  { w: 300, h: 500, rgb: [0, 0, 1] },
+  { w: 300, h: 300, rgb: [0, 1, 0] },
+]).toString('base64');
 
 interface Violation { seed: number; step: number; op: OpName; oracle: string; detail: string }
 
@@ -473,6 +484,7 @@ function chooseOp(next: () => number, pre: CrossState): OpName {
     add('line bent and undone', 1);
     if (targets.length >= 2) add('build multi-delete', 1);
     add('sound shown as icon and undone', 1);
+    add('pdf page picked, changed and undone', 1);
   }
   return pick(next, ops);
 }
@@ -964,6 +976,9 @@ async function performOp(
       // build that plays it; Props → Audio → Show → Icon (a real click)
       // reshapes it; two undos take back the look and then the paste.
       const before = await session.deckSnapshot();
+      // The sound this paste adds, not one an earlier redo brought back.
+      const audioBefore = JSON.stringify(await session.cdp.evaluate<string[]>(
+        `window.store.slide.elements.filter((e) => e.type === 'audio').map((e) => e.id)`));
       await session.clickEmpty();
       await session.cdp.evaluate(`(() => {
         const bytes = Uint8Array.from(atob(${JSON.stringify(TONE_BASE64)}), (c) => c.charCodeAt(0));
@@ -974,7 +989,8 @@ async function performOp(
       })()`);
       const soundOf = () => session.cdp.evaluate<{ id: string; display: string; w: number; build: boolean } | null>(`(() => {
         const slide = window.store.slide;
-        const el = slide.elements.find((e) => e.type === 'audio' && !e.src.startsWith('pending:'));
+        const el = slide.elements.find((e) => e.type === 'audio' && !e.src.startsWith('pending:')
+          && !${audioBefore}.includes(e.id));
         return el ? {
           id: el.id, display: el.display, w: el.w,
           build: slide.timeline.some((t) => t.action.target === el.id && t.action.type === 'play' && t.trigger.on === 'click'),
@@ -989,6 +1005,9 @@ async function performOp(
         flag('census', 'pasting a sound file put no sound on the slide');
         return 'resync';
       }
+      // Pasted here and undone below: a later redo may bring it back, which is
+      // not undo materialising something new (as for the pen's lines).
+      producedIds.add(`${(await session.state()).slideIndex}:${sound.id}`);
       if (!sound.build) flag('census', 'a pasted sound came without the click build that plays it');
       const selected = (await session.state()).selection;
       if (selected.join('|') !== sound.id) flag('routing', `a pasted sound left the selection [${selected.join(', ')}]`);
@@ -1007,6 +1026,100 @@ async function performOp(
       await wait(250);
       const after = await session.deckSnapshot();
       if (after !== before) flag('undoRoundTrip', `two undos did not take back the pasted sound; diff: ${firstDiff(before, after)}`);
+      return 'resync';
+    }
+    case 'pdf page picked, changed and undone': {
+      // A three-page PDF dropped on the slide opens the page picker; page 2
+      // is picked with real clicks. Props → PDF → "Change page…" opens it
+      // again on page 2: Escape (a real key) cancels and changes nothing, and
+      // a second visit picks page 3. Undo takes back the page change and then
+      // the drop. While a picker is open, no key may reach the editor.
+      const before = await session.deckSnapshot();
+      // The PDF this drop adds, not one an earlier redo brought back.
+      const imagesBefore = JSON.stringify(await session.cdp.evaluate<string[]>(
+        `window.store.slide.elements.filter((e) => e.type === 'image').map((e) => e.id)`));
+      await session.clickEmpty();
+      await session.cdp.evaluate(`(() => {
+        const bytes = Uint8Array.from(atob(${JSON.stringify(PAGES_BASE64)}), (c) => c.charCodeAt(0));
+        const transfer = new DataTransfer();
+        transfer.items.add(new File([bytes], 'pages.pdf', { type: 'application/pdf' }));
+        const host = document.getElementById('canvas');
+        const box = host.querySelector('.slide').getBoundingClientRect();
+        host.dispatchEvent(new DragEvent('drop', {
+          bubbles: true, cancelable: true, dataTransfer: transfer,
+          clientX: Math.round(box.left + box.width * 0.3), clientY: Math.round(box.top + box.height * 0.6),
+        }));
+      })()`);
+      const pickerOpen = async (): Promise<string | null> => {
+        for (let tries = 0; tries < 50; tries++) {
+          const selected = await session.cdp.evaluate<string | null>(
+            `document.querySelector('.pdf-page-picker .pdf-page-tile.selected')?.dataset.page ?? null`);
+          if (selected) return selected;
+          await wait(100);
+        }
+        return null;
+      };
+      const pick = async (page: number): Promise<void> => {
+        await session.cdp.click(`.pdf-page-picker .pdf-page-tile[data-page="${page}"]`, `page ${page}`);
+        await session.cdp.click('.pdf-page-picker .workflow-actions button.primary', 'Place/Show page');
+      };
+      if (await pickerOpen() !== '1') {
+        flag('census', 'dropping a three-page PDF opened no page picker on page 1');
+        return 'resync';
+      }
+      await pick(2);
+      const pdfOf = () => session.cdp.evaluate<{ id: string; page: number; pending: boolean } | null>(`(() => {
+        const el = window.store.slide.elements.find((e) => e.type === 'image' && !${imagesBefore}.includes(e.id));
+        return el ? { id: el.id, page: el.pdfPage ?? 1, pending: el.src.startsWith('pending:') } : null;
+      })()`);
+      let pdf = await pdfOf();
+      for (let tries = 0; (!pdf || pdf.pending) && tries < 100; tries++) {
+        await wait(100);
+        pdf = await pdfOf();
+      }
+      if (!pdf || pdf.pending) {
+        flag('census', `the dropped PDF never landed: ${JSON.stringify(pdf)}`);
+        return 'resync';
+      }
+      // Dropped here and undone below: a later redo may bring it back.
+      producedIds.add(`${(await session.state()).slideIndex}:${pdf.id}`);
+      if (pdf.page !== 2) flag('census', `picking page 2 placed page ${pdf.page}`);
+      const selected = (await session.state()).selection;
+      if (selected.join('|') !== pdf.id) flag('routing', `a dropped PDF left the selection [${selected.join(', ')}]`);
+
+      await session.cdp.click('#side-tabs button[data-panel="inspector"]', 'Props tab');
+      const change = '.pdf-page-options .panel-action';
+      await session.cdp.click(change, 'Change page…');
+      if (await pickerOpen() !== '2') flag('census', '"Change page…" did not open the picker on the current page');
+      const deckWhileOpen = await session.deckSnapshot();
+      await session.key('Escape', 27);
+      await wait(100);
+      if (await session.cdp.evaluate<boolean>(`Boolean(document.querySelector('.pdf-page-picker'))`)) {
+        flag('routing', 'Escape did not close the page picker');
+      }
+      if (await session.deckSnapshot() !== deckWhileOpen) flag('census', 'cancelling the page picker changed the deck');
+      await session.cdp.click(change, 'Change page…');
+      if (await pickerOpen() === null) {
+        flag('census', '"Change page…" did not open the picker a second time');
+        return 'resync';
+      }
+      await pick(3);
+      await wait(150);
+      if ((await pdfOf())?.page !== 3) flag('census', `"Change page…" to page 3 left page ${(await pdfOf())?.page}`);
+
+      await session.clickEmpty();
+      await session.chord('z', 'KeyZ', 90, MOD);
+      await wait(150);
+      if ((await pdfOf())?.page !== 2) flag('undoRoundTrip', 'one undo did not bring page 2 back');
+      // The drop is the placeholder and then the uploaded file: undo until
+      // the slide is as it was, within a bound.
+      let after = await session.deckSnapshot();
+      for (let undos = 0; after !== before && undos < 3; undos++) {
+        await session.chord('z', 'KeyZ', 90, MOD);
+        await wait(250);
+        after = await session.deckSnapshot();
+      }
+      if (after !== before) flag('undoRoundTrip', `undo did not take back the dropped PDF; diff: ${firstDiff(before, after)}`);
       return 'resync';
     }
     case 'rail multi-delete': {
