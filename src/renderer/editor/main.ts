@@ -1675,6 +1675,7 @@ const shellDeps: ShellDeps = {
   save,
   setStatusMessage,
   runOperation: (message, action) => runOperation(message, async () => action()),
+  beginOperation: (message) => operationProgress.begin(message),
   currentThemeCss: () => cssEditor.getValue(),
   openRaster,
   downloadOriginal: { label: 'Download original…', run: (element) => void saveOriginalAsset(element.src) },

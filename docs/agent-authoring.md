@@ -37,7 +37,10 @@ use `<ul>/<ol>`, math uses `$…$` or `$$…$$` (write `<` inside it as `&lt;` o
 in `theme.css`; file-local `<style>` rules do not remain as the deck stylesheet.
 
 Import images, video and sound with `slide-agent asset import` and use the
-exact returned path. For builds, Morph, crops, masks, media frames, trim, sound,
+exact returned path. To put a new version of a file where an old one is already
+used, run `slide-agent asset relink <deck> <old> <new-file>` (every use) or add
+`--element <id>` (one object): boxes stay where they are, and the old file can
+already be missing from `assets/`. For builds, Morph, crops, masks, media frames, trim, sound,
 shapes, flips, and slide backgrounds, request only the matching named recipe:
 
     slide-agent capabilities builds morph morph-target

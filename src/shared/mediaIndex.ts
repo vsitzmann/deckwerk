@@ -44,6 +44,11 @@ export interface MediaItem {
   usages: MediaUsage[];
   /** Zero-based indices of the slides it appears on, ascending, unique. */
   slides: number[];
+  /**
+   * The slide designs (layout masters) that use it, by id. Not slides, so no
+   * slide number and no usage entry: the panel names them as "Slide design".
+   */
+  designs: string[];
   /** The first element showing it, the template for reuse; null if only a background. */
   sample: SlideElement | null;
   /** A still to show for it: the video's or page's poster, when one is set. */
@@ -79,6 +84,7 @@ export function buildMediaIndex(deck: Deck): MediaItem[] {
         name: assetFileName(src),
         usages: [],
         slides: [],
+        designs: [],
         sample: null,
         poster: null,
         title: '',
@@ -106,6 +112,30 @@ export function buildMediaIndex(deck: Deck): MediaItem[] {
       add(el.src, kind, { slideIndex, slideId: slide.id, elementId: el.id }, el);
     }
   });
+  // Slide designs come after every slide, so a file the slides use keeps the
+  // slides' order and its first slide use as its template.
+  const design = (src: string, kind: MediaKind, id: string, el: SlideElement | null): void => {
+    if (!src || isPendingSrc(src)) return;
+    let item = items.get(src);
+    if (!item) {
+      item = {
+        src, kind, name: assetFileName(src), usages: [], slides: [], designs: [], sample: null, poster: null, title: '',
+      };
+      items.set(src, item);
+    }
+    if (el && !item.sample) {
+      item.sample = el;
+      item.kind = kind;
+    }
+    if (!item.designs.includes(id)) item.designs.push(id);
+  };
+  for (const [id, master] of Object.entries(deck.layoutMasters ?? {})) {
+    if (master.background.image) design(master.background.image, 'image', id, null);
+    for (const el of master.elements) {
+      const kind = kindOf(el);
+      if (kind && 'src' in el) design(el.src, kind, id, el);
+    }
+  }
   return [...items.values()];
 }
 
