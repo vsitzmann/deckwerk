@@ -724,7 +724,7 @@ export function bindSpeakerKeys(
     & Partial<Pick<SpeakerView, 'toggleLaser'>>,
 ): () => void {
   const onKey = (event: Event) => {
-    const { key, ctrlKey, metaKey, altKey } = event as KeyboardEvent;
+    const { key, ctrlKey, metaKey, altKey, repeat } = event as KeyboardEvent;
     if (overview?.isGridOpen() && !['Escape', 'o', 'O', 'g', 'G'].includes(key)) return;
     const onControl = (event.target as HTMLElement | null)?.closest?.('button, input, select, textarea, [contenteditable]');
     if (onControl && (key === 'Enter' || key === ' ')) return;
@@ -732,6 +732,8 @@ export function bindSpeakerKeys(
       onCommand({ type: 'next' });
     } else if (['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace'].includes(key)) {
       onCommand({ type: 'prev' });
+    } else if ((key === 'c' || key === 'C') && !onControl && !ctrlKey && !metaKey && !altKey && !repeat) {
+      onCommand({ type: 'toggleCaptions' });
     } else if (key === 'b' || key === 'B') {
       onCommand({ type: 'toggleBlank' });
     } else if (key === 'o' || key === 'O') {

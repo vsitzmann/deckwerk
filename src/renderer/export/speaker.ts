@@ -312,6 +312,9 @@ export function exportSpeakerControls(root: HTMLElement, canvas: Deck['canvas'])
               // Checked by the pointer itself: anything but a point on the slide hides it.
               laser.show(player.isBlanked() ? null : message.data.at);
               break;
+            case 'toggleCaptions':
+              player.toggleCaptions();
+              break;
             case 'videoRate':
               if (['faster', 'slower', 'normal'].includes(message.data.change)) player.changeVideoRate(message.data.change);
               break;

@@ -260,6 +260,15 @@ const ImageElement = BaseElement.extend({
     .default(null),
 });
 
+export const VideoCaptionsSchema = z.object({
+  name: z.string(),
+  cues: z.array(z.object({
+    start: z.number().finite().nonnegative(),
+    end: z.number().finite().positive(),
+    text: z.string(),
+  }).refine(cue => cue.end > cue.start)).min(1),
+});
+
 const VideoElement = BaseElement.extend({
   type: z.literal('video'),
   src: z.string(),
@@ -285,6 +294,8 @@ const VideoElement = BaseElement.extend({
    * presenter's live speed keys multiply it. Read it through `videoSpeed`.
    */
   playbackRate: z.number().positive().optional(),
+  /** WebVTT cues use source seconds, including when a clip is trimmed. */
+  captions: VideoCaptionsSchema.optional(),
   /** Paused frame in editing mode, in source seconds. Absent follows the trim start. */
   editingPreviewTime: z.number().finite().min(0).optional(),
   poster: z.string().nullable().default(null),

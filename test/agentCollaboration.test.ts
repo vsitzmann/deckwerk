@@ -299,6 +299,7 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     expect(await exportPage(workspace, 'details')).toContain('data-editing-preview-time="4"');
     await workspace.write('normal.html', (await exportPage(workspace, 'details')).replace(' data-playback-rate="2"', '').replace(' data-editing-preview-time="4"', ''));
     landed(await apply(workspace, 'normal.html'), workspace);
+    expect((await clip()).captions).toEqual({ name: 'talk.vtt', cues: [{ start: 1, end: 3, text: 'A & B' }] });
     expect((await clip()).playbackRate).toBeUndefined();
     expect((await clip()).editingPreviewTime).toBeUndefined();
   });
