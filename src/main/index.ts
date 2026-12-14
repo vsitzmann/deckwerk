@@ -17,7 +17,7 @@ import {
   rewriteAssetSrcs,
 } from '@shared/clipboard.js';
 import { importClipboardImageUrl, importImageSource } from './clipboardImageFetch.js';
-import { clipboardFilePaths, firstClipboardMediaPath } from '@shared/clipboardFiles.js';
+import { clipboardFilePaths, firstClipboardMediaPath, macFilenamesPaths } from '@shared/clipboardFiles.js';
 import type { ClipboardImageSource } from '@shared/clipboardImages.js';
 import { injectWebBridgeRuntime } from '@shared/webBridge.js';
 import { IPC } from '@shared/ipc.js';
@@ -1128,9 +1128,14 @@ function registerHandlers(): void {
       const path = read('FileNameW').replace(/\0+$/, '');
       return path ? [path] : [];
     }
-    const lists = process.platform === 'darwin'
-      ? [read('public.file-url')]
-      : [read('text/uri-list'), read('x-special/gnome-copied-files')];
+    if (process.platform === 'darwin') {
+      // Finder's public.file-url is a file reference URL with no path in it
+      // (clipboardFiles.ts); the paths are in NSFilenamesPboardType. Without
+      // it, a copied file pasted as a picture of its icon.
+      const named = macFilenamesPaths(read('NSFilenamesPboardType'));
+      return named.length > 0 ? named : clipboardFilePaths(read('public.file-url'));
+    }
+    const lists = [read('text/uri-list'), read('x-special/gnome-copied-files')];
     return lists.map((list) => clipboardFilePaths(list)).find((paths) => paths.length > 0) ?? [];
   };
 
