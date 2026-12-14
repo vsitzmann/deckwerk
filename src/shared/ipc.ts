@@ -65,6 +65,7 @@ export const IPC = {
   rasterDone: 'raster:done',
   keynoteImport: 'keynote:import',
   pptxImport: 'pptx:import',
+  webExportImport: 'web-export:import',
   exportBundle: 'export:bundle',
   exportPdf: 'export:pdf',
   exportPdfReady: 'export:pdfReady',
@@ -488,7 +489,7 @@ export interface ImportReport {
   warnings: string[];
 }
 
-/** Outcome of importing a Keynote or PowerPoint presentation. */
+/** Outcome of importing a Keynote or PowerPoint presentation, or a DeckWerk web export. */
 export interface PresentationImportResult {
   dir: string;
   deck: Deck;
