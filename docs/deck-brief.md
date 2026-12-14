@@ -9,11 +9,11 @@ into editable slide objects. Don't read or edit `deck.json`.
 ## 1. Look at the slides around yours
 
     slide-agent render . --slide 8,9,10 --output /tmp/ctx     # PNGs
-    slide-agent inspect . --html-body --slide 8,9,10          # their markup
+    slide-agent inspect . --html-body --slide 8-10            # same slides, as a range
+    slide-agent context .                                     # numbered as in the rail; activeSlideId is "this slide"
 
-Slides are numbered as in the editor's rail. Match the neighbours' fonts,
-colours, margins and title position; `theme.css` holds the deck's styles.
-`slide-agent comments . --unresolved` shows requests people left on slides.
+Match the neighbours' fonts, colours, margins and title position; `theme.css` holds the
+deck's styles. `slide-agent comments . --unresolved` shows requests people left on slides.
 Hosted decks have a chat too: `slide-agent chat .`, `say . "text"`, `chat . --wait`.
 
 ## Themes
@@ -43,16 +43,14 @@ Create `drafts/slide.html` — not in `edit/`, which the editor watches:
     </section>
     </body></html>
 
-Use any HTML and CSS: flex/grid, `<img>`, `object-fit`, `border-radius`,
-`clip-path`, gradients, SVG. Put images in `assets/` (or run
-`slide-agent asset import . <file>`) and refer to them as `assets/<name>`.
+Use any HTML and CSS: flex/grid, `<img>`, `object-fit`, `border-radius`, `clip-path`, gradients, SVG.
+Maths is `$…$` / `$$…$$` (KaTeX); write `<` in it as `&lt;` or `\lt`: a bare `y_{<k}` starts a tag and cuts the text off.
+Put images in `assets/` (or run `slide-agent asset import . <file>`) and refer to them as `assets/<name>`.
 Iterate in a browser, e.g. `chromium --headless --screenshot=/tmp/s.png
 --window-size=1920,1080 drafts/slide.html`. Nothing here involves DeckWerk.
 
-For something that needs JavaScript (a live chart, a demo), write it as its own
-self-contained page, then `slide-agent web add . chart.html --size 1680x620` and
-paste the `<div data-element="web" …>` it prints beside a normal title. No network
-while presenting. If a script lays the page out after load, call `deckwerk.ready(promise)` so the deck waits for it.
+For something that needs JavaScript (a live chart, a demo), write it as its own self-contained page, then `slide-agent web add . chart.html --size 1680x620` and paste the `<div data-element="web" …>` it prints beside a normal title. No network while presenting; if a script lays the page out after load, call `deckwerk.ready(promise)` so the deck waits for it.
+**Morph & builds:** pair objects across consecutive `<section>`s with `data-morph="<id>"` (same type, unique per slide) and `data-morph-from-previous="true"` (optional `data-morph-duration="800"`) on the second `<section>` (paired math with different TeX morphs glyph by glyph). Within a slide, use `data-build="click"|"afterPrev"|"withPrev"|"afterPrev+300"`, optional `data-build-effect="dissolve"|"blur"|"pop"|"draw"`, `data-build-duration`, `data-build-order="2"`, emphasis (`data-pulse`/`data-jiggle`/`data-pop`), equation terms (`\step{1}{…}` + `data-term-build="click"`), code lines (`data-build-lines="each; highlight:3-5; dim:7"`), or `<script type="application/deckwerk-timeline">` (`slide-agent capabilities morph builds equation-builds`).
 
 ## 3. Put it in the deck
 
@@ -63,8 +61,8 @@ while presenting. If a script lays the page out after load, call `deckwerk.ready
 The first apply stamps `data-slide-id` into your file; applying it again
 replaces that slide, so start each *new* slide from a fresh file. To **replace an existing slide** with your page, copy
 its id (from `inspect --html-body`) onto your `<section>` before applying.
-To delete or reorder slides, `slide-agent inspect . --html --slide 8,9 >
-edit/work.html`, then remove or reorder the `<section>`s there and save.
+To delete or reorder slides, `slide-agent inspect . --html --slide 8,9 > edit/work.html`, then remove or reorder the `<section>`s there and save (reordering only trades the exported slides' places; a new section lands after the previous section's slide).
+A section carries `data-skipped`, `<aside class="notes">` and, when needed, its timeline as JSON in `<script type="application/deckwerk-timeline">` (`data-build-order="2"` makes an appearance the 2nd build), so a copy without `data-slide-id` keeps them.
 
 Check `changes` in apply's output: a `deleted` entry you did not intend
 means stop and undo in the editor; on a hosted deck, `slide-agent history . --deleted` lists who deleted what, in full.

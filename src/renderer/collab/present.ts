@@ -1,3 +1,4 @@
+import { bindEditorPresentationNavigation } from '../editor/editorPresentationNavigation.js';
 import '../player/player.css';
 import '../player/type.css';
 import '../appChrome.css';
@@ -20,11 +21,15 @@ import { PlayerPaintReadiness } from './playerReadiness.js';
 import { createPresentationBus, type PresentationRole } from './presentationBus.js';
 import { mediaVariantsSnapshot, pinMediaVariant, setMediaVariants } from './mediaVariants.js';
 import { trackVideoLoading } from '../player/videoLoadingProgress.js';
-import { VideoBlobCache } from '../player/videoBlobCache.js';
+import { MediaBlobCache } from '../player/mediaBlobCache.js';
+import { fetchAfterOfflineCopy } from './offlineCopy.js';
 import { eventOnInteractiveWeb, slideLinkFromEvent } from '../player/links.js';
 import { selectionPreventsAdvance } from '../player/presentationPointer.js';
 import type { PresenceState, RemoteCommand, RemoteState } from '@shared/collab.js';
 import { bindSwipe, PresenterRemotes } from './remoteControl.js';
+import { SERVER_TUTORIAL_DECK_ID } from '@shared/tutorial.js';
+import { mountTutorialBar } from './tutorialBar.js';
+import { createLaserPointer } from '../player/laserPointer.js';
 
 /**
  * The collab presentation page, in either of its two roles.
@@ -67,12 +72,14 @@ function hint(): HTMLElement {
   return node;
 }
 
-function goFullscreen(): void {
-  if (embedded || document.fullscreenElement) return;
+function goFullscreen(automatic = false): void {
+  if (automatic && windowed) return;
+  if (embedded || tutorialViewer || document.fullscreenElement) return;
   document.documentElement.requestFullscreen().then(() => {
     awaitingFullscreenGesture = false;
     hint().remove();
   }, () => {
+    if (windowed) return;
     awaitingFullscreenGesture = true;
     hint();
   });
@@ -88,7 +95,10 @@ function consumeFullscreenGesture(): boolean {
 }
 
 window.addEventListener('keydown', (event) => {
-  if (event.key === 'f' || event.key === 'F') goFullscreen();
+  if (event.key === 'f' || event.key === 'F') {
+    if (document.fullscreenElement) void document.exitFullscreen();
+    else goFullscreen();
+  }
 }, true);
 
 const params = new URLSearchParams(location.search);
@@ -97,20 +107,40 @@ if (!deckId) {
   document.body.textContent = 'Missing ?deck= parameter.';
   throw new Error('missing deck');
 }
-const startSlide = Math.max(0, Number(params.get('slide') ?? '1') - 1);
+/**
+ * `slide` is a 1-based number, or a slide's id — the form a link into the
+ * tutorial takes (FEATURES.md), since ids survive slides being added. An id
+ * is resolved once the deck arrives (`applyDeck`).
+ */
+const slideParam = params.get('slide') ?? '1';
+const slideIdParam = /^\d+$/.test(slideParam) ? null : slideParam;
+const startSlide = slideIdParam ? 0 : Math.max(0, Number(slideParam) - 1);
 /**
  * Inclusive last slide, 1-based in the URL like `slide`. Present honours a
  * multi-slide rail selection: advancing past the end ends the show rather than
  * spilling into the rest of the deck.
  */
 const endParam = params.get('endSlide');
-const range: PresentationRange | null = endParam !== null && Number.isFinite(Number(endParam))
+let range: PresentationRange | null = endParam !== null && Number.isFinite(Number(endParam))
   ? { start: startSlide, end: Math.max(startSlide, Number(endParam) - 1) }
   : null;
 const agentViewer = params.get('agent') === '1';
+const windowed = params.get('mode') === 'windowed';
+/**
+ * The deck server's shared tutorial, which nobody may edit: it reaches this
+ * page because the editor shell sends every view-only visitor here. It is
+ * read rather than projected, so it stays out of fullscreen, Escape goes back
+ * to the presentations, and a bar offers a copy of one's own to try it in.
+ */
+const tutorialViewer = deckId === SERVER_TUTORIAL_DECK_ID && !agentViewer;
 // Embedded: the editor tab mounted us in an iframe it already fullscreened, so
 // fullscreen is somebody else's job and exiting means telling the parent.
 const embedded = params.get('embed') === '1' && window.parent !== window;
+const editorWindow = embedded ? window.parent : null;
+// In windowed mode the iframe lives in a popup whose opener is the editor tab.
+const editorTab: Window | null = embedded
+  ? ((window.parent.opener && window.parent.opener !== window ? window.parent.opener : window.parent) as Window)
+  : null;
 
 let role: PresentationRole = params.get('role') === 'speaker' ? 'speaker' : 'audience';
 
@@ -120,16 +150,47 @@ let role: PresentationRole = params.get('role') === 'speaker' ? 'speaker' : 'aud
 const bus = agentViewer ? null : createPresentationBus(deckId);
 
 /**
- * The talk's clips, downloaded once and played from memory. Safari keeps no
- * media bytes from one <video> to the next, so without this every visit to a
- * slide fetched its clips again (videoBlobCache.ts). Page-owned rather than
- * Player-owned, so a role swap hands the audience over with its clips. An
- * agent viewer takes screenshots, not a talk, and streams as before.
+ * The talk's clips and pictures, downloaded once and shown from memory.
+ * Safari keeps no media bytes from one <video> to the next, so without this
+ * every visit to a slide fetched its clips again; and a picture shown from
+ * the network is one the next reshow asks the server about again
+ * (mediaBlobCache.ts). Page-owned rather than Player-owned, so a role swap
+ * hands the audience over with its media. An agent viewer takes
+ * screenshots, not a talk, and streams as before.
  */
-const videoBlobs = agentViewer ? undefined : new VideoBlobCache();
+const mediaBlobs = agentViewer ? undefined : new MediaBlobCache({
+  borrow: borrowFromEditor(),
+  // A file the editor's offline copy is downloading is waited for and then
+  // read from that copy (the service worker answers), not fetched again.
+  ...(editorTab ? { fetch: fetchAfterOfflineCopy(() => editorTab) } : {}),
+});
+
+declare global {
+  interface Window {
+    /** Whether this presentation holds its whole talk in memory (see `mediaBlobs`). */
+    deckwerkPresentationMemory?: { holdsAll(): boolean };
+  }
+}
+// Read by whoever needs to know the talk can go on without the server (the
+// media budget suite cuts the link once it is true).
+if (mediaBlobs) window.deckwerkPresentationMemory = { holdsAll: () => mediaBlobs.holdsAll() };
+
+/**
+ * The editor tab that embeds this presentation may already hold the talk's
+ * clips in memory (editorVideoMemory.ts, in Safari): its `blob:` URLs are this
+ * origin's too, so the presentation plays those rather than downloading the
+ * clips a second time.
+ */
+function borrowFromEditor(): ((url: string) => string | undefined) | undefined {
+  if (!editorTab) return undefined;
+  // Both pages build a clip's URL the same way (pinMediaVariant).
+  return (url) => editorTab.deckwerkVideoMemory?.objectUrl(url);
+}
 
 const stageHost = document.getElementById('stage')!;
 const speakerHost = document.getElementById('speaker')!;
+/** Speaker View's laser pointer, over this surface's slide while it is the audience. */
+const laser = createLaserPointer(() => stageHost.querySelector<HTMLElement>(':scope > .stage'));
 
 let deck: Deck | null = null;
 let themeCss = '';
@@ -166,11 +227,25 @@ function announceExit(): void {
   bus?.post({ kind: 'bye' });
 }
 
+/**
+ * Tell the editor tab which slide is showing, so ending the show — by any
+ * route, Escape out of fullscreen included — lands the editor there.
+ */
+function reportShownSlide(): void {
+  if (!editorWindow) return;
+  const slideId = deck?.slides[lastState.cursor.slide]?.id;
+  if (slideId) editorWindow?.postMessage({ type: 'present-at', slideId }, location.origin);
+}
+
 function exitPresentation(): void {
+  if (tutorialViewer && !embedded) {
+    location.href = '/';
+    return;
+  }
   remotes?.endAll();
   announceExit();
   bus?.close();
-  if (embedded) window.parent.postMessage({ type: 'present-exit' }, location.origin);
+  if (editorWindow) editorWindow.postMessage({ type: 'present-exit' }, location.origin);
   else window.close();
 }
 
@@ -209,6 +284,7 @@ function publishState(cursor: Cursor, steps: number): void {
   };
   bus?.post({ kind: 'state', state: lastState });
   remotes?.publish();
+  reportShownSlide();
 }
 
 function advance(): void {
@@ -261,7 +337,7 @@ function mountAudience(): void {
     container: stageHost,
     resolveSrc,
     onCursor: publishState,
-    videoBlobs,
+    mediaBlobs,
   });
   // Opening on a slide's first step plays what runs on arriving there, as
   // starting the show does; opening mid-slide resolves to that step.
@@ -280,18 +356,21 @@ function mountAudience(): void {
     onNext: advance,
     onPrev: retreat,
     onHome: () => player?.goToSlide(range?.start ?? 0, { play: true }),
+    // Through runCommand, as the speaker's Blank is, so the laser goes dark too.
+    onBlank: () => runCommand({ type: 'toggleBlank' }),
   });
-  goFullscreen();
+  goFullscreen(true);
   window.focus();
 }
 
 function unmountAudience(): void {
+  laser.show(null);
   unbindAudienceKeys?.();
   unbindAudienceKeys = null;
   player?.destroy();
   player = null;
   // Speaker View plays nothing: keep what is in memory, fetch nothing more.
-  videoBlobs?.want([]);
+  mediaBlobs?.want([]);
   stageHost.replaceChildren();
   stageHost.hidden = true;
 }
@@ -328,6 +407,13 @@ function mountSpeaker(): void {
     host: speakerHost,
     resolveSrc,
     onCommand: sendCommand,
+    onNotesChange: (slideId, notes) => {
+      if (!deck) return;
+      const slides = deck.slides.map((slide) => slide.id === slideId ? { ...slide, notes } : slide);
+      const nextDeck = { ...deck, slides };
+      bridge.localEdit(deck, nextDeck, 'Edit speaker notes');
+      applyDeck(nextDeck, null, 'session');
+    },
     // The browser cannot place a window on a display, so this swaps which
     // surface plays which role instead of moving either of them.
     swapLabel: 'Switch views',
@@ -337,7 +423,7 @@ function mountSpeaker(): void {
   if (themeCss) speaker.setTheme(themeCss);
   if (deck) speaker.setDeck(deck);
   speaker.setState(lastState);
-  unbindSpeakerKeys = bindSpeakerKeys(window, sendCommand);
+  unbindSpeakerKeys = bindSpeakerKeys(window, sendCommand, speaker);
   retitle();
   // Announce, so an audience surface that is already running answers with the
   // deck and the live cursor rather than leaving this one blank until the next
@@ -388,6 +474,10 @@ function applyDeck(nextDeck: Deck, nextThemeCss: string | null, source: 'seed' |
     speaker?.setTheme(nextThemeCss);
   }
   if (first) {
+    if (slideIdParam) {
+      const index = nextDeck.slides.findIndex((slide) => slide.id === slideIdParam);
+      if (index >= 0) openAt = { slide: index, step: 0 };
+    }
     // Which source got the deck on screen first. Worth having in the DOM: it is
     // the difference between painting immediately and waiting out a WebSocket
     // handshake, and it is otherwise invisible once the slide is up.
@@ -431,6 +521,7 @@ bus?.subscribe((message) => {
     lastState = message.state;
     speaker?.setState(message.state);
     remotes?.publish();
+    reportShownSlide();
     return;
   }
   if (message.kind === 'swap') {
@@ -447,7 +538,7 @@ bus?.subscribe((message) => {
     // The other surface is gone; the show is over here too. Do not answer with
     // a farewell of our own — that is what would ping-pong the pair shut.
     announcedExit = true;
-    if (embedded) window.parent.postMessage({ type: 'present-exit' }, location.origin);
+    if (editorWindow) editorWindow.postMessage({ type: 'present-exit' }, location.origin);
     else window.close();
     return;
   }
@@ -455,11 +546,13 @@ bus?.subscribe((message) => {
   if (role !== 'audience' || !player) return;
   const command = message.command;
   if (command.type === 'goTo') runCommand(command);
-  else if (command.type === 'next' || command.type === 'prev' || command.type === 'toggleBlank') {
+  else if (command.type === 'next' || command.type === 'prev' || command.type === 'toggleBlank' || command.type === 'resetTimer') {
     runCommand({ type: command.type });
   } else if (command.type === 'exit') {
-    if (embedded) window.parent.postMessage({ type: 'present-exit' }, location.origin);
+    if (editorWindow) editorWindow.postMessage({ type: 'present-exit' }, location.origin);
     else window.close();
+  } else if (command.type === 'laser') {
+    laser.show(player.isBlanked() ? null : command.at);
   } else if (command.type === 'swapDisplays') {
     // The audience decides the exchange so there is one authority for the
     // cursor; the speaker takes over from exactly where this surface was.
@@ -477,8 +570,16 @@ function runCommand(command: RemoteCommand): void {
   }
   if (command.type === 'next') advance();
   else if (command.type === 'prev') retreat();
-  else if (command.type === 'toggleBlank') player.toggleBlank();
-  else {
+  else if (command.type === 'toggleBlank') {
+    // A blanked screen shows nothing, the laser included.
+    if (player.toggleBlank()) laser.show(null);
+  } else if (command.type === 'resetTimer') {
+    // The audience owns the clocks as it owns the cursor; a swap hands the new start over.
+    startedAt = Date.now();
+    slideStartedAt = startedAt;
+    timedSlide = player.getCursor().slide;
+    publishState(player.getCursor(), lastState.steps);
+  } else {
     player.goToSlide(range
       ? Math.min(Math.max(command.slide, range.start), range.end)
       : command.slide, { play: true });
@@ -529,6 +630,7 @@ function remoteButton(className: string): HTMLButtonElement {
  */
 const launcher = remotes ? remoteButton('remote-launcher') : null;
 if (launcher) document.body.append(launcher);
+if (tutorialViewer && !embedded) mountTutorialBar(document.body);
 let launcherTimer = 0;
 window.addEventListener('pointermove', (event) => {
   if (!launcher || role !== 'audience' || event.pointerType === 'touch') return;
@@ -586,6 +688,13 @@ if (!agentViewer && matchMedia('(pointer: coarse)').matches) {
   document.body.append(end);
 }
 
+bindEditorPresentationNavigation((index) => {
+  if (!player) return;
+  // An explicit jump outside a selected-slide range resumes the full deck.
+  if (range && (index < range.start || index > range.end)) range = null;
+  player.goToSlide(index, { play: true });
+});
+
 /* --- transports ------------------------------------------------------------ */
 
 /**
@@ -594,9 +703,9 @@ if (!agentViewer && matchMedia('(pointer: coarse)').matches) {
  * welcome costs about a second, and that second was spent showing black.
  * The socket still connects, and its welcome remains authoritative.
  */
-if (embedded) {
+if (editorWindow) {
   window.addEventListener('message', (event: MessageEvent) => {
-    if (event.origin !== location.origin) return;
+    if (event.origin !== location.origin || (event.source !== editorWindow && event.source !== editorTab)) return;
     const data = event.data as {
       type?: string; deck?: unknown; themeCss?: string; mediaVariants?: Record<string, string>; hostClientId?: string;
     } | null;
@@ -607,7 +716,7 @@ if (embedded) {
     applyDeck(data.deck as Deck, data.themeCss ?? null, 'seed');
     retitle();
   });
-  window.parent.postMessage({ type: 'present-hello' }, location.origin);
+  editorWindow.postMessage({ type: 'present-hello' }, location.origin);
 }
 
 // A dead server must never mean an unexplained blank page. With a deck on

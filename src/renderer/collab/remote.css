@@ -84,6 +84,12 @@
 @media (max-width: 700px), (max-height: 500px) {
   .remote-view .current-panel .panel-heading h2 { display: none; }
   .remote-view .panel-heading { justify-content: flex-start; }
+  .remote-view .notes-panel .panel-heading { justify-content: space-between; }
+  /* The phone layouts keep the next slide beside the clocks: no drag bars, and the preview fills its width. */
+  .remote-view .speaker-bar { display: none; }
+  .remote-view .speaker-next-frame { container-type: normal; }
+  .remote-view .speaker-next-frame .preview { width: 100%; }
+  .remote-view .timers { margin-bottom: 0; }
 }
 
 /* A phone upright: the slide, then the next one beside the clocks, then the notes. */
@@ -96,7 +102,7 @@
   .remote-view .next-panel { grid-template-rows: 22px auto; }
   .remote-view .timers { gap: 8px; }
   .remote-view .notes-panel { grid-column: 1 / -1; grid-template-rows: 22px minmax(0, 1fr); }
-  .remote-view .speaker-notes { font-size: 16px; }
+  .remote-view .speaker-notes { font-size: calc(16px * var(--speaker-notes-scale, 1)); }
   .remote-view .presentation-clock strong { font-size: 30px; }
   .remote-view .slide-clock strong { font-size: 22px; }
   .remote-view .wall-clock strong { font-size: 18px; }
@@ -117,7 +123,7 @@
   .remote-view .timers { gap: 6px; justify-content: flex-start; }
   .remote-view .wall-clock { display: none; }
   .remote-view .notes-panel { grid-column: 1 / -1; grid-template-rows: 22px minmax(0, 1fr); }
-  .remote-view .speaker-notes { font-size: 15px; }
+  .remote-view .speaker-notes { font-size: calc(15px * var(--speaker-notes-scale, 1)); }
   .remote-view .presentation-clock strong { font-size: 26px; }
   .remote-view .slide-clock strong { font-size: 18px; }
   .remote-view .speaker-view footer { padding-top: 8px; }

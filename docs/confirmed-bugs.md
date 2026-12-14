@@ -235,7 +235,7 @@ For an html element without `sandboxed`, renderBody does a bare `div.innerHTML =
 
 **Repro.** renderElement({type:'html', html:'<img src="assets/logo.png">'} /* sandboxed unset */, { resolveSrc: s => `/decks/test/${s}` }) leaves the img src as 'assets/logo.png' instead of '/decks/test/assets/logo.png' (render.ts 'html' case, else branch). In-app: such an element (agent-authored, hand-edited deck JSON, or a legacy pre-sandbox deck) shows a broken image in canvas, Present and PDF while the standalone web export renders it; el.css url() references are dropped entirely in that branch.
 
-### A PDF used as an image element is blank in the exported PDF — partially fixed
+### A PDF used as an image element is blank in the exported PDF — fixed
 
 `src/renderer/player/render.ts:476` · severity low
 
@@ -243,11 +243,15 @@ An image element whose src ends in .pdf is rendered as an <embed type="applicati
 
 **Repro.** In the browser collab client (Chrome), add an image element whose src ends in .pdf (rendered as <embed type="application/pdf"> at src/renderer/player/render.ts:475). It displays on the slide; opening the print tab (src/renderer/collab/print.ts -> window.print()) produces a page with that region blank, since buildPrintPages reuses the same embed and waitForPdfPage (src/renderer/print/readiness.ts) settles only img/video. Same code path for Electron Export to PDF (createPdfWindow + printToPDF, src/main/index.ts:1097).
 
-**Still open.** The readiness gap is closed (the print path now waits on
-`<embed>`), but a PDF used as an image still cannot paint into printed
-output: Chromium does not print plugin-rendered content, and rasterising the
-page ourselves would mean taking on a PDF rendering dependency. That is a
-deliberate choice to make rather than something to slip in with a bug fix.
+**Fixed** by taking on that dependency. The readiness gap was closed first
+(the print path waited on `<embed>`), but Chromium does not print
+plugin-rendered content. The desktop app, Present, Speaker View and print
+now draw a PDF's first page with pdf.js into an ordinary `<img>`
+(`src/renderer/player/pdfPages.ts`), and print readiness waits for that
+drawing (`whenPdfPageDrawn`). The embedded viewer was also why every PDF on a
+slide could go black after a drop. `test/pdfPageDesktopBrowser.test.ts`
+exports a deck and finds the page in the printed file. The standalone web
+export still embeds the viewer, so printing from it is still blank.
 
 
 ## Pasted markup (fuzzed, 2026-08-31)

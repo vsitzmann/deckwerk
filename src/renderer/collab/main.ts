@@ -1,14 +1,21 @@
+import { jumpToEditorPresentation } from '../editor/editorPresentationNavigation.js';
+import { applyEditorPreferences } from '../editorPreferences.js';
+import { slideNumberLabel, slideProgressLabel } from '@shared/slideNumbering.js';
+import { createPresentationButton } from '../editor/presentationButton.js';
 import '../player/player.css';
 import '../appChrome.css';
 import '../editor/editor.css';
 import './collab.css';
 import '../lightTheme.css';
 import { applyUiTheme } from '../uiTheme.js';
+import { applyUiScale } from '../uiScale.js';
 import { emptyDeck } from '@shared/deck.js';
 import { setIdSuffix } from '@shared/geometry.js';
 import { CANVAS_NOTICE_EVENT, EditorCanvas } from '../editor/canvas.js';
 import { SpeakerNotesDrawer } from '../editor/speakerNotesDrawer.js';
+import { CanvasRulers } from '../editor/rulers.js';
 import { createDeckWerkButton } from '../editor/aboutDialog.js';
+import { showSearchDialog } from '../editor/searchDialog.js';
 import { setCommentAuthor, setCommentLinks } from '../editor/comments.js';
 import { findComment } from '@shared/comments.js';
 import { CssEditor } from '../editor/cssEditor.js';
@@ -19,16 +26,21 @@ import {
 } from '../editor/exportPicker.js';
 import { showPdfExportDialog } from '../editor/pdfExportDialog.js';
 import { HistoryPanel } from '../editor/historyPanel.js';
+import { LightTable } from '../editor/lightTable.js';
+import { MediaPanel, installMediaDrop } from '../editor/mediaPanel.js';
+import { createHistoryButton, createMediaButton, popoverPanelHost } from '../editor/toolbarPanels.js';
+import { ObjectList } from '../editor/objectList.js';
 import {
+  createPenButton,
   createShapeInsertPicker,
   createTableInsertPicker,
   insertText,
 } from '../editor/elementCreation.js';
+import { insertCode } from '../editor/codeInspector.js';
 import { Inspector } from '../editor/inspector.js';
 import {
   barButton,
-  barIconButton,
-  TEXT_ICON,
+  createTextInsertPicker,
   bindEditorKeys,
   createClipboardActions,
   makeContextActions,
@@ -37,12 +49,28 @@ import {
 } from '../editor/shellWiring.js';
 import { SlideRail } from '../editor/slideRail.js';
 import { EditorStore } from '../editor/store.js';
+import { readRememberedSlide, rememberSlide } from './rememberedSlide.js';
 import { createThemePanel } from '../editor/themePanel.js';
+import { BuildPreview } from '../editor/buildPreview.js';
 import { TimelinePanel } from '../editor/timelinePanel.js';
 import { CollabBridge } from './collabBridge.js';
 import { createConnectionNotice } from './connectionNotice.js';
 import { createDeckOnServer, folderOf, importKeynoteToServer, importPowerPointToServer, showDeckPicker, showShareDialog } from './deckPicker.js';
 import { downloadOriginalAsset, installNetApi } from './netApi.js';
+import { installWindowApiPosterProvider } from '../player/previewPosterProvider.js';
+import { installEditorVideoMemory } from './editorVideoMemory.js';
+import { OfflineCopy } from './offlineCopy.js';
+import { KEPT_HEADER } from './offlineShared.js';
+import { offlineWorker, registerOfflineShell } from './offlineShell.js';
+import {
+  isMediaPending,
+  mediaVariantsSnapshot,
+  pendingMediaSnapshot,
+  setMediaVariants,
+  setPendingMedia,
+} from './mediaVariants.js';
+import { gatedLoadsPending } from '../player/mediaLoadGate.js';
+import { mediaStackReusesBytes } from '../player/videoMemory.js';
 import { PresenceOverlay } from './presenceOverlay.js';
 import { PresenceBar, isAgentPeer } from './presenceBar.js';
 import { ChatPanel } from './chatPanel.js';
@@ -53,8 +81,8 @@ import { createDeckNameField, type DeckNameField } from './deckNameField.js';
 import { AgentPanel } from '../editor/agentPanel.js';
 import { agentConnectPrompt } from './agentPrompt.js';
 import { RemoteReceiver } from './remoteControl.js';
-import { isPhone, rememberShell, shellUrl, wantsMobileShell } from './mobileShell.js';
-import { startPresenting } from './presentOverlay.js';
+import { fitViewportToDevice, isPhone, rememberShell, shellUrl, wantsMobileShell } from './mobileShell.js';
+import { isPresenting, startPresenting } from './presentOverlay.js';
 import { rangeForSlideSelection } from '@shared/presentationRange.js';
 import { setRenderInvariantChecks } from '../editor/renderInvariants.js';
 import { setSelectionInvariantChecks } from '../editor/selectionInvariants.js';
@@ -63,8 +91,14 @@ import { trackVideoLoading } from '../player/videoLoadingProgress.js';
 import { DelayedOperationProgress } from '../editor/operationProgress.js';
 import { DesignWorkspace } from '../editor/designWorkspace.js';
 import { installResponsiveToolbar } from '../editor/responsiveToolbar.js';
+import { setSlideColorSource } from '../editor/colorPicker.js';
+import { slideColors } from '@shared/slideColors.js';
+import { askAgentPrompt, type ServerTutorialInfo } from '@shared/tutorial.js';
+import { openServerTutorial, tutorialUrl } from './tutorialBar.js';
 
 applyUiTheme();
+applyUiScale();
+applyEditorPreferences();
 
 /**
  * Browser collaboration shell: the same canvas, rail, inspector, theme
@@ -151,19 +185,51 @@ interface ServerConfig {
    * the admin, and is what renaming takes).
    */
   access?: null | { user: string; name: string; admin: boolean; deckRole?: 'owner' | 'edit' | 'view' | null };
+  /** The server's shared tutorial; absent on servers without one and on older servers. */
+  tutorial?: ServerTutorialInfo | null;
 }
+
+const CONFIG_TIMEOUT_MS = 5_000;
+/** The server did not answer for the config: the deck opens from the offline copy without waiting for the socket. */
+let serverUnanswered = false;
 
 let serverConfig: ServerConfig = { hosted: false, deckId: null, urls: [], agentPanel: null, access: null };
 
 async function fetchServerConfig(deck?: string | null): Promise<ServerConfig> {
+  const remembered = `deckwerk-config:${deck ?? ''}`;
   try {
-    const response = await fetch(deck ? `/api/config?deck=${encodeURIComponent(deck)}` : '/api/config');
-    if (response.ok) return await response.json() as ServerConfig;
+    // A server behind a dropped route never answers: the editor must still
+    // connect (and fail), so that it can open its offline copy.
+    const response = await fetch(deck ? `/api/config?deck=${encodeURIComponent(deck)}` : '/api/config', {
+      signal: AbortSignal.timeout(CONFIG_TIMEOUT_MS),
+    });
+    if (response.ok) {
+      const config = await response.json() as ServerConfig;
+      // The service worker's kept answer: the server did not answer it.
+      if (response.headers.get(KEPT_HEADER)) {
+        serverUnanswered = true;
+        return config;
+      }
+      try {
+        localStorage.setItem(remembered, JSON.stringify(config));
+      } catch {
+        // Storage refused: the next offline open asks as a stranger would.
+      }
+      return config;
+    }
     // Refused for this deck (no access): the server-wide answer still says
     // what kind of server this is; the socket will say the rest.
     if (deck) return await fetchServerConfig(null);
   } catch {
-    // Older server without /api/config; behave like the multi-deck server.
+    // No server (the offline copy opens with what it said last time), or an
+    // older one without /api/config: behave like the multi-deck server.
+    serverUnanswered = true;
+    try {
+      const last = localStorage.getItem(remembered);
+      if (last) return JSON.parse(last) as ServerConfig;
+    } catch {
+      // Nothing remembered.
+    }
   }
   return { hosted: false, deckId: null, urls: [], agentPanel: null, access: null };
 }
@@ -176,7 +242,8 @@ if (deckId && wantsMobileShell()) {
   location.replace(shellUrl('mobile'));
   throw new Error('a phone — opening the phone client');
 }
-const initialView = decodeEditorView(new URLSearchParams(location.search).get('view'));
+const initialView = decodeEditorView(new URLSearchParams(location.search).get('view'))
+  ?? readRememberedSlide(deckId);
 let initialViewPending = initialView !== null;
 
 const PRESENT_NEEDS_SERVER = 'Presenting needs the server — waiting to reconnect.';
@@ -206,6 +273,8 @@ async function runOperation<T>(message: string, action: () => Promise<T>): Promi
 }
 
 if (!deckId) {
+  // Only the deck list shows, and on a phone it lays out for the phone.
+  if (isPhone() || wantsMobileShell()) fitViewportToDevice();
   el('status').textContent = 'Connecting…';
   void fetchServerConfig().then((config) => {
     if (config.hosted && config.deckId) {
@@ -222,6 +291,8 @@ if (!deckId) {
       dismissable: false,
       onStatus: (text) => { el('status').textContent = text; },
       access: config.access ?? null,
+      // The phone client's "All presentations" opens the list in its deck's folder.
+      folder: new URLSearchParams(location.search).get('folder') ?? undefined,
     });
   });
   throw new Error('no deck selected — showing picker');
@@ -230,8 +301,17 @@ if (!deckId) {
 /* --- boot ----------------------------------------------------------------- */
 
 installNetApi({ deckId, saveTheme: (css) => bridge.sendTheme(css) });
+// Thumbnails get server-cut stills instead of loading the clips they show.
+installWindowApiPosterProvider();
+// Safari re-downloads a clip for every element that opens it: the canvas
+// reads clips from memory there (editorVideoMemory.ts).
+const videoMemory = installEditorVideoMemory(deckId);
 
 const store = new EditorStore(emptyDeck('Connecting…'));
+/** The offline copy (offlineCopy.ts), once the deck is open; null where none can be kept. */
+let offline: OfflineCopy | null = null;
+// The colour picker offers the colours already on the slide being edited.
+setSlideColorSource(() => slideColors(store.slide));
 // Development builds verify after every in-place patch that the canvas DOM
 // still matches a fresh render of the deck, and report any property the two
 // paths disagree about. See renderInvariants.ts. The test builds turn it on
@@ -258,11 +338,35 @@ new SpeakerNotesDrawer(el('canvas'), store, {
   onInsetChange: (px) => canvas.setBottomInset(px),
   onStatus: setStatusMessage,
 });
+// The toggle only: Cmd/Ctrl+R, the desktop app's shortcut, is the browser's
+// reload here, and a page that swallowed it would surprise more than help.
+new CanvasRulers(el('canvas'), canvas, store);
+new LightTable(el('canvas'), canvas, store);
 const inspector = new Inspector(el('inspector'), store);
-new TimelinePanel(el('timeline'), store);
-new HistoryPanel(el('history'), store);
+// Pointing at a build lights up its object on the slide, and pointing at an
+// object lights up its builds.
+const buildPanel = new TimelinePanel(
+  el('timeline'), store, new BuildPreview(canvas, store), (ids) => canvas.setBuildHighlight(ids),
+);
+canvas.onBuildHover = (id) => buildPanel.highlightBuildsOf(id);
+// History opens beside the deck name and Media from the Insert bar, as in the
+// desktop app (toolbarPanels.ts).
+const historyHost = popoverPanelHost('history');
+new HistoryPanel(historyHost, store);
+const mediaHost = popoverPanelHost('media');
+const mediaPanel = new MediaPanel(mediaHost, store, {
+  setStatusMessage,
+  beginOperation: (message) => operationProgress.begin(message),
+});
+installMediaDrop(el('canvas'), store, mediaPanel);
 const rail = new SlideRail(el('rail'), store);
 rail.onStatus = setStatusMessage;
+const objectsDrawer = document.createElement('div');
+objectsDrawer.id = 'objects';
+objectsDrawer.className = 'objects-drawer';
+const objectList = new ObjectList(objectsDrawer, store);
+objectList.toggle.classList.add('objects-toggle');
+el('canvas').append(objectList.toggle, objectsDrawer);
 // The CSS buffer backs the Theme panel and live theme sync. Like the desktop
 // app it has no sidebar tab of its own — theme.css is edited on disk or
 // through theme adoption, not in this UI.
@@ -275,7 +379,143 @@ const cssEditor = new CssEditor(cssHost);
 cssEditor.onChange = () => {
   canvas.refitAutoText();
   inspector.noteThemeChanged();
+  offline?.deckChanged();
 };
+
+/* --- offline copy ------------------------------------------------------------ */
+
+/**
+ * Whether the editor is fetching what it shows, or presenting. The offline
+ * copy downloads only while it is not, so it never competes with the slide
+ * somebody is looking at.
+ */
+function editorFetching(): boolean {
+  if (isPresenting() || gatedLoadsPending() || videoMemory?.transferring()) return true;
+  for (const video of el('canvas').querySelectorAll('video')) {
+    if (video.networkState === HTMLMediaElement.NETWORK_LOADING && video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA) return true;
+  }
+  for (const image of el('canvas').querySelectorAll('img')) if (!image.complete) return true;
+  return false;
+}
+
+if (OfflineCopy.supported()) {
+  offline = new OfflineCopy({
+    deckId,
+    deck: () => store.get().deck,
+    slideIndex: () => store.get().slideIndex,
+    themeCss: () => cssEditor.getValue(),
+    mediaVariants: mediaVariantsSnapshot,
+    pendingMedia: pendingMediaSnapshot,
+    resolveSrc: (src) => window.api.assetUrl(src),
+    isPending: isMediaPending,
+    busy: editorFetching,
+    borrow: videoMemory ? (url) => videoMemory.objectUrl(url) : undefined,
+    rangeReuse: mediaStackReusesBytes(),
+    onChange: () => renderStatus(),
+    storage: navigator.storage,
+    worker: offlineWorker,
+  });
+  // The presentation this tab embeds, and the video memory, fetch through it
+  // (present.ts, editorVideoMemory.ts), so a file is never downloaded twice.
+  window.deckwerkOffline = offline;
+}
+
+// The worker took charge of this page: downloads read back through it can start.
+navigator.serviceWorker?.addEventListener('controllerchange', () => offline?.resume());
+
+// A snapshot due in a moment is written now if the page goes away: a deck
+// closed right after an edit still opens without the server as it was.
+window.addEventListener('pagehide', () => offline?.flushSnapshot());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') offline?.flushSnapshot();
+});
+
+let offlineStarted = false;
+/** 'pending' while the worker is being installed, 'retry' once an attempt failed. */
+let shellInstall: 'idle' | 'pending' | 'retry' | 'done' = 'idle';
+/** The deck is open: keep a copy of it, and install the worker that answers from it. */
+function startOffline(): void {
+  if (!offline || offlineStarted) return;
+  offlineStarted = true;
+  offline.start();
+  // A worker already controls this page (it loaded the page, perhaps without
+  // a server): the shell is there now, and registering again only updates it.
+  if (navigator.serviceWorker?.controller) offline.setShellReady(true);
+  installShell();
+}
+
+/**
+ * Install (or update) the worker. An attempt the connection cut short is
+ * tried again when the editor reconnects: without it, a deck opened just
+ * before the link dropped could never be presented offline that session.
+ */
+function installShell(): void {
+  if (!offline || shellInstall === 'pending' || shellInstall === 'done') return;
+  shellInstall = 'pending';
+  void registerOfflineShell(editorFetching).then((result) => {
+    shellInstall = result === 'failed' ? 'retry' : 'done';
+    if (result === 'failed') return;
+    if (result === 'ready' || !navigator.serviceWorker?.controller) offline?.setShellReady(result === 'ready');
+  });
+}
+
+/**
+ * Opened without a server: show the deck as it was last seen here. Edits
+ * made now are kept on screen and dropped when the server answers, exactly
+ * as edits made during any disconnection are (collabBridge.ts).
+ */
+const READ_ONLY_COPY = 'Read-only: editing comes back when the server answers, since changes made to this copy could not be saved.';
+
+/**
+ * The deck on screen is the copy kept in this browser: anything edited in it
+ * would be discarded when the server answers (the bridge drops unconfirmed
+ * edits on reconnect). So it is read-only until then: the store refuses
+ * every edit and says why, the canvas and the side panels take no input
+ * (`inert`), and the rail hides its edit buttons. The rail still moves
+ * between slides, and Present still works.
+ */
+function lockOfflineCopy(on: boolean): void {
+  store.setEditLock(on ? READ_ONLY_COPY : null);
+  el('canvas').inert = on;
+  el('side').inert = on;
+  if (on) document.documentElement.dataset.readOnlyCopy = 'true';
+  else delete document.documentElement.dataset.readOnlyCopy;
+  // The banner names what still works; say it again in the new terms.
+  if (connectionNotice.state() === 'disconnected') connectionNotice.showDisconnected();
+}
+store.onEditRefused = (reason) => {
+  if (!statusMessage.endsWith(reason)) setStatusMessage(reason);
+};
+
+/**
+ * A server that has not even accepted the connection by now is as good as
+ * gone for opening the deck: show the offline copy rather than "Connecting…"
+ * for as long as an unanswered handshake takes. At once without a network.
+ */
+const OFFLINE_OPEN_DELAY_MS = 4_000;
+setTimeout(() => {
+  if (!welcomed && !bridge.open) void openOfflineCopy();
+}, navigator.onLine === false ? 0 : OFFLINE_OPEN_DELAY_MS);
+
+async function openOfflineCopy(): Promise<void> {
+  if (!offline || welcomed || shownOffline) return;
+  const snapshot = await OfflineCopy.loadSnapshot(deckId!);
+  if (!snapshot || welcomed || shownOffline) return;
+  shownOffline = true;
+  setMediaVariants(snapshot.mediaVariants, true);
+  setPendingMedia(snapshot.pendingMedia);
+  store.load(snapshot.deck, `(offline) ${deckId}`, { keepView: true });
+  if (initialViewPending) {
+    restoreEditorView(store, initialView);
+    initialViewPending = false;
+  }
+  cssEditor.setValue(snapshot.themeCss);
+  themePanel.noteDeckOpened(snapshot.deck);
+  document.documentElement.dataset.offlineDeck = 'true';
+  lockOfflineCopy(true);
+  setStatusMessage(`Offline: showing the copy kept in this browser (${new Date(snapshot.savedAt).toLocaleString()}). ${READ_ONLY_COPY}`);
+  startOffline();
+}
 // The documented HTML-first surface and visible agent workspace share this
 // compiler and the live theme buffer.
 const presence = new PresenceOverlay(canvas, store);
@@ -284,7 +524,7 @@ const slideIndexOf = (slideId: string): number => store.get().deck.slides.findIn
 const presenceBar = new PresenceBar(
   (slideId) => {
     const index = slideIndexOf(slideId);
-    return index >= 0 ? `slide ${index + 1}` : null;
+    return index >= 0 ? `slide ${slideNumberLabel(store.get().deck.slides, index)}` : null;
   },
   (peer) => {
     const index = peer.activeSlideId ? slideIndexOf(peer.activeSlideId) : -1;
@@ -304,11 +544,11 @@ const chatPanel = new ChatPanel(el('chat'), {
   currentSlide: () => {
     const { deck, slideIndex } = store.get();
     const slide = deck.slides[slideIndex];
-    return slide ? { id: slide.id, number: slideIndex + 1 } : null;
+    return slide ? { id: slide.id, number: slideNumberLabel(deck.slides, slideIndex) } : null;
   },
   slideNumber: (slideId) => {
     const index = slideIndexOf(slideId);
-    return index >= 0 ? index + 1 : null;
+    return index >= 0 ? slideNumberLabel(store.get().deck.slides, index) : null;
   },
   slideOfComment: (commentId) => findComment(store.get().deck, commentId)?.target.slideId ?? null,
   openComment: (commentId) => openCommentById(commentId),
@@ -334,6 +574,20 @@ setCommentLinks((commentId) => {
   return url.href;
 });
 let linkedCommentPending = new URLSearchParams(location.search).get('comment');
+/**
+ * `slide=<id or 1-based number>`: open on that slide. Agents answering a
+ * question link a slide this way (FEATURES.md), and ids survive slides being
+ * added where numbers do not.
+ */
+let linkedSlidePending = new URLSearchParams(location.search).get('slide');
+
+/** The index of the slide a `slide=` parameter names, or -1. */
+function linkedSlideIndex(slides: readonly { id: string }[], value: string): number {
+  const byId = slides.findIndex((slide) => slide.id === value);
+  if (byId >= 0 || !/^\d+$/.test(value)) return byId;
+  const number = Number(value);
+  return number >= 1 && number <= slides.length ? number - 1 : -1;
+}
 
 /** Go to the slide holding a comment, select what it is on, and open its thread. */
 function openCommentById(commentId: string): void {
@@ -388,9 +642,10 @@ const themePanel = createThemePanel({
   onPreviewSlide: (slide, label) => designWorkspace.previewSlideOnCanvas(slide, label),
   onPreviewThemeDraft: (theme) => designWorkspace.previewThemeDraft(theme),
 });
-rail.onSlideActivate = () => {
+rail.onSlideActivate = (index) => {
   themePanel.dismiss();
   designWorkspace.hide();
+  return jumpToEditorPresentation(index);
 };
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape') return;
@@ -413,6 +668,8 @@ el('themePanel').classList.add('theme-panel');
 let connectionState = 'connecting…';
 /** Whether a welcome has already been handled, i.e. later ones are reconnects. */
 let welcomed = false;
+/** Whether the deck on screen came from the offline copy, the server being unreachable at open. */
+let shownOffline = false;
 /** Live connection state; gates the actions that need the server (Present, export). */
 let connected = false;
 
@@ -430,6 +687,8 @@ const connectionNotice = createConnectionNotice({
       2,
     ),
   }),
+  presentsOffline: () => offline?.ready() ?? false,
+  readOnlyCopy: () => shownOffline,
 });
 
 const wsUrl = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?deck=${encodeURIComponent(deckId)}`;
@@ -451,12 +710,25 @@ const bridge = new CollabBridge(wsUrl, undefined, {
     connectionState = `connected as ${welcome.self.name}`;
     // The first welcome opens the document; every later one is a reconnect of
     // the same session, where the revision log and the selection must survive.
-    if (welcomed) store.resyncRemote(welcome.deck, `(collab) ${deckId}`);
+    if (welcomed || shownOffline) store.resyncRemote(welcome.deck, `(collab) ${deckId}`);
     else store.load(welcome.deck, `(collab) ${deckId}`, { keepView: true });
     welcomed = true;
+    if (shownOffline) lockOfflineCopy(false);
+    shownOffline = false;
+    delete document.documentElement.dataset.offlineDeck;
     if (initialViewPending) {
       restoreEditorView(store, initialView);
       initialViewPending = false;
+    }
+    if (linkedSlidePending) {
+      const index = linkedSlideIndex(store.get().deck.slides, linkedSlidePending);
+      linkedSlidePending = null;
+      if (index >= 0) store.selectSlide(index);
+      else setStatusMessage('That slide is not in this presentation any more.');
+      // Reloading should open on wherever the person is by then.
+      const params = new URLSearchParams(location.search);
+      params.delete('slide');
+      history.replaceState(history.state, '', `${location.pathname}?${params.toString()}${location.hash}`);
     }
     if (linkedCommentPending) {
       const commentId = linkedCommentPending;
@@ -473,6 +745,10 @@ const bridge = new CollabBridge(wsUrl, undefined, {
     rail.refreshPresence();
     renderStatus();
     document.documentElement.dataset.collabReady = 'true';
+    // Counted, so a test can tell a fresh welcome from a flag never cleared.
+    document.documentElement.dataset.collabWelcomes = String(Number(document.documentElement.dataset.collabWelcomes ?? 0) + 1);
+    startOffline();
+    offline?.deckChanged();
   },
   onDeckReplaced: (deck, label, options) => {
     store.applyRemote(deck, label, options);
@@ -486,6 +762,10 @@ const bridge = new CollabBridge(wsUrl, undefined, {
   onPeerLeft: (clientId) => {
     presence.remove(clientId);
     rail.refreshPresence();
+  },
+  onMediaVariants: (srcs) => {
+    canvas.refreshMediaSources(srcs);
+    offline?.deckChanged();
   },
   onThemeCss: (css) => {
     // Never yank the CodeMirror buffer out from under someone typing in it.
@@ -502,12 +782,16 @@ const bridge = new CollabBridge(wsUrl, undefined, {
     connected = isConnected;
     if (isConnected) {
       connectionNotice.hide();
+      offline?.resume();
+      if (shellInstall === 'retry') installShell();
       // The refusal is moot once the server is back; don't leave it lingering.
-      if (statusMessage === PRESENT_NEEDS_SERVER) setStatusMessage('');
+      if (statusMessage.startsWith(PRESENT_NEEDS_SERVER)) setStatusMessage('');
     } else {
       delete document.documentElement.dataset.collabReady;
       connectionNotice.showDisconnected();
       remote.disconnected();
+      // Opened while the server is unreachable: show the copy kept here.
+      if (!welcomed) void openOfflineCopy();
     }
   },
   onEditsDiscarded: (count) => {
@@ -527,7 +811,10 @@ const bridge = new CollabBridge(wsUrl, undefined, {
     connected = false;
     setStatusMessage(reason);
     connectionNotice.showEnded(reason);
+    // Gone, or no longer this person's to open: keep nothing of it here.
+    void offline?.forget();
   },
+  onAccessRevoked: () => void offline?.forget(),
   onRemote: (message) => remote.handle(message),
 });
 
@@ -556,8 +843,9 @@ const shellDeps: ShellDeps = {
   currentThemeCss: () => cssEditor.getValue(),
   // The browser's own downloads show progress and where the file went.
   downloadOriginal: { label: 'Download original', run: (element) => downloadOriginalAsset(deckId!, element.src) },
-  undo: () => bridge.undo(store.get().deck),
-  redo: () => bridge.redo(store.get().deck),
+  // Collab undo goes through the bridge, not the store's edit path: refused here.
+  undo: () => (store.editLocked ? setStatusMessage(store.editLocked) : bridge.undo(store.get().deck)),
+  redo: () => (store.editLocked ? setStatusMessage(store.editLocked) : bridge.redo(store.get().deck)),
 };
 const clipboard = createClipboardActions(shellDeps);
 bindEditorKeys(shellDeps, clipboard);
@@ -633,11 +921,17 @@ function publishPresence(): void {
 let chatDeck = store.get().deck;
 let chatSlideIndex = store.get().slideIndex;
 store.subscribe(() => {
+  if (!initialViewPending && (welcomed || shownOffline)) {
+    rememberSlide(deckId, store.slide?.id);
+  }
   publishPresence();
   presenceBar.refresh();
   // Slide numbers in the chat follow the deck; skip the work on selection churn.
   const { deck, slideIndex } = store.get();
   if (deck !== chatDeck || slideIndex !== chatSlideIndex) {
+    // The offline copy keeps the deck, and downloads outward from the slide shown.
+    if (deck !== chatDeck) offline?.deckChanged();
+    else offline?.slideChanged();
     chatDeck = deck;
     chatSlideIndex = slideIndex;
     chatPanel.refresh();
@@ -709,22 +1003,38 @@ async function exportPdf(): Promise<void> {
  * exactly as the desktop app does: a selection of two or more slides starts at
  * the first and ends the show after the last.
  */
-function startPresentation(speakerView = false): void {
+function startPresentation(speakerView = false, mode: 'fullscreen' | 'windowed' | 'editor' = 'fullscreen'): void {
   // present.html and its bundle are served by the collab server; with the
-  // server gone the iframe would load nothing — a white overlay with no
-  // explanation. Refuse with the reason instead.
-  if (!connected) {
-    setStatusMessage(PRESENT_NEEDS_SERVER);
+  // server gone the iframe loads them from the offline copy (sw.ts), and the
+  // deck's files from there too. Without a complete copy it would show a
+  // white overlay, or slides missing their pictures: refuse with the reason.
+  if (!connected && !offline?.ready()) {
+    // Say what is missing when it is the offline copy, not just the server.
+    const copy = offline?.statusText() ?? '';
+    setStatusMessage(copy && copy !== 'Available offline'
+      ? `${PRESENT_NEEDS_SERVER} This browser does not hold the whole talk (${copy.charAt(0).toLowerCase()}${copy.slice(1)}).`
+      : PRESENT_NEEDS_SERVER);
     connectionNotice.showDisconnected();
     return;
   }
   const { deck, slideIndex, slideSelection } = store.get();
   const range = rangeForSlideSelection(deck.slides, slideSelection);
-  startPresenting(
+  void startPresenting(
     deckId!,
     range?.start ?? slideIndex,
     () => ({ deck: store.get().deck, themeCss: cssEditor.getValue(), hostClientId: bridge.clientId }),
-    { endSlideIndex: range?.end, speakerView, onStatus: setStatusMessage },
+    {
+      endSlideIndex: range?.end,
+      speakerView,
+      mode,
+      playbackHost: mode === 'editor' ? canvas : undefined,
+      onStatus: setStatusMessage,
+      // Leave the show where it was, not where it started.
+      onEnd: (slideId) => {
+        const index = store.get().deck.slides.findIndex((slide) => slide.id === slideId);
+        if (index >= 0) store.selectSlide(index);
+      },
+    },
   );
 }
 
@@ -861,7 +1171,22 @@ function buildToolbar(): void {
     rename: renameDeck,
     onError: (message) => setStatusMessage(`Rename failed: ${message}`),
   });
-  left.append(createDeckWerkButton(), deckNameField.element, divider());
+  const tutorial = serverConfig.tutorial ?? null;
+  const deckWerkButton = createDeckWerkButton({
+    onSearch: () => showSearchDialog(store),
+    ...(tutorial ? {
+      // The person's agent reads the server's feature reference and links the
+      // shared tutorial; nothing about this deck goes into the prompt.
+      askAgentPrompt: async () => askAgentPrompt({
+        kind: 'server',
+        origin: location.origin,
+        featuresUrl: new URL(tutorial.featuresPath, location.origin).href,
+        tutorialUrl: tutorialUrl(),
+      }),
+      onStatus: setStatusMessage,
+    } : {}),
+  });
+  left.append(deckWerkButton, deckNameField.element, createHistoryButton(historyHost), divider());
   const fileActions = document.createElement('span');
   fileActions.className = 'toolbar-expanded-file-actions';
   const compactFileEntries: ToolbarPickerEntry[] = [];
@@ -888,7 +1213,9 @@ function buildToolbar(): void {
       barButton('New', () => {
         createDeck();
       }),
-      barButton('Open', openDeck),
+      tutorial
+        ? createToolbarSplitButton('Open', openDeck, [{ label: 'Tutorial', action: openServerTutorial }])
+        : barButton('Open', openDeck),
       createToolbarPicker('Import…', importEntries),
     );
     compactFileEntries.push(
@@ -897,6 +1224,7 @@ function buildToolbar(): void {
         options: [
           { label: 'New', action: createDeck },
           { label: 'Open…', action: openDeck },
+          ...(tutorial ? [{ label: 'Tutorial', action: openServerTutorial }] : []),
         ],
       },
       { label: 'Import', options: importEntries },
@@ -945,9 +1273,15 @@ function buildToolbar(): void {
   mid.className = 'bar-group bar-center';
   mid.append(
     // Straight into the new box, its placeholder selected: typing replaces it.
-    barIconButton('Text', TEXT_ICON, () => canvas.beginTextEdit(insertText(store).id)),
+    createTextInsertPicker({
+      textBox: () => canvas.beginTextEdit(insertText(store).id),
+      // A starter listing, selected, so typing replaces it.
+      codeBlock: () => { canvas.beginCodeEdit(insertCode(store).id, 'all'); },
+    }),
     createShapeInsertPicker(store),
+    createPenButton(canvas),
     createTableInsertPicker(store),
+    createMediaButton(mediaHost),
   );
 
   const right = document.createElement('div');
@@ -1052,12 +1386,7 @@ function buildToolbar(): void {
     divider(),
     secondaryActions,
     ...(compactSecondary ? [compactSecondary] : []),
-    createToolbarSplitButton(
-      'Present',
-      () => startPresentation(),
-      [{ label: 'Present in Speaker View', action: () => startPresentation(true) }],
-      { variant: 'primary', menuLabel: 'Presentation options' },
-    ),
+    createPresentationButton((speakerView, mode) => startPresentation(speakerView, mode)),
   );
 
   bar.append(left, mid, right);
@@ -1068,7 +1397,6 @@ const PANELS = [
   { id: 'inspector', label: 'Props' },
   { id: 'themePanel', label: 'Design' },
   { id: 'timeline', label: 'Build' },
-  { id: 'history', label: 'History' },
   { id: 'chat', label: 'Chat' },
 ] as const;
 
@@ -1122,11 +1450,14 @@ function renderStatus(): void {
   const bits = [
     connectionState,
     deck.title,
-    `slide ${slideIndex + 1}/${deck.slides.length}`,
+    `slide ${slideProgressLabel(deck.slides, slideIndex)}`,
   ];
   if (slideSelection.size > 1) bits.push(`${slideSelection.size} slides selected`);
   if (selection.size > 0) bits.push(`${selection.size} selected`);
   if (dirty) bits.push('syncing…');
+  const offlineText = offline?.statusText();
+  if (offlineText) bits.push(offlineText);
+  document.documentElement.dataset.offline = offline?.status().state ?? 'unavailable';
   if (statusMessage) bits.push(statusMessage);
   // In a hosted session, keep the invite address visible so anyone at the
   // machine can read it out — the LAN/tailscale URL, not loopback.
@@ -1144,6 +1475,7 @@ function renderStatus(): void {
 // before first paint of the buttons keeps New/Open/Import from flashing in.
 void fetchServerConfig(deckId).then((config) => {
   serverConfig = config;
+  if (serverUnanswered) void openOfflineCopy();
   if (config.agentPanel?.enabled && !agentPanel) {
     agentPanelBrowserApi = createAgentPanelApi(deckId!);
     const local = config.agentPanel.mode === 'local';

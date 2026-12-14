@@ -31,16 +31,20 @@ Unexpected deletion means stop and undo before another save.
 ## Native objects
 
 Use semantic HTML, flexbox/grid, role classes, and normal media tags. Real lists
-use `<ul>/<ol>`, math uses `$…$` or `$$…$$`, overflow-prone text can use
+use `<ul>/<ol>`, math uses `$…$` or `$$…$$` (write `<` inside it as `&lt;` or
+`\lt`; mark a term `\step{2}{…}` to build or pulse it, and pair two equations with `data-morph` to move them glyph by glyph), overflow-prone text can use
 `data-autofit="true"`, and tables use semantic table markup. Put reusable styles
 in `theme.css`; file-local `<style>` rules do not remain as the deck stylesheet.
 
-Import images/video with `slide-agent asset import` and use the exact returned
-path. For builds, Morph, crops, masks, media frames, trim, shapes, and slide
-backgrounds, request only the matching named recipe:
+Import images, video and sound with `slide-agent asset import` and use the
+exact returned path. For builds, Morph, crops, masks, media frames, trim, sound,
+shapes, flips, and slide backgrounds, request only the matching named recipe:
 
     slide-agent capabilities builds morph morph-target
-    slide-agent capabilities image crop mask media-frame video shapes
+    slide-agent capabilities equation-builds equation-morph equation-morph-target
+    slide-agent capabilities image crop mask media-frame video shapes flip
+    slide-agent capabilities video-compare audio
+    slide-agent capabilities code-block
     slide-agent capabilities text-roles lists auto-fit latex background background-image
     slide-agent capabilities comments web-element html-element
 

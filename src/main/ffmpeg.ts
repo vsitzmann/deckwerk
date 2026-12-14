@@ -1,7 +1,9 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { MediaInfo, TrimRequest } from '@shared/ipc.js';
+import { AUDIO_WAVE_SLICES, WaveformMeter, type Waveform } from '@shared/audio.js';
 
 /**
  * All ffmpeg/ffprobe use goes through here.
@@ -86,14 +88,40 @@ export async function transcodeToH264(
   output: string,
   onProgress?: (ratio: number | null) => void,
 ): Promise<void> {
+  await encodeWithProgress(input, output, [
+    '-c:v', 'libx264', '-crf', '20', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
+    '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart',
+  ], onProgress);
+}
+
+/**
+ * Re-encode a sound Safari or Chromium cannot play (AIFF, Ogg, Opus, WMA) as
+ * AAC in an `.m4a`, which both play. Cover art and any other stream are left
+ * behind: the element is a sound.
+ */
+export async function transcodeToAac(
+  input: string,
+  output: string,
+  onProgress?: (ratio: number | null) => void,
+): Promise<void> {
+  await encodeWithProgress(input, output, [
+    '-vn', '-map', '0:a:0', '-c:a', 'aac', '-b:a', '256k', '-movflags', '+faststart',
+  ], onProgress);
+}
+
+async function encodeWithProgress(
+  input: string,
+  output: string,
+  codecArgs: string[],
+  onProgress?: (ratio: number | null) => void,
+): Promise<void> {
   // Duration bounds the progress ratio; without it we can still report that
   // work is happening (null ratio → indeterminate spinner).
   const duration = onProgress ? (await probeMedia(input)).duration : null;
   await new Promise<void>((resolvePromise, reject) => {
     const child = spawn(getFfmpegPath(), [
       '-hide_banner', '-loglevel', 'error', '-progress', 'pipe:1', '-nostats', '-y', '-i', input,
-      '-c:v', 'libx264', '-crf', '20', '-preset', 'veryfast', '-pix_fmt', 'yuv420p',
-      '-c:a', 'aac', '-b:a', '192k', '-movflags', '+faststart', output,
+      ...codecArgs, output,
     ]);
     let stderr = '';
     child.stdout.setEncoding('utf8');
@@ -118,6 +146,46 @@ export async function transcodeToH264(
 }
 
 /**
+ * The waveform of a sound file (shared/audio.ts `Waveform`). The file is
+ * decoded to two channels at 16 kHz — enough to keep the peaks of speech and
+ * most music — and read as it streams, so a long recording costs no more
+ * memory than a short one. Null when it holds no sound ffmpeg can read.
+ */
+export async function audioWaveform(input: string, slices = AUDIO_WAVE_SLICES): Promise<Waveform | null> {
+  const duration = (await probeMedia(input)).duration;
+  if (!duration || duration <= 0) return null;
+  const rate = 16000;
+  const channels = 2;
+  const meter = new WaveformMeter(Math.max(slices, Math.ceil(duration * rate)), slices);
+  let sample = 0;
+  let carry: Buffer | null = null;
+  try {
+    await new Promise<void>((resolvePromise, reject) => {
+      const child = spawn(getFfmpegPath(), [
+        '-hide_banner', '-loglevel', 'error', '-i', input,
+        '-vn', '-ac', String(channels), '-ar', String(rate), '-f', 's16le', '-acodec', 'pcm_s16le', 'pipe:1',
+      ]);
+      child.stdout.on('data', (chunk: Buffer) => {
+        const bytes: Buffer = carry ? Buffer.concat([carry, chunk]) : chunk;
+        const whole = bytes.length - (bytes.length % 2);
+        for (let at = 0; at < whole; at += 2) {
+          meter.add(Math.floor(sample / channels), bytes.readInt16LE(at) / 32768);
+          sample += 1;
+        }
+        carry = whole < bytes.length ? bytes.subarray(whole) : null;
+      });
+      child.stderr.resume();
+      child.on('error', reject);
+      child.on('close', (code) => (code === 0 ? resolvePromise() : reject(new Error(`ffmpeg exited ${code}`))));
+    });
+  } catch {
+    return null;
+  }
+  return meter.finish();
+}
+
+
+/**
  * Cut one frame of `input` at `seconds` to a JPEG at `output`.
  *
  * `-ss` before `-i` seeks by index, so this is a few frames of decoding even
@@ -133,6 +201,54 @@ export async function extractPosterFrame(input: string, seconds: number, output:
     '-vf', "scale='min(960,iw)':-2",
     '-q:v', '4', '-f', 'image2', output,
   ]);
+}
+
+/**
+ * Cut one full-resolution frame of `input` at `seconds` to a JPEG at
+ * `output`, for a printed page rather than a thumbnail.
+ *
+ * Converted to BT.601 full range, which is what every JPEG decoder
+ * assumes; leaving the clip's own BT.709 limited-range YUV in the file would
+ * shift its colours away from the Player's. Chroma stays full (4:4:4) because
+ * screen recordings are mostly text. A time past the last frame cuts nothing,
+ * so that case falls back to the last frame — the same frame the browser
+ * clamps such a seek to. A clip with an alpha channel is refused: JPEG would
+ * flatten it, and the caller then shows the clip itself instead.
+ */
+export async function extractStillFrame(input: string, seconds: number, output: string): Promise<void> {
+  if (await videoHasAlpha(input)) throw new Error(`${input} has an alpha channel`);
+  const encode = ['-an', '-vf', 'scale=out_color_matrix=bt601:out_range=pc,format=yuvj444p', '-q:v', '2'];
+  await rm(output, { force: true });
+  await run(getFfmpegPath(), [
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-ss', Math.max(0, seconds).toFixed(3), '-i', input,
+    '-frames:v', '1', ...encode, '-f', 'image2', output,
+  ]);
+  if (existsSync(output)) return;
+  await run(getFfmpegPath(), [
+    '-hide_banner', '-loglevel', 'error', '-y',
+    '-sseof', '-0.5', '-i', input,
+    ...encode, '-update', '1', '-f', 'image2', output,
+  ]);
+  if (!existsSync(output)) throw new Error(`no frame could be cut from ${input}`);
+}
+
+/** Whether the clip's first video stream carries transparency. */
+async function videoHasAlpha(absolutePath: string): Promise<boolean> {
+  try {
+    const out = await run(getFfprobePath(), [
+      '-v', 'error', '-select_streams', 'v:0',
+      '-show_entries', 'stream=pix_fmt:stream_tags=alpha_mode', '-of', 'json', absolutePath,
+    ]);
+    const stream = (JSON.parse(out.stdout) as { streams?: Array<{ pix_fmt?: string; tags?: Record<string, string> }> })
+      .streams?.[0];
+    // VP8/VP9 keep alpha in a side channel and report a plain pix_fmt; the
+    // container tag is what says it is there.
+    if (stream?.tags?.alpha_mode === '1' || stream?.tags?.ALPHA_MODE === '1') return true;
+    return /^(yuva|rgba|bgra|argb|abgr|gbrap|ya)/.test(stream?.pix_fmt ?? '');
+  } catch {
+    return false;
+  }
 }
 
 /**

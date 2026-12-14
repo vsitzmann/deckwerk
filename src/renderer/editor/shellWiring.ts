@@ -1,14 +1,20 @@
+import { copyElementStyle, pasteElementStyle } from './styleClipboard.js';
+import { handlePresentationShortcut } from './presentationButton.js';
 import type { Comment, SlideElement } from '@shared/deck.js';
 import { openThreadCount } from '@shared/comments.js';
 import { commentHighlightsShown, setCommentHighlightsShown } from './comments.js';
 import { elementFollowsLayout, layoutGeometryFor, realignElementToLayout } from '@shared/layoutMasters.js';
 import { EditorCanvas } from './canvas.js';
+import { isLineFamily } from '@shared/lineFamily.js';
 import { ARRANGE_LABELS, arrangeSelection } from './arrange.js';
 import { setCircularMask } from '@shared/mediaMask.js';
+import { wipeCandidates, wipeOfPair } from '@shared/compare.js';
+import { arrangeWipe } from './compareEdits.js';
 import { classifyMediaName, isPendingSrc } from '@shared/media.js';
 import { mediaNaturalSize } from './mediaNatural.js';
 import { Inspector } from './inspector.js';
 import { SlideRail } from './slideRail.js';
+import { showSearchDialog } from './searchDialog.js';
 import {
   EditorStore,
   copySelectionToClipboard,
@@ -28,6 +34,7 @@ import {
   type TextFormat,
 } from './textFormatting.js';
 import { showPasteThemeDialog } from './pasteThemeDialog.js';
+import { createToolbarPicker } from './exportPicker.js';
 
 /**
  * Shell-independent wiring shared by the Electron editor and the browser
@@ -59,7 +66,7 @@ export interface ShellDeps {
    * through a save panel ("Download original…"), the web hands it to the
    * browser's downloads ("Download original"), so each shell names its row.
    */
-  downloadOriginal?: { label: string; run: (element: ImageElement | VideoElement) => void };
+  downloadOriginal?: { label: string; run: (element: { src: string }) => void };
   /**
    * Undo/redo overrides. The Electron shell uses the store's snapshot stacks;
    * the collab shell substitutes op-based selective undo, because restoring a
@@ -135,6 +142,7 @@ export function wireCanvasInspector(
   inspector.onApplyTextSelectionMarkerColor = (value) =>
     canvas.applyTextSelectionMarkerColor(value);
   inspector.textSelectionMarkerColor = () => canvas.textSelectionMarkerColor();
+  inspector.onShiftTextIndent = (direction) => canvas.shiftTextIndent(direction);
   inspector.tableSelection = () => canvas.tableSelectionInfo();
   inspector.tableBorderSettings = () => canvas.tableBorderSettings();
   inspector.onSetTableBorderColor = (color) =>
@@ -148,12 +156,17 @@ export function wireCanvasInspector(
     canvas.applyTableCellTextStyle(property, value);
   inspector.onInsertTableColumn = (after) => canvas.insertTableColumn(after);
   inspector.onDeleteTableColumn = () => canvas.deleteTableColumn();
+  inspector.onInsertTableRow = (after) => canvas.insertTableRow(after);
+  inspector.onDeleteTableRow = () => canvas.deleteTableRow();
   inspector.textComputedTypography = (elementId) => canvas.textComputedTypography(elementId);
   inspector.onToggleMask = (id) => canvas.toggleMaskMode(id);
   inspector.maskingElement = () => canvas.maskingElement();
+  inspector.onTogglePathEdit = (id) => canvas.togglePathEdit(id);
+  inspector.pathEditingElement = () => canvas.pathEditingElement();
   inspector.onSeekPreview = (id, t) => canvas.seekVideo(id, t);
   inspector.videoDuration = (id) => canvas.videoDuration(id);
   canvas.onMaskModeChange = () => inspector.render();
+  canvas.onPathEditChange = () => inspector.render();
   canvas.onTextEditModeChange = () => inspector.render();
   canvas.onTextFormatStateChange = () => inspector.render();
   canvas.onTableSelectionChange = () => inspector.render();
@@ -241,18 +254,57 @@ export function duplicateSelection(store: EditorStore): void {
   store.duplicateSelection();
 }
 
-/** Let Chromium copy selected chrome text instead of copying deck objects. */
+/**
+ * The parts of the window that draw the deck. Text selected there is a
+ * picture of slide content, and copying it means copying the slides or
+ * objects, not their glyphs.
+ */
+const DECK_SURFACES = '#canvas, #rail';
+
+function selectionElement(selection: Selection): Element | null {
+  const common = selection.getRangeAt(0).commonAncestorContainer;
+  return common.nodeType === Node.ELEMENT_NODE ? common as Element : common.parentElement;
+}
+
+/**
+ * Let the browser copy text the person selected in the chrome (chat,
+ * comments, panels, dialogs, the status bar) instead of copying deck objects.
+ * Most chrome is `user-select: none`, so a selection outside the deck
+ * surfaces is text somebody meant to copy. Without this, Cmd+C on a chat
+ * message put the in-app copy's `deckwerk-clipboard:` token on the clipboard.
+ */
 export function hasNativeCopySelection(selection = window.getSelection()): boolean {
   if (!selection || selection.isCollapsed || selection.rangeCount === 0) return false;
-  const common = selection.getRangeAt(0).commonAncestorContainer;
-  const element = common.nodeType === Node.ELEMENT_NODE
-    ? common as Element
-    : common.parentElement;
-  return element?.closest('[data-native-copy]') !== null;
+  const element = selectionElement(selection);
+  if (!element) return false;
+  if (element.closest('[data-native-copy]')) return true;
+  return element.closest(DECK_SURFACES) === null && selection.toString().trim() !== '';
+}
+
+/**
+ * Clicking the slide or the rail moves the person's attention back to the
+ * deck: drop a text selection left in the chrome, so the next Cmd+C copies
+ * what is selected on the slide rather than that old text.
+ */
+function dropChromeSelectionOnDeckPointer(event: PointerEvent): void {
+  const target = event.target instanceof Element ? event.target : null;
+  if (!target?.closest(DECK_SURFACES)) return;
+  const selection = window.getSelection();
+  if (!selection || selection.isCollapsed || selection.rangeCount === 0) return;
+  if (selectionElement(selection)?.closest(DECK_SURFACES)) return;
+  selection.removeAllRanges();
 }
 
 export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): void {
   const { store, canvas, rail, save } = deps;
+  // Save belongs to the app even while a text editor, field or modal owns
+  // focus. Capture it before those surfaces can stop keyboard propagation.
+  window.addEventListener('keydown', (event) => {
+    if (!(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (!event.repeat) void save();
+  }, true);
   // The contenteditable text surface stops keyboard events before they reach
   // the window. Give it the same shell-aware undo path used below (including
   // collaboration's selective undo implementation).
@@ -260,6 +312,7 @@ export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): vo
     if (redo) (deps.redo ?? (() => store.redo()))();
     else (deps.undo ?? (() => store.undo()))();
   };
+  window.addEventListener('pointerdown', dropChromeSelectionOnDeckPointer, true);
   window.addEventListener('copy', (event) => {
     // The Web UI's in-app copy (Cmd/Ctrl+C below leaves the key to Chromium
     // so this event fires) stamps the OS clipboard with its token, so the
@@ -332,6 +385,7 @@ export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): vo
     // Modal workflows own their keyboard input; a second Cmd+V must not start
     // another paste behind the theme-choice dialog.
     if (document.querySelector('[aria-modal="true"]')) return;
+    if (handlePresentationShortcut(e)) return;
     // Cmd/Ctrl +, - and 0 zoom the canvas wherever focus is: no field gives
     // them a meaning of its own, and left alone they would zoom the whole
     // interface (the browser's page zoom, the desktop menu's zoom roles).
@@ -372,15 +426,19 @@ export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): vo
     // rather than deleting the element being typed into.
     if (typing || canvas.isEditing()) return;
 
+    if (mod && e.altKey && !e.shiftKey && ['KeyC', 'KeyV'].includes(e.code)) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (!e.repeat) {
+        if (e.code === 'KeyC') copyElementStyle(store, deps.setStatusMessage);
+        else pasteElementStyle(store, deps.setStatusMessage);
+      }
+      return;
+    }
     if (mod && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       if (e.shiftKey) (deps.redo ?? (() => store.redo()))();
       else (deps.undo ?? (() => store.undo()))();
-      return;
-    }
-    if (mod && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      void save();
       return;
     }
     if (mod && e.key.toLowerCase() === 'd') {
@@ -388,12 +446,15 @@ export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): vo
       duplicateSelection(store);
       return;
     }
-    if (mod && ['b', 'i', 'u'].includes(e.key.toLowerCase())) {
+    // Strikethrough is Cmd/Ctrl+Shift+X (Google Docs and Slides), which has
+    // to be caught before Cmd/Ctrl+X cuts the box.
+    const strike = mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'x';
+    if (strike || (mod && ['b', 'i', 'u'].includes(e.key.toLowerCase()))) {
       const texts = store.selectedElements()
         .filter((element): element is Extract<SlideElement, { type: 'text' }> => element.type === 'text');
       if (texts.length > 0) {
         e.preventDefault();
-        const format: TextFormat = e.key.toLowerCase() === 'b'
+        const format: TextFormat = strike ? 'strikethrough' : e.key.toLowerCase() === 'b'
           ? 'bold' : e.key.toLowerCase() === 'i' ? 'italic' : 'underline';
         const active = texts.every((element) => wholeTextFormatState(element, format));
         store.updateSelected((element) => {
@@ -426,6 +487,13 @@ export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): vo
       else store.selectAllElements();
       return;
     }
+    if (mod && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+      // The browser's find-in-page only sees the rail's miniatures and the
+      // one slide on the canvas; search the deck instead (DeckWerk → Search…).
+      e.preventDefault();
+      showSearchDialog(store);
+      return;
+    }
     if (mod && e.key.toLowerCase() === 'c') {
       if (hasNativeCopySelection()) return;
       // In the Web UI the key is left to Chromium so that its `copy` event
@@ -436,6 +504,8 @@ export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): vo
       return;
     }
     if (mod && e.key.toLowerCase() === 'x') {
+      // Cutting with chrome text selected must not cut the slide behind it.
+      if (hasNativeCopySelection()) return;
       e.preventDefault();
       void clipboard.cutToClipboard();
       return;
@@ -481,6 +551,25 @@ export function bindEditorKeys(deps: ShellDeps, clipboard: ClipboardActions): vo
       case 'n':
         if (!mod) rail.addSlide();
         break;
+      // Figma's drawing keys: P takes up the pen, Shift+P the pencil.
+      case 'p':
+      case 'P':
+        if (!mod && !e.altKey) {
+          e.preventDefault();
+          if (e.shiftKey) canvas.startPencil();
+          else canvas.startPen();
+        }
+        break;
+      case 'Enter': {
+        // Return on a selected line, arrow, curve or path opens its points,
+        // as a double-click does; a focused control keeps its own Return.
+        const [only] = store.selectedElements();
+        if (mod || e.altKey || !only || store.get().selection.size !== 1 || !isLineFamily(only)) break;
+        if (t?.closest('button, a, [role="menuitem"], #rail')) break;
+        e.preventDefault();
+        canvas.togglePathEdit(only.id);
+        break;
+      }
     }
   });
 }
@@ -499,6 +588,8 @@ export function makeContextActions(
       items.push(
         { label: 'Cut', action: () => void cutSelectionToClipboard(store) },
         { label: 'Copy', action: () => void copySelectionToClipboard(store) },
+        { label: 'Copy style', action: () => copyElementStyle(store, deps.setStatusMessage) },
+        { label: 'Paste style', action: () => pasteElementStyle(store, deps.setStatusMessage) },
       );
     }
     items.push({ label: 'Paste', action: () => void clipboard.pasteClipboard() });
@@ -524,6 +615,16 @@ export function makeContextActions(
           }, { label: 'Reset to layout position' }),
         });
       }
+      // Two pictures selected, not yet a wipe: stack them into one.
+      const elements = store.slide?.elements ?? [];
+      const pair = wipeCandidates(elements, store.get().selection);
+      if (pair && pair.some((member) => member.id === el.id)
+        && !wipeOfPair(elements, pair.map((member) => member.id))) {
+        items.push('separator', {
+          label: 'Arrange as wipe',
+          action: () => arrangeWipe(store, [pair[0].id, pair[1].id]),
+        });
+      }
       if (el.type === 'image' || el.type === 'video') {
         items.push('separator', {
           label: canvas.maskingElement() === el.id ? 'Done editing mask' : 'Edit mask (crop)',
@@ -544,14 +645,20 @@ export function makeContextActions(
           }, { label: 'Mask shape' }),
         });
       }
-      if (el.type === 'video') {
+      if (el.type === 'video' || el.type === 'audio') {
         items.push({
           label: canvas.isPlaying(el.id) ? 'Pause' : 'Play',
           action: () => void canvas.toggleVideo(el.id),
         });
-        if (openTrim) {
+        if (openTrim && el.type === 'video') {
           items.push({ label: 'Edit w/ ffmpeg…', action: () => openTrim(el) });
         }
+      }
+      if (isLineFamily(el) && sel === 1) {
+        items.push('separator', {
+          label: canvas.pathEditingElement() === el.id ? 'Done editing points' : 'Edit points',
+          action: () => canvas.togglePathEdit(el.id),
+        });
       }
       if (el.type === 'web') {
         items.push({
@@ -564,7 +671,7 @@ export function makeContextActions(
       }
       // One file at a time, and only once it is one: a drop still uploading
       // has no bytes on the host yet.
-      if ((el.type === 'image' || el.type === 'video') && downloadOriginal && sel === 1 && !isPendingSrc(el.src)) {
+      if ((el.type === 'image' || el.type === 'video' || el.type === 'audio') && downloadOriginal && sel === 1 && !isPendingSrc(el.src)) {
         items.push({ label: downloadOriginal.label, action: () => downloadOriginal.run(el) });
       }
       if (el.type === 'text' && sel === 1) {
@@ -617,6 +724,7 @@ export function barButton(label: string, onClick: () => void, variant = ''): HTM
 export function barIconButton(label: string, iconSvg: string, onClick: () => void): HTMLButtonElement {
   const b = document.createElement('button');
   b.className = 'bar-icon-button';
+  b.title = label;
   b.innerHTML = `${iconSvg}<span>${label}</span>`;
   b.addEventListener('click', onClick);
   return b;
@@ -625,3 +733,21 @@ export function barIconButton(label: string, iconSvg: string, onClick: () => voi
 export const TEXT_ICON =
   '<svg class="bar-icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">' +
   '<path d="M3 3.5V2.5h10v1M8 2.5v11M6 13.5h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>';
+
+/**
+ * Text ▾ on the Insert bar: a text box, or a code block. Built on the
+ * toolbar picker, so it opens and reads exactly like Shape ▾ beside it. Both
+ * editors' toolbars use this one, so they cannot drift apart.
+ */
+export function createTextInsertPicker(insert: { textBox: () => void; codeBlock: () => void }): HTMLElement {
+  const trigger = document.createElement('button');
+  trigger.className = 'shape-menu-trigger text-insert-trigger';
+  trigger.innerHTML = `${TEXT_ICON}<span>Text</span>`
+    + '<svg class="shape-menu-chevron" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true">'
+    + '<path d="M2 3.5l3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.5" '
+    + 'stroke-linecap="round" stroke-linejoin="round"/></svg>';
+  return createToolbarPicker('Text', [
+    { label: 'Text box', action: insert.textBox },
+    { label: 'Code block', action: insert.codeBlock },
+  ], { trigger });
+}

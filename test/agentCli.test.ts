@@ -227,6 +227,52 @@ describe('slide-agent CLI', { timeout: 60_000 }, () => {
     }]);
   });
 
+  // Bug #26: markup an HTML compile could not convert lands as an HTML
+  // fallback; validate lists it beside the importer's gaps, but not a region
+  // the author declared as HTML on purpose.
+  it('lists HTML fallbacks a compile made as import gaps', async () => {
+    const deck = await onDisk();
+    const region = (id: string, fallbackReason: string) => ({
+      id, type: 'html', x: 20, y: 30, w: 400, h: 300,
+      rot: 0, z: 2, opacity: 1, class: [], style: {},
+      html: '<svg><rect width="1" height="1"></rect><rect width="1" height="1"></rect></svg>',
+      sandboxed: true, css: '', fallbackReason,
+    });
+    deck.slides[0].elements.push(
+      region('diagram', 'SVG is preserved as HTML: it draws 2 primitives') as never,
+      region('declared', 'Explicit HTML fallback') as never,
+    );
+    await writeDeck(deck);
+
+    const checked = await parsed('validate');
+    expect(checked.code).toBe(EXIT_OK);
+    expect(checked.json.valid).toBe(true);
+    expect(checked.json.importGaps).toEqual([{
+      slideId: 'slide-1', elementId: 'diagram',
+      originalType: 'html', note: 'SVG is preserved as HTML: it draws 2 primitives',
+    }]);
+  });
+
+  // Bug #24: maths an authoring page cut short (`y_{<k}` read as a tag) shows
+  // on the slide as raw TeX; validate is where an agent can still catch it.
+  it('reports maths a text element leaves unclosed, naming slide and element', async () => {
+    const deck = await onDisk();
+    deck.slides[0].elements.push(
+      text('cut', '$$\\big\\langle R_\\theta(x), p(y_k\\mid y_{') as never,
+      text('sound', 'Costs $5, and $x_{1}$ is fine') as never,
+    );
+    await writeDeck(deck);
+
+    const checked = await parsed('validate');
+    expect(checked.code).toBe(EXIT_OK);
+    expect(checked.json.valid).toBe(true);
+    expect(checked.json.mathProblems).toEqual([expect.objectContaining({
+      slideId: 'slide-1', elementId: 'cut', delimiter: '$$',
+    })]);
+    expect(checked.json.mathProblems[0].message).toMatch(/&lt;.*\\lt/);
+    expect((await parsed('validate', '--slide', 'slide-2')).json.mathProblems).toEqual([]);
+  });
+
   it('applies a transaction offline and refuses the same one twice', async () => {
     const before = (await parsed('context')).json.deckRevision;
     const transaction: AgentTransaction = {
@@ -290,6 +336,22 @@ describe('slide-agent CLI', { timeout: 60_000 }, () => {
     expect(next.slides.map((slide) => slide.id)).toEqual(['slide-3']);
   });
 
+  it('checks a rotated element against the box it actually covers', async () => {
+    const deck = await onDisk();
+    // A vertical axis label: 600 wide and 80 tall before the turn, so its
+    // unrotated box runs off the left edge, but turned it spans x 60..140,
+    // y 210..810, well inside the canvas.
+    deck.slides[0].elements.push(text('axis', 'Accuracy', { x: -200, y: 470, w: 600, h: 80, rot: -90 }) as never);
+    // The same turn near the bottom edge does run off it, by its turned height.
+    deck.slides[0].elements.push(text('low', 'Too low', { x: 1000, y: 900, w: 400, h: 80, rot: 90 }) as never);
+    await writeDeck(deck);
+
+    const { json } = await parsed('validate');
+    expect(json.overflows).toEqual([{
+      slideId: 'slide-1', elementId: 'low', type: 'text', beyond: { bottom: 60 },
+    }]);
+  });
+
   it('reports elements that extend past the canvas without failing the deck', async () => {
     const deck = await onDisk();
     deck.slides[0].elements.push(text('runaway', 'Off the edge', { y: 1000, h: 300 }) as never);
@@ -347,6 +409,74 @@ describe('slide-agent CLI', { timeout: 60_000 }, () => {
     expect(past.code).toBe(EXIT_USAGE);
     expect(past.stderr).toMatch(/No such slide: 3\./);
     expect(past.stderr).toMatch(/2 slides/);
+  });
+
+  // On a 500-slide deck "slides 2 to 40" as a comma list is 39 numbers long;
+  // `--slide 2-40` was refused as "No such slide: 2-40".
+  it('matches visible rail numbers for slide references and ranges', async () => {
+    const deck = await onDisk();
+    deck.slides.unshift({ ...slideOf('hidden-intro'), skipped: true });
+    deck.slides.splice(2, 0, { ...slideOf('hidden-detail'), skipped: true });
+    await writeDeck(deck);
+    const result = await parsed('inspect', '--elements-only', '--slide', '2');
+    expect(result.code).toBe(EXIT_OK);
+    expect(result.json.slides.map((slide: { id: string }) => slide.id)).toEqual(['slide-2']);
+    const range = await parsed('inspect', '--elements-only', '--slide', '1-2');
+    expect(range.json.slides.map((slide: { id: string }) => slide.id)).toEqual(['slide-1', 'slide-2']);
+    const hidden = await parsed('inspect', '--elements-only', '--slide', 'hidden-intro');
+    expect(hidden.json.slides.map((slide: { id: string }) => slide.id)).toEqual(['hidden-intro']);
+    const context = await parsed('context');
+    expect(context.json.outline.map((slide: { number: number | null }) => slide.number)).toEqual([null, 1, null, 2]);
+  });
+
+  it('takes a range of slide numbers, alone or mixed into a list', async () => {
+    const deck = await onDisk();
+    deck.slides.push(slideOf('slide-3'), slideOf('slide-4'), slideOf('slide-5'));
+    await writeDeck(deck);
+    const ids = async (...slideArgs: string[]) => {
+      const result = await parsed('inspect', '--elements-only', ...slideArgs);
+      expect(result.code, result.stderr).toBe(EXIT_OK);
+      return result.json.slides.map((slide: { id: string }) => slide.id);
+    };
+
+    expect(await ids('--slide', '2-4')).toEqual(['slide-2', 'slide-3', 'slide-4']);
+    expect(await ids('--slide', '1,3-5')).toEqual(['slide-1', 'slide-3', 'slide-4', 'slide-5']);
+    expect(await ids('--slide', '4-4,slide-1')).toEqual(['slide-1', 'slide-4']);
+
+    // The shared parser: validate and render read the same --slide.
+    const scoped = await parsed('validate', '--slide', '2-3');
+    expect(scoped.json.scope).toEqual(['slide-2', 'slide-3']);
+
+    const backwards = await cli('inspect', '--elements-only', '--slide', '4-2');
+    expect(backwards.code).toBe(EXIT_USAGE);
+    expect(backwards.stderr).toMatch(/4-2/);
+    const past = await cli('render', '--slide', '3-9', '--output', join(dir, 'shots'));
+    expect(past.code).toBe(EXIT_USAGE);
+    expect(past.stderr).toMatch(/No such slide: 3-9/);
+    expect(past.stderr).toMatch(/5 slides/);
+  });
+
+  it('stores the text inside an authored .text-body, not the clipping wrapper itself', async () => {
+    // Agents author text boxes the way an export writes them: an element
+    // wrapper around a `.text-body`. The page's autofit CSS makes that body
+    // `overflow: hidden`, and the import baked it into the stored markup —
+    // a second clipping box inside the player's own, sized to the line boxes,
+    // which cut the descender off the "g" of a tight-leaded title.
+    const page = await cli('new');
+    const title = '<div class="element element-text kn-text role-title" data-autofit="true" '
+      + 'style="position:absolute; left:120px; top:260px; width:1680px; height:420px; '
+      + 'font-family:Georgia, serif; font-size:120px; line-height:1.05;">'
+      + '<div class="text-body"><p style="line-height:1.05;">Robot Learning?</p></div></div>';
+    const authored = page.stdout.replace(/<h1 class="role-title">Title<\/h1>/, title);
+    await writeFile(join(dir, 'edit', 'add.html'), authored, 'utf8');
+    const applied = await parsed('apply', '--html', join(dir, 'edit', 'add.html'));
+    expect(applied.code).toBe(EXIT_OK);
+
+    const stored = (await onDisk()).slides.find((slide) => slide.id === applied.json.changes.inserted[0])!
+      .elements.find((element) => element.type === 'text')!;
+    expect(stored.html).toContain('Robot Learning?');
+    expect(stored.html).not.toMatch(/overflow/);
+    expect(stored.html).toMatch(/^<p\b/);
   });
 
   it('writes a blank authoring page that can only add slides', async () => {
@@ -593,9 +723,10 @@ describe('slide-agent CLI', { timeout: 60_000 }, () => {
         expect(asset.src.startsWith('assets/')).toBe(true);
         expect(asset.kind).toBe('image');
       }
-      // Rasters get real dimensions; a PDF falls back to a sane page box.
+      // Rasters get real dimensions; a PDF its first page's, read from the
+      // file (US Letter, 612x792 pt, at 96 px per 72 pt).
       expect(json.assets[0]).toMatchObject({ width: 800, height: 600 });
-      expect(json.assets[3]).toMatchObject({ width: 1400, height: 1000 });
+      expect(json.assets[3]).toMatchObject({ width: 816, height: 1056 });
     }, 60_000);
 
     it('reports an unsupported file without losing the rest of the batch', async () => {
@@ -608,6 +739,18 @@ describe('slide-agent CLI', { timeout: 60_000 }, () => {
       expect(code).toBe(EXIT_OK);
       expect(json.assets).toHaveLength(1);
       expect(json.failures[0].message).toMatch(/Unsupported media type/);
+    }, 60_000);
+
+    it('imports a sound with its length and a markup line carrying its waveform', async () => {
+      const mp3 = join(dir, 'voice.mp3');
+      await copyFile(join(process.cwd(), 'test', 'fixtures', 'media', 'tone.mp3'), mp3);
+      const { code, json } = await parsed('asset', 'import', dir, mp3);
+      expect(code).toBe(EXIT_OK);
+      const [asset] = json.assets;
+      expect(asset).toMatchObject({ kind: 'audio', width: null, height: null });
+      expect(asset.duration).toBeCloseTo(3, 0);
+      expect(asset.waveform).toBeUndefined();
+      expect(asset.markup).toMatch(new RegExp(`^<div data-element="audio" data-src="${asset.src}" data-waveform="[A-Za-z0-9_-]{1000}\\.[A-Za-z0-9_-]{1000}\\.[A-Za-z0-9_-]{1000}"`));
     }, 60_000);
 
     it('keeps a web-safe video as-is and transcodes one the browser cannot play', async () => {
@@ -628,6 +771,32 @@ describe('slide-agent CLI', { timeout: 60_000 }, () => {
       const transcoded = await parsed('asset', 'import', dir, exotic);
       expect(transcoded.json.assets[0].src).toMatch(/\.h264\.mp4$/);
       expect(transcoded.json.assets[0].kind).toBe('video');
+    }, 180_000);
+
+    // Keynote keeps some movies as `.qt`: plain QuickTime, usually H.264. It
+    // was refused as "Unsupported media type" although remuxing it to .mp4
+    // imported fine.
+    it('imports a .qt movie as QuickTime, under a name the browser serves as video', async () => {
+      const qt = join(dir, 'tear_tape-28252.qt');
+      await run(getFfmpegPath(), [
+        '-y', '-loglevel', 'error', '-i', join(fixtures, 'testclip.mp4'), '-t', '1',
+        '-c', 'copy', '-f', 'mov', qt,
+      ]);
+      const { code, json } = await parsed('asset', 'import', dir, qt);
+      expect(code, JSON.stringify(json)).toBe(EXIT_OK);
+      expect(json.failures).toEqual([]);
+      expect(json.assets[0]).toMatchObject({ kind: 'video' });
+      expect(json.assets[0].src).toMatch(/^assets\/tear_tape-28252\.[0-9a-f]{8}(\.fs)?\.mov$/);
+      expect(json.assets[0].duration).toBeGreaterThan(0);
+
+      // A .qt Chromium cannot decode (MPEG-4 Part 2 here) is transcoded like any other.
+      const hevc = join(dir, 'screen.qt');
+      await run(getFfmpegPath(), [
+        '-y', '-loglevel', 'error', '-i', join(fixtures, 'testclip.mp4'), '-t', '1',
+        '-c:v', 'mpeg4', '-an', '-f', 'mov', hevc,
+      ]);
+      const transcoded = await parsed('asset', 'import', dir, hevc);
+      expect(transcoded.json.assets[0].src).toMatch(/\.h264\.mp4$/);
     }, 180_000);
   });
 

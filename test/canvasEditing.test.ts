@@ -638,6 +638,41 @@ describe('inline text editing', () => {
       .toBe('<p>gammadelta<span style="font-size: 20px;">authored</span></p>');
   });
 
+  it('does not store the fitted size a join copies when typing replaces a selection into a sub-item', () => {
+    // Found by the nightly list fuzz (seed 2026103001): typing over a
+    // selection from an item into its own sub-item is an insertText that
+    // Chromium carries out, and its join wraps the moved text in the box's
+    // fitted size just as Backspace does.
+    const { store, canvas, host } = setup();
+    store.select(['text-1']);
+    store.updateSelected((el) => {
+      if (el.type === 'text') {
+        el.html = '<ul><li>gamma<ul><li>delta</li></ul></li></ul>';
+        el.autoFit = true;
+      }
+    });
+    canvas.beginTextEdit('text-1');
+    const body = bodyOf(host, 'text-1');
+    body.style.fontSize = '13.8px';
+    body.dataset.fittedFontSize = '13.8';
+    const [outer, inner] = [...body.querySelectorAll('li')].map((item) => item.firstChild!);
+    const range = document.createRange();
+    range.setStart(outer, 2);
+    range.setEnd(inner, 2);
+    window.getSelection()!.removeAllRanges();
+    window.getSelection()!.addRange(range);
+    const typing = new InputEvent('beforeinput', { inputType: 'insertText', data: 'x', bubbles: true, cancelable: true });
+    body.dispatchEvent(typing);
+    // The editor leaves this join to Chromium; what Chromium's join leaves.
+    expect(typing.defaultPrevented).toBe(false);
+    body.innerHTML = '<ul><li>gax<span style="font-size: 13.8px;">lta</span></li></ul>';
+    body.dispatchEvent(new InputEvent('input', { inputType: 'insertText', data: 'x', bubbles: true }));
+    body.dispatchEvent(new FocusEvent('blur'));
+
+    const saved = store.slide!.elements.find((element) => element.id === 'text-1')!;
+    expect(saved.type === 'text' && saved.html).toBe('<ul><li>gaxlta</li></ul>');
+  });
+
   it('does not store the fitted size a cut carried to the clipboard', () => {
     // Found by the list fuzz's short auto-fit box: text cut while the box was
     // fitted to 13.2px reached the clipboard wearing 13.2px, and pasted back
@@ -1073,7 +1108,7 @@ describe('inline text editing', () => {
     expect((saved as { html: string }).html).toBe(body.innerHTML);
   });
 
-  it('selects table rows and columns, colours cells, and edits columns', () => {
+  it('selects table rows and columns, colours cells, and edits columns and rows', () => {
     const { store, canvas, host } = setup();
     store.select(['text-1']);
     store.updateSelected((element) => {
@@ -1100,6 +1135,15 @@ describe('inline text editing', () => {
     expect(canvas.tableSelectionInfo()?.columns).toBe(3);
     canvas.deleteTableColumn();
     expect(canvas.tableSelectionInfo()?.columns).toBe(2);
+
+    canvas.insertTableRow(true);
+    expect(canvas.tableSelectionInfo()).toMatchObject({ row: 1, rows: 3 });
+    canvas.insertTableRow(false);
+    expect(canvas.tableSelectionInfo()).toMatchObject({ row: 1, rows: 4 });
+    canvas.deleteTableRow();
+    expect(canvas.tableSelectionInfo()?.rows).toBe(3);
+    html = (store.slide!.elements.find((element) => element.id === 'text-1') as { html: string }).html;
+    expect(html.match(/<tr/g)).toHaveLength(3);
   });
 
   it('never stores the editor-only table selection highlight', () => {
@@ -2732,8 +2776,8 @@ describe('native line endpoint editing', () => {
     const inspectorHost = document.createElement('aside');
     document.body.appendChild(inspectorHost);
     new Inspector(inspectorHost, store);
-    const arrowStyle = [...inspectorHost.querySelectorAll<HTMLElement>('.insp-group')]
-      .find((section) => section.querySelector('h4')?.textContent === 'Arrow style')!;
+    const arrowStyle = [...inspectorHost.querySelectorAll<HTMLElement>('.insp-option-section')]
+      .find((section) => section.querySelector('h4')?.textContent === 'Stroke')!;
     const widthField = [...arrowStyle.querySelectorAll<HTMLLabelElement>('label')]
       .find((label) => label.querySelector('span')?.textContent === 'WIDTH')!;
     const width = widthField.querySelector<HTMLInputElement>('input')!;
@@ -2826,18 +2870,21 @@ describe('same-kind multi-selection properties', () => {
     expect(optionSections.map((section) => section.querySelector('h4')?.textContent))
       .toEqual([
         'Playback',
+        'Compare',
         'Mask',
         'Border',
         'Effects',
       ]);
     expect(optionSections[0].querySelectorAll('.video-checkbox-grid > .field-check')).toHaveLength(4);
+    // Exactly two clips selected can be stacked as a before/after wipe.
+    expect(optionSections[1].textContent).toContain('Arrange as wipe');
     // Keep-aspect-ratio clips like the mask does, so it lives in that section.
-    expect(optionSections[1].textContent).toContain('Keep aspect ratio');
-    expect(optionSections[1].textContent).toContain('Corner radius');
-    expect(optionSections[1].textContent).toContain('Circular mask');
-    expect(optionSections[2].textContent).toContain('Color');
-    expect(optionSections[2].textContent).toContain('Width');
-    expect(optionSections[2].textContent).not.toContain('Corner radius');
+    expect(optionSections[2].textContent).toContain('Keep aspect ratio');
+    expect(optionSections[2].textContent).toContain('Corner radius');
+    expect(optionSections[2].textContent).toContain('Circular mask');
+    expect(optionSections[3].textContent).toContain('Color');
+    expect(optionSections[3].textContent).toContain('Width');
+    expect(optionSections[3].textContent).not.toContain('Corner radius');
     const autoplay = [...videoGroup.querySelectorAll<HTMLLabelElement>('label')]
       .find((label) => label.querySelector('span')?.textContent === 'Autoplay')!
       .querySelector<HTMLInputElement>('input')!;
@@ -3104,7 +3151,7 @@ describe('object creation and manipulation', () => {
     trigger.focus();
     trigger.click();
     const item = [...wrap.querySelectorAll<HTMLButtonElement>('.shape-menu-item')].find(
-      (el) => el.textContent === 'Curved arrow',
+      (el) => el.textContent === 'Arrow',
     )!;
     item.click();
 
@@ -3113,7 +3160,7 @@ describe('object creation and manipulation', () => {
     const [id] = [...store.get().selection];
     expect(store.slide!.elements.find((el) => el.id === id)).toMatchObject({
       shape: 'arrow',
-      control: expect.any(Object),
+      arrowEnd: true,
     });
     store.deleteSelection();
     expect(store.slide!.elements.some((el) => el.id === id)).toBe(false);
@@ -3985,7 +4032,7 @@ describe('build badges on the canvas', () => {
     document.body.replaceChildren();
   });
 
-  it('numbers animated elements while the Build tab is open, and only then', () => {
+  it('numbers animated elements by click while the Build tab is open, and only then', () => {
     const { store, canvas, host } = setup();
     store.commit((deck) => {
       deck.slides[0].timeline.push(
@@ -4001,13 +4048,24 @@ describe('build badges on the canvas', () => {
 
     canvas.setBuildBadgesVisible(true);
     const badges = [...host.querySelectorAll<HTMLElement>('.build-badge')];
-    expect(badges.map((b) => b.textContent)).toEqual(['1,3', '2']);
+    // The video plays after the text appears, on the same click.
+    expect(badges.map((b) => b.textContent)).toEqual(['1,2', '1']);
     // Anchored to the element's top-right corner in canvas coordinates.
     expect(badges[0].style.left).toBe('700px');
     expect(badges[0].style.top).toBe('100px');
 
+    // Pointing at the text's builds in the panel lights it up and dims the rest.
+    canvas.setBuildHighlight(['text-1']);
+    expect(host.querySelectorAll('.build-highlight .build-highlight-outline')).toHaveLength(1);
+    expect([...host.querySelectorAll('.build-badge')].map((b) => b.classList.contains('dimmed')))
+      .toEqual([false, true]);
+    canvas.setBuildHighlight(null);
+    expect(host.querySelector('.build-highlight')).toBeNull();
+
+    canvas.setBuildHighlight(['text-1']);
     canvas.setBuildBadgesVisible(false);
     expect(host.querySelectorAll('.build-badge')).toHaveLength(0);
+    expect(host.querySelector('.build-highlight')).toBeNull();
   });
 });
 

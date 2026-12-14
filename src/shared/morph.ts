@@ -217,6 +217,7 @@ function similarity(a: SlideElement, b: SlideElement): number {
     }
     case 'image': return b.type === 'image' && a.src === b.src ? 110 : 0;
     case 'video': return b.type === 'video' && a.src === b.src ? 110 : 0;
+    case 'audio': return b.type === 'audio' && a.src === b.src ? 110 : 0;
     case 'shape': {
       if (b.type !== 'shape' || a.shape !== b.shape || a.fill !== b.fill ||
         a.stroke !== b.stroke || a.strokeWidth !== b.strokeWidth ||
@@ -233,6 +234,7 @@ function similarity(a: SlideElement, b: SlideElement): number {
     }
     case 'html': return b.type === 'html' && a.html === b.html ? 100 : 0;
     case 'web': return b.type === 'web' && a.src === b.src ? 100 : 0;
+    case 'code': return b.type === 'code' && a.code === b.code ? 110 : 0;
     case 'unsupported':
       return b.type === 'unsupported' && a.originalType === b.originalType &&
         a.note === b.note ? 90 : 0;

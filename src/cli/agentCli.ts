@@ -1,15 +1,17 @@
+import { slideProgress } from '@shared/slideNumbering.js';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   AGENT_PROTOCOL_VERSION,
   AgentTransactionSchema,
   authoredScene,
+  importGaps as importGapsOf,
   type AgentContext,
+  type ImportGap,
   type ComputedSlideScene,
 } from '@shared/agent.js';
 import { deckOutline, deckStyleDigest } from '@shared/deckDigest.js';
@@ -20,6 +22,7 @@ import { CustomThemeSchema, parseDeck, type Comment, type Deck, type Slide, type
 import { commentsOperation, findComment, threadEdits } from '@shared/comments.js';
 import { diffDecks } from '@shared/deckDiff.js';
 import { renameRetiredFields } from '@shared/fieldAliases.js';
+import { rotatedBounds } from '@shared/geometry.js';
 import {
   type ThemeAdoption,
   type ThemePreset,
@@ -47,6 +50,7 @@ import {
 } from '../main/agentRuntime.js';
 import { adoptAuthoredIds, htmlSyncSummary, insertionAnchor, pageStampOf, stampPage, type PageStamp } from '@shared/htmlSlides.js';
 import { DECK_FILE, importAsset, importWebPage, loadDeck, loadTheme, saveDeck, saveTheme } from '../main/deckStore.js';
+import { AUDIO_BOX, encodeWaveform } from '@shared/audio.js';
 import { listDeckVersions, readDeckVersion, VERSIONS_DIR, writeDeckVersion } from '../main/deckVersions.js';
 import { injectWebBridgeRuntime } from '@shared/webBridge.js';
 import { measureBuiltTextOverflows } from './compileHtml.js';
@@ -54,7 +58,12 @@ import { serveBundle } from './previewServer.js';
 import { exportDeck } from '../main/exportDeck.js';
 import { spawn } from 'node:child_process';
 import { htmlEditTransaction } from '../main/htmlAuthoring.js';
+import { termBuildProblems } from '@shared/equationTerms.js';
+import { unclosedMath } from '@shared/mathDelimiters.js';
+import { findHostingServer, hostedContext, hostedLiveDeck, hostedRequest, type HostedDeck } from './hostedDeck.js';
 import { checkWebPage, renderSlidesToPng } from './renderSlides.js';
+import { removeTempDir, tempDir, untilStopped } from './scratch.js';
+import { failureMessage } from '../main/writeFailure.js';
 import { runConnectCommand } from './agentConnect.js';
 import { ChatUsageError, listChat, postChat, resolveChatTarget, waitForMention } from './chatClient.js';
 import { HISTORY_FILE, HISTORY_ROTATED_FILE, parseEditHistory, type EditHistoryEntry } from '@shared/editHistory.js';
@@ -97,13 +106,13 @@ The loop — edit HTML, the editor syncs it back:
   new       [deck] [--count <n>]          a blank authoring page: the same
                                           skeleton, with no slide ids and no
                                           scope, so saving it only ADDS slides
-  inspect   [deck] --html [--selected|--slide id|number|--all]
+  inspect   [deck] --html [--selected|--slide id|number|a-b|--all]
                                           create a scoped authoring page —
                                           editing a section replaces its slide,
                                           removing one deletes it
-  inspect   [deck] --html-body [--slide id|number]
+  inspect   [deck] --html-body [--slide id|number|a-b]
                                           compact read-only section markup
-  inspect   [deck] --elements-only [--slide id|number]
+  inspect   [deck] --elements-only [--slide id|number|a-b]
                                           compact object inventory
   # then edit edit/<file>.html and save it; with the editor open the deck
   # follows within ~200ms. With it closed, apply the same file explicitly:
@@ -126,9 +135,10 @@ Everything else:
   docs [authoring|web|themes|internals]   focused guides; bare docs is the
                                           full repository reference
   capabilities                            every feature, with copyable JSON
-  validate  [deck] [--slide id|number|--selected]
-                                          schema, ids, references, assets, and
-                                          canvas overflows (scoped to your slides)
+  validate  [deck] [--slide id|number|a-b|--selected]
+                                          schema, ids, references, assets, canvas
+                                          overflows and unclosed maths (scoped
+                                          to your slides)
   asset import <deck> <paths...>          copy media into assets/, probed
   web import <deck> <page.html> [--after <slideId>] [--title <text>] [--no-poster]
                                           add one slide showing a complete HTML
@@ -154,7 +164,7 @@ Everything else:
                                           frame will; --replace infers the
                                           existing element's exact box size
   inspect   [deck] [--dom]                computed scenes, for questions
-  render    [deck] [--selected|--slide id|number|--all] --output <dir>
+  render    [deck] [--selected|--slide id|number|a-b|--all] --output <dir>
             [--annotate] [--built]
                                           add --contact-sheet for one tiled
                                           overview of everything rendered
@@ -170,7 +180,7 @@ Everything else:
   theme     choose [deck] --id <themeId>  the deck's current theme: what new
                                           slides are born wearing
   theme     apply  [deck] --id <themeId> [--scope deck|slides]
-            [--slide id|number|--all]
+            [--slide id|number|a-b|--all]
             [--roles title,heading,body,caption,base]
             [--properties fonts,weights,scale,text-color,background,object-colors]
             [--keep-overrides] [--detect-roles]
@@ -219,7 +229,9 @@ save/apply that file. Slides outside its recorded scope stay untouched.
 
 Anywhere a slide is named, --slide takes its id or its 1-based number — the
 number the rail shows and the number 'context' and 'comments' print. So
-"slide 44" is --slide 44, and its neighbours are --slide 43,44,45.
+"slide 44" is --slide 44, and its neighbours are --slide 43,44,45. Where
+several slides can be named (inspect, render, validate, theme apply), a range
+of numbers counts too, and a list can mix them: --slide 2-40, --slide 1,3-5.
 
 Do not hand-compute geometry: write CSS and let the browser measure.
 `;
@@ -281,7 +293,9 @@ export async function runAgentCli(argv: string[], io: CliIo): Promise<number> {
       io.out(json({ status: 'conflict', revision: error.revision, message: error.message }));
       return EXIT_CONFLICT;
     }
-    io.err(error instanceof Error ? error.message : String(error));
+    // A full disk or used-up quota names the file and what to free, rather
+    // than "Unknown system error -122, write" (EDQUOT has no name in Node).
+    io.err(failureMessage(error));
     return error instanceof UsageError ? EXIT_USAGE : EXIT_ERROR;
   }
 }
@@ -402,7 +416,7 @@ async function applyCommand(argv: string[], io: CliIo): Promise<number> {
   // asking it explicitly returns what that did, and it answers a request for
   // the same document once — the CLI compiling alongside it used to insert
   // every new section twice. The editor stamps the ids itself.
-  const live = await readLiveAgentContext(deckDir);
+  const live = await liveContext(deckDir);
   if (live) {
     const response = await request(deckDir, {
       version: AGENT_PROTOCOL_VERSION,
@@ -438,9 +452,10 @@ async function applyCommand(argv: string[], io: CliIo): Promise<number> {
     // page) is stamped here, or applying it again would insert the slide a
     // second time. Never a file in edit/: the editor's watcher would take
     // this process's write for a save and compile the page again, later and
-    // against whatever the deck has become by then.
+    // against whatever the deck has become by then. A server hosting the
+    // deck watches no edit/ folder, so there every page is stamped here.
     const inEditDir = dirname(filePath) === join(deckDir, 'edit');
-    if (Array.isArray(outcome.slides) && !inEditDir) {
+    if (Array.isArray(outcome.slides) && (!inEditDir || hostedDecks.has(resolve(deckDir)))) {
       const authored = await readFile(filePath, 'utf8');
       if (authored === authoredBefore) {
         const adopted = adoptAuthoredIds(authored, outcome.slides as Slide[]) ?? authored;
@@ -584,7 +599,7 @@ async function inspectCommand(argv: string[], io: CliIo): Promise<number> {
   }
 
   if (flags.has('dom')) {
-    const live = await readLiveAgentContext(deckDir);
+    const live = await liveContext(deckDir);
     if (!live) {
       io.err('--dom needs the editor running; it renders the live DOM. Use plain inspect otherwise.');
       return EXIT_ERROR;
@@ -628,6 +643,7 @@ function compactElement(element: SlideElement): Record<string, unknown> {
     return { ...common, text: element.html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 240) };
   }
   if (element.type === 'image' || element.type === 'video') return { ...common, src: element.src };
+  if (element.type === 'audio') return { ...common, src: element.src, display: element.display };
   if (element.type === 'web') {
     return { ...common, src: element.src, poster: element.poster, interactive: element.interactive };
   }
@@ -664,7 +680,7 @@ async function renderCommand(argv: string[], io: CliIo): Promise<number> {
     return EXIT_ERROR;
   }
 
-  const { images, contactSheet } = await renderSlidesToPng({
+  const { images, contactSheet, contactSheets } = await renderSlidesToPng({
     deckDir,
     deck,
     outDir: resolve(io.cwd, outDir),
@@ -674,7 +690,17 @@ async function renderCommand(argv: string[], io: CliIo): Promise<number> {
     contactSheet: flags.has('contact-sheet'),
     selectedElementIds: context.selectedElementIds,
   });
-  io.out(json({ revision: context.deckRevision, images, contactSheet }));
+  // A PNG that may be missing media says so, here and in the JSON: a
+  // picture that silently lacks its video reads as a slide that has none.
+  for (const image of images) {
+    for (const problem of image.problems ?? []) io.err(`slide ${image.number} (${image.slideId}): ${problem}`);
+  }
+  io.out(json({
+    revision: context.deckRevision,
+    images,
+    contactSheet,
+    ...(contactSheets.length > 1 ? { contactSheets } : {}),
+  }));
   return EXIT_OK;
 }
 
@@ -702,11 +728,10 @@ async function previewCommand(argv: string[], io: CliIo): Promise<number> {
   if (flags.has('open') && process.platform === 'darwin') {
     spawn('open', [url], { stdio: 'ignore', detached: true }).unref();
   }
-  // Serve until killed: the caller owns this process's lifetime.
-  await new Promise<void>((done) => {
-    process.once('SIGINT', done);
-    process.once('SIGTERM', done);
-  });
+  // Serve until killed: the caller owns this process's lifetime. The bundle
+  // is the whole deck's export, media and all, so it goes with the process.
+  await untilStopped();
+  await removeTempDir(bundleDir);
   return EXIT_OK;
 }
 
@@ -734,19 +759,9 @@ async function validateCommand(argv: string[], io: CliIo): Promise<number> {
       if (error instanceof UsageError) throw error;
     }
   }
-  let importGaps: Array<{
-    slideId: string; elementId: string; originalType: string; note: string;
-  }> = [];
+  let importGaps: ImportGap[] = [];
   try {
-    const deck = await loadDeck(deckDir);
-    importGaps = deck.slides.flatMap((slide) => slide.elements
-      .filter((element) => element.type === 'unsupported')
-      .map((element) => ({
-        slideId: slide.id,
-        elementId: element.id,
-        originalType: element.originalType,
-        note: element.note,
-      })));
+    importGaps = importGapsOf(await loadDeck(deckDir));
   } catch {
     // The parse failure is already represented in `errors`.
   }
@@ -759,15 +774,50 @@ async function validateCommand(argv: string[], io: CliIo): Promise<number> {
   try {
     const deck = await loadDeck(deckDir);
     overflows = deck.slides.flatMap((slide) => slide.elements.flatMap((element) => {
+      // The box it covers as drawn: a vertical axis label (rot -90) is
+      // checked as the tall, narrow thing on screen, not its wide stored box.
+      const box = rotatedBounds(element, element.rot);
       const beyond: Record<string, number> = {};
-      if (element.x < 0) beyond.left = round2(-element.x);
-      if (element.y < 0) beyond.top = round2(-element.y);
-      if (element.x + element.w > deck.canvas.w) beyond.right = round2(element.x + element.w - deck.canvas.w);
-      if (element.y + element.h > deck.canvas.h) beyond.bottom = round2(element.y + element.h - deck.canvas.h);
+      if (round2(box.x) < 0) beyond.left = round2(-box.x);
+      if (round2(box.y) < 0) beyond.top = round2(-box.y);
+      if (round2(box.x + box.w) > deck.canvas.w) beyond.right = round2(box.x + box.w - deck.canvas.w);
+      if (round2(box.y + box.h) > deck.canvas.h) beyond.bottom = round2(box.y + box.h - deck.canvas.h);
       return Object.keys(beyond).length > 0
         ? [{ slideId: slide.id, elementId: element.id, type: element.type, beyond }]
         : [];
     }));
+  } catch {
+    // The parse failure is already represented in `errors`.
+  }
+  // Maths a text element opens and never closes shows on the slide as raw
+  // TeX. The classic cause is a `<` inside `$…$` in an authoring page, which
+  // the HTML parser reads as a tag and cuts the text off at.
+  let mathProblems: Array<{
+    slideId: string; elementId: string; delimiter: string; excerpt: string; message: string;
+  }> = [];
+  try {
+    const deck = await loadDeck(deckDir);
+    mathProblems = deck.slides.flatMap((slide) => slide.elements.flatMap((element) => {
+      const open = element.type === 'text' ? unclosedMath(element.html) : null;
+      return open ? [{
+        slideId: slide.id,
+        elementId: element.id,
+        delimiter: open.delimiter,
+        excerpt: open.excerpt,
+        message: `maths opened with ${open.delimiter} is never closed, so the slide shows it as raw TeX. `
+          + 'If a "<" inside the maths cut it short, write it as &lt; or \\lt.',
+      }] : [];
+    }));
+  } catch {
+    // The parse failure is already represented in `errors`.
+  }
+  // A term build with nothing to step through: valid, and on screen a click
+  // that does nothing.
+  let buildProblems: Array<{ slideId: string; entryId: string; elementId: string; message: string }> = [];
+  try {
+    const deck = await loadDeck(deckDir);
+    buildProblems = deck.slides.flatMap((slide) => termBuildProblems(slide)
+      .map((problem) => ({ slideId: slide.id, ...problem })));
   } catch {
     // The parse failure is already represented in `errors`.
   }
@@ -777,6 +827,8 @@ async function validateCommand(argv: string[], io: CliIo): Promise<number> {
       filter({ id: slideId, index: 0, selected: selectedSlideIds.includes(slideId), active: false });
     importGaps = importGaps.filter((gap) => keep(gap.slideId));
     overflows = overflows.filter((overflow) => keep(overflow.slideId));
+    mathProblems = mathProblems.filter((problem) => keep(problem.slideId));
+    buildProblems = buildProblems.filter((problem) => keep(problem.slideId));
   }
 
   io.out(jsonCompactArrays(
@@ -787,6 +839,8 @@ async function validateCommand(argv: string[], io: CliIo): Promise<number> {
       errors,
       importGaps,
       overflows,
+      mathProblems,
+      buildProblems,
     },
     ['overflows'],
   ));
@@ -811,7 +865,19 @@ async function assetCommand(argv: string[], io: CliIo): Promise<number> {
   const failures = [];
   for (const path of paths) {
     try {
-      assets.push(await importAsset(deckDir, resolve(io.cwd, path)));
+      const asset = await importAsset(deckDir, resolve(io.cwd, path));
+      if (asset.kind === 'audio') {
+        // The waveform rides on the markup to paste, not as thousands of numbers.
+        const { waveform, ...rest } = asset;
+        assets.push({
+          ...rest,
+          markup: `<div data-element="audio" data-src="${rest.src}"`
+            + (waveform?.max.length ? ` data-waveform="${encodeWaveform(waveform)}"` : '')
+            + ` style="width:${AUDIO_BOX.waveform.w}px;height:${AUDIO_BOX.waveform.h}px"></div>`,
+        });
+      } else {
+        assets.push(asset);
+      }
     } catch (error) {
       // One unsupported file in a batch must not lose the imports that worked.
       failures.push({ path, message: error instanceof Error ? error.message : String(error) });
@@ -894,8 +960,9 @@ async function webCommand(argv: string[], io: CliIo): Promise<number> {
   // bundle or no display simply means no poster.
   let poster: string | null = null;
   if (!flags.has('no-poster')) {
+    let shots: string | null = null;
     try {
-      const shots = await mkdtemp(join(tmpdir(), 'web-poster-'));
+          shots = await tempDir('web-poster-');
       const { images } = await renderSlidesToPng({
         deckDir,
         deck: { ...deck, slides: [slide] },
@@ -915,7 +982,9 @@ async function webCommand(argv: string[], io: CliIo): Promise<number> {
         if (element.type === 'web') element.poster = poster;
       }
     } catch (error) {
-      io.err(`No poster captured (${error instanceof Error ? error.message : String(error)}); the slide still works, previews show an inert frame.`);
+      io.err(`No poster captured (${failureMessage(error)}); the slide still works, previews show an inert frame.`);
+    } finally {
+      if (shots) await removeTempDir(shots);
     }
   }
 
@@ -1183,15 +1252,21 @@ async function webCheckCommand(argv: string[], io: CliIo): Promise<number> {
   if (!size) throw new UsageError(`--size takes WIDTHxHEIGHT, not "${options.get('size')}".`);
   // Checked with the bridge in place, as it will run once imported, so a page
   // that calls `deckwerk.onActive` does not fail here for a missing global.
-  const staged = join(await mkdtemp(join(tmpdir(), 'web-check-')), positional[0].replace(/^.*[\\/]/, ''));
-  await writeFile(staged, injectWebBridgeRuntime(await readFile(pagePath, 'utf8')), 'utf8');
+  const stage = await tempDir('web-check-');
+  const staged = join(stage, positional[0].replace(/^.*[\\/]/, ''));
   const screenshot = options.get('screenshot');
-  const result = await checkWebPage({
-    pagePath: staged,
-    width: Number(size[1]),
-    height: Number(size[2]),
-    screenshot: screenshot ? resolve(io.cwd, screenshot) : null,
-  });
+  let result: Awaited<ReturnType<typeof checkWebPage>>;
+  try {
+    await writeFile(staged, injectWebBridgeRuntime(await readFile(pagePath, 'utf8')), 'utf8');
+    result = await checkWebPage({
+      pagePath: staged,
+      width: Number(size[1]),
+      height: Number(size[2]),
+      screenshot: screenshot ? resolve(io.cwd, screenshot) : null,
+    });
+  } finally {
+    await removeTempDir(stage);
+  }
   io.out(json({
     ...result,
     checked: pagePath,
@@ -1345,7 +1420,7 @@ function chatTargetFor(deckArg: string | undefined, options: Map<string, string>
 
 interface CommentRow extends Comment {
   /** 1-based, matching what a human sees in the editor's slide rail. */
-  slide: number;
+  slide: number | null;
   slideId: string;
   slideName: string;
   elementId?: string;
@@ -1355,7 +1430,7 @@ interface CommentRow extends Comment {
 function listComments(deck: Deck): CommentRow[] {
   const rows: CommentRow[] = [];
   deck.slides.forEach((slide, index) => {
-    const base = { slide: index + 1, slideId: slide.id, slideName: slide.name };
+    const base = { slide: slideProgress(deck.slides, index).number, slideId: slide.id, slideName: slide.name };
     for (const comment of slide.comments ?? []) rows.push({ ...base, ...comment });
     for (const element of slide.elements) {
       for (const comment of element.comments ?? []) {
@@ -1407,7 +1482,7 @@ async function applyTransaction(
   io: CliIo,
   extra: Record<string, unknown> = {},
 ): Promise<number> {
-  const live = await readLiveAgentContext(deckDir);
+  const live = await liveContext(deckDir);
   const expectedRevision = draft.expectedRevision
     ?? live?.deckRevision
     ?? deckRevision(await loadDeck(deckDir));
@@ -1477,10 +1552,12 @@ export async function currentContext(
   const digest = opts.digest
     ? { outline: deckOutline(deck), style: deckStyleDigest(deck) }
     : {};
-  const live = await readLiveAgentContext(deckDir);
+  const live = await liveContext(deckDir);
   if (live) {
+    const host = hostedDecks.get(resolve(deckDir));
     return {
       ...live,
+      ...(host ? { hostedBy: host.url, hostedDeckId: host.deckId } : {}),
       ...digest,
       scenes: opts.scenes ? live.scenes : [],
       diskRevision,
@@ -1605,9 +1682,9 @@ const restoreSettleMs = (): number => Number(process.env.DECKWERK_RESTORE_SETTLE
  * prefix), or is a time, meaning the newest version at or before it. What the
  * deck holds now becomes a version first, so a restore is itself undoable.
  *
- * Written as deck.json beside the deck. A collab server hosting it adopts the
- * file for everyone (and records the replacement); a save of its own landing
- * in the same instant would overwrite it, so the write is checked and retried.
+ * A deck a collaboration server hosts is restored through the server, as one
+ * transaction. Otherwise the version is written as deck.json, checked and
+ * rewritten should anything save over it in the same instant.
  */
 async function restoreVersion(deckDir: string, wanted: string, io: CliIo): Promise<number> {
   const versions = await listDeckVersions(deckDir);
@@ -1634,18 +1711,47 @@ async function restoreVersion(deckDir: string, wanted: string, io: CliIo): Promi
   if (theme && (theme.file !== currentThemeFile || theme.css !== currentTheme)) {
     await saveTheme(deckDir, theme.file, theme.css);
   }
+  const reply = {
+    restored: chosen.id,
+    at: chosen.at.toISOString(),
+    slides: deck.slides.length,
+    previous: kept?.id ?? 'unchanged since the newest version',
+    undo: `slide-agent history <deck> --restore ${kept?.id ?? versions.at(-1)?.id ?? '<id>'}`,
+  };
+
+  // A deck a server hosts is restored through it, as one transaction from
+  // the live deck to the version: everyone in it sees the restore land, and
+  // nothing anybody types meanwhile is written over.
+  if (await liveContext(deckDir) && hostedDecks.has(resolve(deckDir))) {
+    const host = hostedDecks.get(resolve(deckDir))!;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const live = await hostedLiveDeck(host);
+      const response = await request(deckDir, {
+        version: AGENT_PROTOCOL_VERSION,
+        id: requestId(),
+        kind: 'transaction',
+        transaction: {
+          version: 1,
+          expectedRevision: deckRevision(live),
+          label: `Restore version ${chosen.id}`,
+          operations: diffDecks(live, deck),
+        },
+      });
+      if (response.status === 'applied') {
+        io.out(json({ ...reply, live: true, revision: response.revision }));
+        return EXIT_OK;
+      }
+      if (response.status !== 'conflict') throw new Error(response.message ?? 'The server could not restore that version.');
+    }
+    throw new Error('The deck kept changing while the restore was sent (someone is editing it right now). Try again.');
+  }
+
   let written = '';
   for (let attempt = 0; attempt < 4; attempt++) {
     written = await saveDeck(deckDir, deck);
     await new Promise((resolveWait) => setTimeout(resolveWait, restoreSettleMs()));
     if (await readFile(join(deckDir, DECK_FILE), 'utf8') === written) {
-      io.out(json({
-        restored: chosen.id,
-        at: chosen.at.toISOString(),
-        slides: deck.slides.length,
-        previous: kept?.id ?? 'unchanged since the newest version',
-        undo: `slide-agent history <deck> --restore ${kept?.id ?? versions.at(-1)?.id ?? '<id>'}`,
-      }));
+      io.out(json(reply));
       return EXIT_OK;
     }
   }
@@ -1694,7 +1800,7 @@ function ensurePositionals(command: string, positional: string[], max: number): 
 /**
  * What `--slide` named, each flag holding one reference or a comma-separated
  * list. These are ids only once `resolveRequestedSlides` has run over them;
- * before that an entry may still be a slide number.
+ * before that an entry may still be a slide number or a range of them.
  */
 function requestedSlideIds(flags: Set<string>): string[] {
   return [...flags]
@@ -1714,7 +1820,7 @@ function slideIdForRef(deck: Deck, ref: string): string | null {
   // An exact id wins: a deck that came in from elsewhere may carry an id that
   // happens to be all digits, and the id the caller holds is never a guess.
   if (deck.slides.some((slide) => slide.id === ref)) return ref;
-  if (/^\d+$/.test(ref)) return deck.slides[Number(ref) - 1]?.id ?? null;
+  if (/^\d+$/.test(ref)) return deck.slides.filter((slide) => !slide.skipped)[Number(ref) - 1]?.id ?? null;
   return null;
 }
 
@@ -1730,18 +1836,39 @@ function resolveRequestedSlides(flags: Set<string>, deck: Deck): void {
   const refs = requestedSlideIds(flags);
   if (refs.length === 0) return;
   const missing: string[] = [];
-  const resolved = refs.map((ref) => {
-    const id = slideIdForRef(deck, ref);
-    if (id === null) missing.push(ref);
-    return id;
+  const resolved = refs.flatMap((ref) => {
+    const ids = slideIdsForRef(deck, ref);
+    if (ids === null) missing.push(ref);
+    return ids ?? [];
   });
   if (missing.length > 0) {
     throw new UsageError(`No such slide: ${missing.join(', ')}.`
-      + ` This deck has ${deck.slides.length} slides; name one by id or by its 1-based number.`
+      + ` This deck has ${deck.slides.length} slides; name one by id or by its 1-based number,`
+      + ' or a range of numbers from low to high (2-40).'
       + ' Run `slide-agent context` for the current outline.');
   }
   for (const flag of [...flags]) if (flag.startsWith('slide=')) flags.delete(flag);
   for (const id of resolved) flags.add(`slide=${id}`);
+}
+
+/**
+ * The slides one `--slide` entry names: an id, a number, or a range of
+ * numbers (`2-40`, both ends included). Null when any of it is not a slide —
+ * a range reaching past the deck or running backwards is a mistake to
+ * report, not one to clip silently.
+ */
+function slideIdsForRef(deck: Deck, ref: string): string[] | null {
+  const range = /^(\d+)-(\d+)$/.exec(ref);
+  // An id wins over a range, as it does over a number.
+  if (!range || deck.slides.some((slide) => slide.id === ref)) {
+    const id = slideIdForRef(deck, ref);
+    return id === null ? null : [id];
+  }
+  const first = Number(range[1]);
+  const last = Number(range[2]);
+  const visible = deck.slides.filter((slide) => !slide.skipped);
+  if (first < 1 || last < first || last > visible.length) return null;
+  return visible.slice(first - 1, last).map((slide) => slide.id);
 }
 
 /** `--selected` (default), `--slide <id>` (repeatable, or comma-separated) or `--all`. */
@@ -1759,8 +1886,35 @@ async function request(
   payload: Parameters<typeof writeAgentRequest>[1],
   timeoutMs?: number,
 ) {
+  const host = hostedDecks.get(resolve(deckDir));
+  if (host) return hostedRequest(host, payload, timeoutMs);
   const responsePath = await writeAgentRequest(deckDir, payload);
   return waitForAgentResponse(responsePath, timeoutMs);
+}
+
+/** The servers found hosting deck folders this run (cli/hostedDeck.ts), by folder. */
+const hostedDecks = new Map<string, HostedDeck>();
+
+/**
+ * Whoever holds the live deck for a folder: the desktop editor with it open,
+ * or a collaboration server hosting it. Either way the deck on disk trails
+ * the real document, and every change goes through `request` to them. Null
+ * when nobody does, and the folder on disk is the deck.
+ *
+ * A server that is running but does not answer is an error, never a reason
+ * to fall back to writing deck.json beside it.
+ */
+async function liveContext(deckDir: string): Promise<AgentContext | null> {
+  const desktop = await readLiveAgentContext(deckDir);
+  if (desktop) return desktop;
+  const host = await findHostingServer(deckDir);
+  if (!host) {
+    hostedDecks.delete(resolve(deckDir));
+    return null;
+  }
+  const context = await hostedContext(host);
+  hostedDecks.set(resolve(deckDir), host);
+  return context;
 }
 
 function requestId(): string {
@@ -2257,7 +2411,3 @@ function parseList(value: string | undefined, allowed: string[], label: string):
   return parts;
 }
 
-/** A scratch directory for the export a render is captured from. */
-export async function tempDir(prefix: string): Promise<string> {
-  return mkdtemp(join(tmpdir(), prefix));
-}

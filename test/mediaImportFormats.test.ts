@@ -1,9 +1,10 @@
-import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readdir, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createDeck, importAsset, originalAssetPath } from '../src/main/deckStore.js';
-import { probeMedia, videoCodec } from '../src/main/ffmpeg.js';
+import { getFfprobePath, probeMedia, run, videoCodec } from '../src/main/ffmpeg.js';
+import { AUDIO_WAVE_LEVELS, AUDIO_WAVE_SLICES } from '../src/shared/audio.js';
 import { classifyMediaName, originalDownloadName } from '../src/shared/media.js';
 import { MEDIA_FIXTURES, writeMediaFixtures } from './support/mediaFixtures.js';
 
@@ -107,14 +108,46 @@ describe('media import formats', () => {
     expect(h264.src).not.toContain('.h264.');
   }, 60_000);
 
-  it('substitutes a page-shaped box for a PDF, which nothing can probe', async () => {
+  it('measures a sound\'s length and waveform, and re-encodes what Safari cannot play', async () => {
+    const deckDir = join(root, 'deck-sound');
+    await createDeck(deckDir);
+
+    const mp3 = await importAsset(deckDir, files.get('voice.mp3')!);
+    expect(mp3).toMatchObject({ kind: 'audio', width: null, height: null });
+    expect(mp3.duration).toBeGreaterThan(0.4);
+    expect(mp3.duration).toBeLessThan(0.7);
+    // The tone swells from silence, so the waveform rises to its loudest at
+    // the end, with a quieter RMS core inside a band that reaches both ways.
+    const wave = mp3.waveform!;
+    expect(wave.max).toHaveLength(AUDIO_WAVE_SLICES);
+    expect(Math.max(...wave.max, ...wave.min)).toBe(AUDIO_WAVE_LEVELS);
+    // A slice of this short clip holds less than one cycle of the tone, so it
+    // may sit wholly above or below the line: compare stretches, not slices.
+    const swing = (from: number) => wave.max.slice(from, from + 50).reduce((sum, level, i) => sum + level + wave.min[from + i], 0);
+    const loudness = (from: number) => wave.rms.slice(from, from + 50).reduce((sum, level) => sum + level, 0);
+    expect(swing(50)).toBeLessThan(swing(AUDIO_WAVE_SLICES - 100));
+    expect(loudness(50)).toBeLessThan(loudness(AUDIO_WAVE_SLICES - 100));
+    expect(loudness(AUDIO_WAVE_SLICES - 100)).toBeLessThan(swing(AUDIO_WAVE_SLICES - 100));
+
+    const aiff = await importAsset(deckDir, files.get('mix.aiff')!);
+    expect(aiff.src).toMatch(/\.aac\.m4a$/);
+    expect(aiff.waveform?.rms).toHaveLength(AUDIO_WAVE_SLICES);
+    const codec = await run(getFfprobePath(), [
+      '-v', 'error', '-select_streams', 'a:0', '-show_entries', 'stream=codec_name', '-of', 'csv=p=0',
+      join(deckDir, aiff.src),
+    ]);
+    expect(codec.stdout.trim()).toBe('aac');
+  }, 60_000);
+
+  it('sizes a PDF from its page, which ffprobe cannot open', async () => {
     const deckDir = join(root, 'deck-pdf');
     await createDeck(deckDir);
 
     const asset = await importAsset(deckDir, files.get('paper.pdf')!);
 
     expect(asset.kind).toBe('image');
-    expect([asset.width, asset.height]).toEqual([1400, 1000]);
+    // The fixture's MediaBox is 140x105 pt, at 96 px per 72 pt.
+    expect([asset.width, asset.height]).toEqual([187, 140]);
   }, 60_000);
 
   it('content-addresses every format, so a re-drop copies nothing', async () => {
@@ -129,6 +162,29 @@ describe('media import formats', () => {
     // Two of the five leave an original beside a conversion; nothing doubles.
     expect(await readdir(join(deckDir, 'assets'))).toHaveLength(names.length + 2);
   }, 120_000);
+
+  it('shortens an overlong name, keeping its start, its extension and its original', async () => {
+    // BUG: a name as long as a URL (the Keynote importer met a 248-character
+    // one) was kept whole; with the hash and `.h264.mp4` added it passed the
+    // 255-byte limit on a file name and the import failed with ENAMETOOLONG.
+    const deckDir = join(root, 'deck-long-name');
+    await createDeck(deckDir);
+    const long = '68747470733a2f2f'.repeat(15);
+    const sources = join(root, 'long-name');
+    await mkdir(sources, { recursive: true });
+    const source = join(sources, `${long}.mov`);
+    await copyFile(files.get('screen.mov')!, source);
+
+    const asset = await importAsset(deckDir, source);
+
+    const name = asset.src.slice('assets/'.length);
+    expect(name.startsWith(long.slice(0, 60))).toBe(true);
+    expect(name).toMatch(/\.h264\.mp4$/);
+    for (const file of await readdir(join(deckDir, 'assets'))) expect(file.length).toBeLessThanOrEqual(120);
+    // "Download original" still finds the dropped file beside the conversion.
+    const original = originalAssetPath(deckDir, asset.src);
+    expect(Buffer.compare(await readFile(original), await readFile(source))).toBe(0);
+  }, 60_000);
 
   it('reports a duration for video and none for stills', async () => {
     const deckDir = join(root, 'deck-duration');

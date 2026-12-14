@@ -4,7 +4,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { JSDOM } from 'jsdom';
 import { validateDeckIntegrity } from '../src/shared/agent.js';
-import type { Deck, Slide } from '../src/shared/deck.js';
+import type { Deck, HtmlEl, Slide } from '../src/shared/deck.js';
 import { sameSlideContent } from '../src/shared/htmlSlides.js';
 import { electronBinary } from './support/browserSession.js';
 import { extraFuzzSeeds } from './support/fuzzSeeds.js';
@@ -28,8 +28,12 @@ import {
  * lists, maths with an escaped dollar, pictures, shapes, flex layouts, layout
  * slots, builds) and put it first, last or after a named slide; export slides
  * and edit them the way an agent with an HTML parser does — rewrite a phrase,
- * add, remove and restyle objects, toggle builds, reorder, delete and add
- * sections; re-save a page untouched; apply the same page twice; save
+ * add, remove and restyle objects, toggle builds, rewrite or clear a
+ * section's notes aside and toggle its skip, reorder, delete and add
+ * sections; export scattered slides by number and edit, reverse and add to
+ * them (they keep their places); copy a slide into a new page as its section
+ * without its id (notes, skip and every build step come along); re-save a
+ * page untouched; apply the same page twice; save
  * without applying and let the watcher sync it. The person's moves are what
  * people do in a session: notes, comments and replies to them, skipping a slide, rewriting a
  * phrase, adding and deleting slides — on a hosted deck over the WebSocket,
@@ -91,6 +95,8 @@ class Walk {
   private pages = 0;
   /** A page the agent last synced, for re-applying it. */
   private lastPage: string | null = null;
+  /** HTML regions the fixture starts with; any other SVG fallback is one the walk caused. */
+  private readonly fixtureRegions = new Set<string>();
 
   constructor(readonly ws: AgentWorkspace, readonly seed: number) {
     this.next = random(seed);
@@ -119,11 +125,23 @@ class Walk {
   async begin(): Promise<void> {
     const deck = await this.ws.deck();
     for (const slide of deck.slides) {
+      for (const element of slide.elements) if (element.type === 'html') this.fixtureRegions.add(element.id);
       this.order.push(slide.id);
       this.slides.set(slide.id, {
         markers: new Set(), notes: slide.notes, skipped: slide.skipped ?? false, comments: slide.comments?.length ?? 0,
       });
     }
+  }
+
+  /** Visible slides' indices in `this.order`; CLI numeric refs count only these. */
+  visibleIndices(): number[] {
+    return this.order.map((_, index) => index).filter((index) => !this.slides.get(this.order[index])!.skipped);
+  }
+
+  /** 1-based visible rail number for `this.order[index]`, or null if skipped. */
+  visibleNumberOf(index: number): number | null {
+    const pos = this.visibleIndices().indexOf(index);
+    return pos >= 0 ? pos + 1 : null;
   }
 
   /* --- the agent ------------------------------------------------------------ */
@@ -184,10 +202,13 @@ class Walk {
     for (const section of fresh) {
       page = page.replace(/<section class="slide" data-placeholder="true">\s*<h1 class="role-title">Title<\/h1>\s*<\/section>/, section.html);
     }
-    const where = this.pick(['last', 'last', 'first', 'number', 'id']);
-    const anchorIndex = Math.floor(this.next() * this.order.length);
+    const visible = this.visibleIndices();
+    const where = this.pick(['last', 'last', 'first', ...(visible.length > 0 ? ['number' as const] : []), 'id']);
+    const anchorIndex = where === 'number'
+      ? this.pick(visible)
+      : Math.floor(this.next() * this.order.length);
     const after = where === 'first' ? '0'
-      : where === 'number' ? String(anchorIndex + 1)
+      : where === 'number' ? String(this.visibleNumberOf(anchorIndex)!)
         : where === 'id' ? this.order[anchorIndex] : null;
     const file = `add-${++this.pages}.html`;
     const watched = after === null && this.ws.saveWatched && this.chance(0.4);
@@ -237,7 +258,13 @@ class Walk {
     // What each object's markup was, so "touched" means changed on balance:
     // a build toggled on and off again is no edit, and the merge agrees.
     // (Attribute order aside: a parser that removes and re-adds an attribute moves it.)
-    const markupOf = (object: Element) => [...object.attributes].map((attr) => `${attr.name}=${attr.value}`)
+    // A build effect or duration on an object with no build says nothing (an
+    // effect given and the build then toggled off leaves one behind): the
+    // object is as exported, so a person's rewording of it stands (nightly
+    // seed 20261030).
+    const markupOf = (object: Element) => [...object.attributes]
+      .filter((attr) => object.hasAttribute('data-build') || !attr.name.startsWith('data-build-'))
+      .map((attr) => `${attr.name}=${attr.value}`)
       .sort().join(' ') + object.innerHTML;
     const exportedMarkup = new Map([...doc.querySelectorAll('[data-element-id]')]
       .map((object) => [object.getAttribute('data-element-id')!, markupOf(object)]));
@@ -249,9 +276,13 @@ class Walk {
       for (let move = 0; move < moves; move++) {
         const objects = [...section.querySelectorAll(':scope > [data-element-id]')];
         const texts = [...section.querySelectorAll('[data-text-content]')];
-        const op = this.pick(['retext', 'retext', 'add', 'remove', 'restyle', 'build', 'effect', 'effect']);
+        const op = this.pick(['retext', 'retext', 'add', 'shape', 'remove', 'restyle', 'build', 'effect', 'effect', 'notes', 'skip']);
         const holding = texts.filter((text) => [...markersOf(id)].some((marker) => text.textContent?.includes(marker)));
-        if (op === 'retext' && holding.length > 0) {
+        if (op === 'notes' || op === 'skip') {
+          // What the section carries besides its objects: the notes aside
+          // and the skip. The page's version is the one that lands.
+          edits.push(this.editSlideState(doc, section, op));
+        } else if (op === 'retext' && holding.length > 0) {
           const text = this.pick(holding);
           const old = [...markersOf(id)].find((marker) => text.innerHTML.includes(marker))!;
           const token = this.token();
@@ -300,6 +331,22 @@ class Walk {
           }
           effected.add(object);
           edits.push(`change a build effect in ${id}`);
+        } else if (op === 'shape') {
+          // A one-primitive SVG written fresh into the exported section: it
+          // lands as a native shape (bug #26), dash and opacity kept (#27),
+          // and every later untouched export of the slide re-saves as no change.
+          const holder = doc.createElement('div');
+          const left = 120 + Math.floor(this.next() * 1200);
+          const top = 100 + Math.floor(this.next() * 800);
+          const dash = this.pick(['', ' stroke-dasharray="8 6"', ' stroke-dasharray="0 8" stroke-linecap="round"']);
+          holder.innerHTML = this.chance(0.5)
+            ? `<svg style="position:absolute; left:${left}px; top:${top}px; width:400px; height:20px;" viewBox="0 0 400 20">`
+              + `<line x1="0" y1="10" x2="400" y2="10" stroke="#225588" stroke-width="4"${dash}`
+              + `${this.chance(0.5) ? ' stroke-opacity="0.5"' : ''}></line></svg>`
+            : `<svg style="position:absolute; left:${left}px; top:${top}px; width:240px; height:160px;" viewBox="0 0 240 160">`
+              + `<ellipse cx="120" cy="80" rx="110" ry="70" fill="#cc5533" fill-opacity="0.4" stroke="#333333" stroke-width="4"${dash}></ellipse></svg>`;
+          section.appendChild(holder.firstElementChild!);
+          edits.push(`add a shape to ${id}`);
         } else {
           const token = this.token();
           const paragraph = doc.createElement('p');
@@ -415,6 +462,169 @@ class Walk {
           + `the deck has ${String(entry.action.value)}/${String(entry.action.duration)}`);
       }
     }
+  }
+
+  /** Rewrite a section's notes aside (adding one, or emptying it), or toggle its data-skipped; the model follows. */
+  editSlideState(doc: Document, section: Element, op: 'notes' | 'skip'): string {
+    const id = section.getAttribute('data-slide-id')!;
+    const model = this.slides.get(id)!;
+    if (op === 'skip') {
+      if (section.hasAttribute('data-skipped')) section.removeAttribute('data-skipped');
+      else section.setAttribute('data-skipped', 'true');
+      model.skipped = section.hasAttribute('data-skipped');
+      return `${model.skipped ? 'skip' : 'un-skip'} ${id} on the page`;
+    }
+    let aside = section.querySelector(':scope > aside.notes');
+    if (!aside) {
+      aside = doc.createElement('aside');
+      aside.className = 'notes';
+      section.appendChild(aside);
+    }
+    const notes = this.chance(0.2) ? '' : `Notes ${this.token()}`;
+    // Indented the way a person (or a serializer) writes an aside: the
+    // indentation and the blank lines around it are markup, not notes.
+    aside.textContent = notes ? `\n      ${notes}\n    ` : '';
+    model.notes = notes;
+    return `${notes ? 'rewrite' : 'clear'} the notes of ${id} on the page`;
+  }
+
+  /**
+   * Export scattered slides by number (`--slide 2,7,11`), edit inside them,
+   * sometimes trade their places or add a slide after one of them, and save.
+   * The slides keep their places in the deck; only what the page reorders
+   * trades them, and `moved` counts exactly the slides that moved.
+   */
+  async editScattered(): Promise<void> {
+    const visible = this.visibleIndices();
+    const places: number[] = [];
+    const want = this.pick([2, 3]);
+    for (let attempt = 0; attempt < 30 && places.length < want && visible.length > 0; attempt++) {
+      const index = this.pick(visible);
+      if (places.every((other) => Math.abs(other - index) > 1)) places.push(index);
+    }
+    if (places.length < 2) return this.editPage();
+    places.sort((a, b) => a - b);
+    const scope = places.map((index) => this.order[index]);
+    const numbers = places.map((index) => this.visibleNumberOf(index)!);
+    const exported = await this.ws.run('inspect', '.', '--html', '--slide', numbers.join(','));
+    this.expect(exported.code === 0, `inspect failed: ${exported.stderr}`);
+    const dom = new JSDOM(exported.stdout);
+    const doc = dom.window.document;
+    const body = doc.body;
+    const sections = [...body.querySelectorAll(':scope > section')];
+    const edits: string[] = [];
+    for (const section of sections) {
+      const id = section.getAttribute('data-slide-id')!;
+      const markers = this.slides.get(id)!.markers;
+      const holding = [...section.querySelectorAll('[data-text-content]')]
+        .filter((text) => [...markers].some((marker) => text.textContent?.includes(marker)));
+      if (holding.length > 0 && this.chance(0.7)) {
+        const text = this.pick(holding);
+        const old = [...markers].find((marker) => text.innerHTML.includes(marker))!;
+        const token = this.token();
+        text.innerHTML = text.innerHTML.replace(old, token);
+        markers.delete(old);
+        this.gone.add(old);
+        markers.add(token);
+        edits.push(`retext ${id}`);
+      }
+      if (this.chance(0.3)) edits.push(this.editSlideState(doc, section, this.pick(['notes', 'skip'] as const)));
+    }
+    const permuted = this.chance(0.5);
+    if (permuted) {
+      for (const section of [...sections].reverse()) body.appendChild(section);
+      edits.push('reverse the sections');
+    }
+    let added: { section: Element; markers: string[] } | null = null;
+    if (this.chance(0.3)) {
+      const fresh = this.section();
+      const holder = doc.createElement('div');
+      holder.innerHTML = fresh.html;
+      const section = holder.firstElementChild!;
+      body.insertBefore(section, this.pick([...body.querySelectorAll(':scope > section'), null]));
+      added = { section, markers: fresh.markers };
+      edits.push('add a slide');
+    }
+    const file = `scattered-${++this.pages}.html`;
+    this.log(`edit scattered [${scope.join(', ')}] (slides ${places.map((index) => index + 1).join(',')}): ${edits.join('; ') || 'nothing'}`);
+    await this.ws.write(file, dom.serialize());
+    const reply = await this.apply(file);
+    const changes = this.landed(reply);
+    const authored = (reply.json.slides as Array<{ id: string }>).map((slide) => slide.id);
+    this.expect(changes.deleted.length === 0, `a scattered save deleted: ${JSON.stringify(changes)}`);
+    this.expect(changes.inserted.length === (added ? 1 : 0), `expected ${added ? 1 : 0} inserted, got ${JSON.stringify(changes)}`);
+    this.expect(changes.replaced.every((id) => scope.includes(id)), `replaced a slide outside the page: ${JSON.stringify(changes)}`);
+    this.expect(permuted ? changes.moved <= scope.length : changes.moved === 0,
+      `${permuted ? 'a reversed' : 'an unreordered'} scattered page moved ${changes.moved} slides`);
+
+    // The exported slides fill their own places in the page's order; a new
+    // section follows the slide of the section before it (or, first in the
+    // page, precedes the slide of the one after it).
+    const pageOrder = [...body.querySelectorAll(':scope > section')];
+    const kept = authored.filter((id) => scope.includes(id));
+    const newId = added ? authored[pageOrder.indexOf(added.section)] : null;
+    const next = this.order.map((id) => (scope.includes(id) ? kept[scope.indexOf(id)] : id));
+    if (newId && added) {
+      const at = pageOrder.indexOf(added.section);
+      const anchor = at > 0 ? next.indexOf(authored[at - 1]) + 1 : next.indexOf(authored[at + 1]);
+      next.splice(anchor, 0, newId);
+      this.slides.set(newId, { markers: new Set(added.markers), notes: '', skipped: false, comments: 0 });
+    }
+    this.order.splice(0, this.order.length, ...next);
+    this.lastPage = file;
+    const stamped = sectionIds(await this.ws.read(file));
+    this.expect(stamped.join() === authored.join(), `the page is stamped [${stamped}], the deck has [${authored}]`);
+  }
+
+  /**
+   * Copy a slide into a new page the way the brief says — its exported
+   * section with the slide id deleted, its phrases made new — and land it.
+   * The copy keeps the source's notes, skip and every build step.
+   */
+  async copySlide(): Promise<void> {
+    const sourceId = this.pick(this.order);
+    const source = this.slides.get(sourceId)!;
+    const sourceSlide = (await this.ws.deck()).slides.find((slide) => slide.id === sourceId)!;
+    const exported = await this.ws.run('inspect', '.', '--html', '--slide', sourceId);
+    this.expect(exported.code === 0, `inspect failed: ${exported.stderr}`);
+    const section = new JSDOM(exported.stdout).window.document.querySelector('body > section')!;
+    for (const attribute of ['data-slide-id', 'data-base', 'data-base-ids']) section.removeAttribute(attribute);
+    let copy = section.outerHTML;
+    const markers: string[] = [];
+    for (const marker of source.markers) {
+      const token = this.token();
+      copy = copy.split(marker).join(token);
+      markers.push(token);
+    }
+    const start = await this.ws.run('new', '.', '--count', '1');
+    this.expect(start.code === 0, `new failed: ${start.stderr}`);
+    const page = start.stdout.replace(
+      /<section class="slide" data-placeholder="true">\s*<h1 class="role-title">Title<\/h1>\s*<\/section>/, () => copy);
+    const visible = this.visibleIndices();
+    const useNumber = visible.length > 0 && this.chance(0.5);
+    const anchorIndex = useNumber ? this.pick(visible) : Math.floor(this.next() * this.order.length);
+    const after = useNumber ? String(this.visibleNumberOf(anchorIndex)!) : null;
+    const file = `copy-${++this.pages}.html`;
+    this.log(`copy ${sourceId} into a new page (apply${after === null ? '' : ` --after ${after}`})`);
+    await this.ws.write(file, page);
+    const changes = this.landed(await this.apply(file, after === null ? [] : ['--after', after]));
+    this.expect(changes.inserted.length === 1 && changes.replaced.length === 0 && changes.deleted.length === 0,
+      `a copy did not land as one new slide: ${JSON.stringify(changes)}`);
+    const [id] = changes.inserted;
+    const copied = (await this.ws.deck()).slides.find((slide) => slide.id === id)!;
+    // The fixture's two-primitive SVG stays an HTML region in a copy too, under
+    // the id the copy minted for it (nightly seeds 20261029, 20261030).
+    const regions = new Set(sourceSlide.elements
+      .filter((element) => element.type === 'html' && this.fixtureRegions.has(element.id))
+      .map((element) => (element as HtmlEl).html));
+    for (const element of copied.elements) {
+      if (element.type === 'html' && regions.has(element.html)) this.fixtureRegions.add(element.id);
+    }
+    this.expect(copied.timeline.length === sourceSlide.timeline.length,
+      `the copy of ${sourceId} has ${copied.timeline.length} build steps, the slide ${sourceSlide.timeline.length}`);
+    this.order.splice(after === null ? this.order.length : anchorIndex + 1, 0, id);
+    this.slides.set(id, { markers: new Set(markers), notes: source.notes, skipped: source.skipped, comments: 0 });
+    this.lastPage = file;
   }
 
   /** Export slides and save the page as it came: nothing may change. */
@@ -719,6 +929,10 @@ class Walk {
       this.expect((slide.comments?.length ?? 0) === model.comments,
         `slide ${slide.id} has ${slide.comments?.length ?? 0} comments, expected ${model.comments}`);
       for (const element of slide.elements) {
+        // Every SVG the walk writes draws one primitive: none may land inert.
+        this.expect(!(element.type === 'html' && element.fallbackReason?.startsWith('SVG')
+          && !this.fixtureRegions.has(element.id)),
+          `slide ${slide.id}: a one-primitive SVG landed as an HTML fallback in ${element.id}`);
         if (element.type !== 'text') continue;
         this.expect(!element.html.includes('class="katex'), `slide ${slide.id}: rendered KaTeX stored as text in ${element.id}`);
         this.expect(!/(^|[^\\])\$5/.test(element.html), `slide ${slide.id}: an escaped dollar lost its escape in ${element.id}`);
@@ -754,9 +968,12 @@ function diffDecks(left: Deck, right: Deck): string {
 }
 
 const MOVES: Record<WorkspaceKind, Array<[keyof Walk & string, number]>> = {
-  offline: [['addPage', 4], ['editPage', 6], ['resaveUntouched', 2], ['reapply', 1], ['human', 3]],
-  desktop: [['addPage', 4], ['editPage', 6], ['resaveUntouched', 2], ['reapply', 1], ['human', 3]],
-  hosted: [['addPage', 4], ['editPage', 6], ['resaveUntouched', 2], ['reapply', 1], ['human', 3], ['raceAPerson', 2], ['rewriteDeckJson', 2]],
+  offline: [['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3]],
+  desktop: [['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3]],
+  hosted: [
+    ['addPage', 4], ['editPage', 6], ['editScattered', 2], ['copySlide', 2], ['resaveUntouched', 2], ['reapply', 1], ['human', 3],
+    ['raceAPerson', 2], ['rewriteDeckJson', 2],
+  ],
 };
 
 let ws: AgentWorkspace | null = null;

@@ -1,14 +1,15 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
-import { copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Deck } from '@shared/deck.js';
 import { exportDeck } from '../main/exportDeck.js';
-import { tempDir } from './agentCli.js';
-import { electronFailure, headlessElectronArgs } from './electronDisplay.js';
+import { writeFileNamed } from '../main/writeFailure.js';
+import { removeTempDir, tempDir, trackHelper } from './scratch.js';
+import { electronChildEnv, electronFailure, headlessElectronArgs } from './electronDisplay.js';
 
 /**
  * Optional PNGs of slides, captured from the shared presentation renderer.
@@ -37,29 +38,54 @@ export interface RenderRequest {
    * would be absurd.
    */
   bundleDir?: string;
+  /**
+   * A fixed pause after each slide loads, before the capture waits for its
+   * media. Defaults to 400 ms; tests set 0 to prove the media wait alone is
+   * what puts pictures and clips in the PNG.
+   */
+  settleMs?: number;
+  /** How long one slide's pictures and clips may take to be paintable. */
+  mediaTimeoutMs?: number;
 }
 
 export interface RenderedImage {
   slideId: string;
   number: number;
   path: string;
+  /**
+   * Media on the slide that failed to load, or was still not paintable when
+   * the wait ran out, so the PNG may be missing it. Absent when every picture
+   * and clip was on screen.
+   */
+  problems?: string[];
 }
 
 export interface RenderResult {
   images: RenderedImage[];
-  /** Path of the tiled overview, when one was requested. */
+  /** Path of the (first) tiled overview, when one was requested. */
   contactSheet: string | null;
+  /** Every tiled overview, in slide order: one per CONTACT_SHEET_SLIDES slides. */
+  contactSheets: string[];
 }
 
 export async function renderSlidesToPng(request: RenderRequest): Promise<RenderResult> {
-  // A bundle made here is the deck's whole web export, media and all; it is
-  // this render's scratch and goes once the captures are written.
+  // A bundle made here is this render's scratch: the export of the requested
+  // slides, their media included. It goes once the captures are written or
+  // the render fails (and, through `cleanUpOnSignals`, when the CLI is
+  // stopped). It lives in os.tmpdir(), so TMPDIR moves it.
   const ownBundle = request.bundleDir ? null : await tempDir('slide-agent-bundle-');
   try {
-    if (ownBundle) await exportDeck(request.deckDir, request.deck, ownBundle);
+    // Only what the captured slides show: a deck can carry a gigabyte of
+    // media, and one unreadable file on a slide nobody asked for must not
+    // fail the render of every other slide.
+    if (ownBundle) {
+      await exportDeck(request.deckDir, request.deck, ownBundle, undefined, {
+        onlySlides: new Set(request.slides.map((slide) => slide.id)),
+      });
+    }
     return await captureSlides(request, request.bundleDir ?? ownBundle!);
   } finally {
-    if (ownBundle) await rm(ownBundle, { recursive: true, force: true });
+    if (ownBundle) await removeTempDir(ownBundle);
   }
 }
 
@@ -68,7 +94,7 @@ async function captureSlides(request: RenderRequest, bundleDir: string): Promise
   // export handed in here is the folder the author is about to publish.
   await mkdir(request.outDir, { recursive: true });
   const jobPath = join(request.outDir, 'capture-job.json');
-  await writeFile(jobPath, JSON.stringify({
+  await writeFileNamed(jobPath, JSON.stringify({
     bundleDir,
     outDir: request.outDir,
     slides: request.slides,
@@ -77,19 +103,37 @@ async function captureSlides(request: RenderRequest, bundleDir: string): Promise
     built: request.built,
     contactSheet: request.contactSheet ?? false,
     selectedElementIds: request.selectedElementIds,
+    ...(request.settleMs !== undefined ? { settleMs: request.settleMs } : {}),
+    mediaTimeoutMs: request.mediaTimeoutMs ?? MEDIA_TIMEOUT_MS,
     // SLIDE_AGENT_DEBUG=1 keeps the capture's own diagnostics on stderr, which
     // is the only way to see inside a headless render that came out wrong.
     debug: process.env.SLIDE_AGENT_DEBUG === '1',
   }), 'utf8');
 
-  const stdout = await runElectron(captureScript(), jobPath, {
-    timeoutMs: captureTimeoutMs(request.slides.length),
-    describe: (seconds) => `Capturing ${request.slides.length} slide(s) exceeded ${seconds} seconds; `
-      + 'render fewer slides at a time with --slide, or set SLIDE_AGENT_DEBUG=1 to see where it stalls.',
-  });
-  const parsed = JSON.parse(stdout) as { images: RenderedImage[]; contactSheet?: string | null };
-  return { images: parsed.images, contactSheet: parsed.contactSheet ?? null };
+  let stdout: string;
+  try {
+    stdout = await runElectron(captureScript(), jobPath, {
+      timeoutMs: captureTimeoutMs(request.slides.length),
+      describe: (seconds) => `Capturing ${request.slides.length} slide(s) exceeded ${seconds} seconds; `
+        + 'render fewer slides at a time with --slide, or set SLIDE_AGENT_DEBUG=1 to see where it stalls.',
+    });
+  } finally {
+    // The capture's instructions, not one of its results.
+    await rm(jobPath, { force: true });
+  }
+  const parsed = JSON.parse(stdout) as { images: RenderedImage[]; contactSheets?: string[] };
+  const contactSheets = parsed.contactSheets ?? [];
+  return { images: parsed.images, contactSheet: contactSheets[0] ?? null, contactSheets };
 }
+
+/**
+ * How long one slide's media may take to become paintable before the
+ * capture goes ahead and names what is missing. Well inside the per-slide
+ * share of `captureTimeoutMs`, so a deck of slow clips is reported, not killed.
+ * CI runners decode large fixtures alongside parallel browser suites, so give
+ * CI the same 3x headroom as `WEB_CHECK_BUDGET` and `captureTimeoutMs`.
+ */
+const MEDIA_TIMEOUT_MS = process.env.CI ? 30_000 : 8_000;
 
 function captureScript(): string {
   // Resolved from this module, not from the cwd: the CLI is normally run from
@@ -152,21 +196,22 @@ export async function checkWebPage(request: {
   }
 
   await mkdir(cacheDir, { recursive: true });
+  await pruneWebCheckCache(cacheDir, ttlMs);
   const dir = await tempDir('slide-agent-web-check-');
   const jobPath = join(dir, 'check-job.json');
-  await writeFile(jobPath, JSON.stringify({
-    ...request,
-    screenshot: cachedPng,
-    settleMs: 800,
-  }), 'utf8');
   const script = fileURLToPath(new URL('../../scripts/check-web-page.cjs', import.meta.url));
   let checked: WebPageCheck;
   try {
+    await writeFileNamed(jobPath, JSON.stringify({
+      ...request,
+      screenshot: cachedPng,
+      settleMs: 800,
+    }), 'utf8');
     checked = JSON.parse(await runElectron(script, jobPath, WEB_CHECK_BUDGET)) as WebPageCheck;
   } finally {
-    await rm(dir, { recursive: true, force: true });
+    await removeTempDir(dir);
   }
-  await writeFile(cachedJson, JSON.stringify({ ...checked, screenshot: null }), 'utf8');
+  await writeFileNamed(cachedJson, JSON.stringify({ ...checked, screenshot: null }), 'utf8');
   if (request.screenshot) await copyFile(cachedPng, request.screenshot);
   return {
     ...checked,
@@ -174,6 +219,23 @@ export async function checkWebPage(request: {
     cacheHit: false,
     durationMs: Date.now() - started,
   };
+}
+
+/**
+ * Drop cached checks past their TTL. They are never read again, and the cache
+ * sits in the OS temp folder, which on a quota'd tmpfs every page check used
+ * to grow by a screenshot for good.
+ */
+async function pruneWebCheckCache(cacheDir: string, ttlMs: number): Promise<void> {
+  const now = Date.now();
+  for (const name of await readdir(cacheDir).catch(() => [] as string[])) {
+    const path = join(cacheDir, name);
+    try {
+      if (now - (await stat(path)).mtimeMs > ttlMs) await rm(path, { force: true });
+    } catch {
+      // Gone already (another check pruned it): nothing to do.
+    }
+  }
 }
 
 export interface WebPageCheck {
@@ -224,8 +286,9 @@ function runElectron(script: string, jobPath: string, budget: ElectronBudget): P
   return new Promise((resolvePromise, reject) => {
     const child = spawn(electronBinary(), [script, jobPath, ...headlessElectronArgs()], {
       stdio: ['ignore', 'pipe', 'pipe'],
-      env: { ...process.env, ELECTRON_DISABLE_SECURITY_WARNINGS: '1' },
+      env: electronChildEnv(),
     });
+    trackHelper(child);
     let out = '';
     let err = '';
     let settled = false;

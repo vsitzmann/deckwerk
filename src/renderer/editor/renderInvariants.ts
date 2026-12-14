@@ -21,6 +21,8 @@
  */
 import type { Slide } from '../../shared/deck.js';
 import { renderSlide } from '../player/render.js';
+import { ungateVideoLoad } from '../player/mediaLoadGate.js';
+import { releaseDecodedVideo } from '../player/decodedVideoPool.js';
 
 /** Nodes the editor adds on top of a player render; not part of the model. */
 const EDITOR_ONLY_SELECTOR = [
@@ -49,6 +51,8 @@ const IGNORED_ATTRIBUTES = new Set([
   // player stamps the owning element id on videos it reuses across slides.
   'preload',
   'data-player-element-id',
+  // The canvas decodes a newly shown slide's pictures off the main thread.
+  'decoding',
 ]);
 
 /**
@@ -92,6 +96,26 @@ export function findRenderDivergences(
   const live = slideLayer.querySelector<HTMLElement>(':scope > .slide');
   if (!live) return [];
   const fresh = renderSlide(slide, { resolveSrc, mediaPreload: 'metadata' });
+  try {
+    return compareSlides(live, fresh, slide, options);
+  } finally {
+    // The fresh render exists only to be read. Its videos were handed to the
+    // load gate and given a source; a media element starts fetching once the
+    // task that set its source ends, detached or not. Release them before it
+    // does, so a check costs the network nothing (see `inert`).
+    for (const video of fresh.querySelectorAll('video')) {
+      ungateVideoLoad(video);
+      releaseDecodedVideo(video);
+    }
+  }
+}
+
+function compareSlides(
+  live: HTMLElement,
+  fresh: HTMLElement,
+  slide: Slide,
+  options: { skipElementIds?: Iterable<string> },
+): RenderDivergence[] {
   const skip = new Set(options.skipElementIds ?? []);
   const divergences: RenderDivergence[] = [];
 
@@ -189,15 +213,45 @@ export function reportRenderDivergences(
 }
 
 /**
+ * A document with no browsing context, to hold the copies the check compares.
+ *
+ * A copy of a `<video>` made in the page is a live element: it loads its
+ * source like any other, and the canvas's clips were fetched again by every
+ * check (test builds run one after each in-place patch). Several requests for
+ * one clip at once is what Chromium's HTTP cache handles worst — a range
+ * request that gives up waiting for another writer dooms the entry, and every
+ * byte of the clip the editor already had was downloaded again by the next
+ * viewer (mediaTransferBudgetBrowser). Nothing in a document without a
+ * browsing context loads anything.
+ */
+let inertDocument: Document | null = null;
+function inert(): Document {
+  inertDocument ??= document.implementation.createHTMLDocument('');
+  return inertDocument;
+}
+
+/**
  * Strip the editor's own decorations and runtime-measured values so what is
  * left is only what the model is supposed to determine.
  */
 function normalize(node: HTMLElement): HTMLElement {
-  const clone = node.cloneNode(true) as HTMLElement;
+  const clone = inert().importNode(node, true) as HTMLElement;
   for (const extra of clone.querySelectorAll(EDITOR_ONLY_SELECTOR)) extra.remove();
   // Effect filter definitions carry generated ids that differ per render.
   for (const svg of clone.querySelectorAll('svg')) {
     if (svg.querySelector('filter')) svg.remove();
+  }
+  // A sound's playback state (progress, the button's icon, the clock) is the
+  // `<audio>` drawing itself as it plays, and its waveform may still be on its
+  // way from the file: neither is the model's to decide.
+  for (const body of clone.querySelectorAll<HTMLElement>('.audio-body')) {
+    body.classList.remove('audio-playing', 'audio-started');
+    body.style.removeProperty('--audio-progress');
+    for (const live of body.querySelectorAll('.audio-wave, .audio-play, .audio-clock')) {
+      live.replaceChildren();
+      live.removeAttribute('aria-label');
+      live.removeAttribute('data-wave-key');
+    }
   }
   const autoFitting = clone.dataset.autoFit === 'true';
   const walk = (el: Element): void => {

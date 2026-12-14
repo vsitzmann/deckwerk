@@ -4,14 +4,19 @@ import { cp, mkdir, readFile, readdir, rename, rm, stat, writeFile } from 'node:
 import { basename, dirname, extname, join, resolve, sep } from 'node:path';
 import { type Deck, emptyDeck, parseDeck } from '@shared/deck.js';
 import type { ImportedAsset } from '@shared/ipc.js';
-import { classifyMediaName, CONVERTED_IMAGE_EXTS, importedAssetName, originalAssetCandidates } from '@shared/media.js';
+import {
+  capAssetStem, classifyMediaName, CONVERTED_IMAGE_EXTS, WEB_SAFE_AUDIO_EXTS, importedAssetName, importedVideoExtension, originalAssetCandidates,
+} from '@shared/media.js';
 import { serializeSpeakerNotes, SPEAKER_NOTES_FILE } from '@shared/speakerNotes.js';
 import { HISTORY_FILES } from '@shared/editHistory.js';
 import { VERSIONS_DIR } from './deckVersions.js';
-import { convertImageToPng, isWebSafeCodec, probeMedia, transcodeToH264, videoCodec } from './ffmpeg.js';
+import {
+  audioWaveform, convertImageToPng, isWebSafeCodec, probeMedia, transcodeToAac, transcodeToH264, videoCodec,
+} from './ffmpeg.js';
 import { needsFastStart, writeFastStart } from './mp4FastStart.js';
 import { copyFileStreamed } from './copyFileStreamed.js';
 import { convertHeicToPng } from './heic.js';
+import { pdfPageSize } from './pdfPageSize.js';
 
 /**
  * Reading and writing deck folders.
@@ -25,6 +30,8 @@ import { convertHeicToPng } from './heic.js';
 
 export const DECK_FILE = 'deck.json';
 export const ASSETS_DIR = 'assets';
+/** Beside a deck that mirrors a server deck: which one, and the last server state seen (remoteDecks.ts). */
+export const REMOTE_STATE_DIR = '.deckwerk-remote';
 
 /**
  * Extensions a save dialog can plausibly hand us for a *new deck folder*.
@@ -199,7 +206,10 @@ export async function createDeck(dir: string, title?: string): Promise<Deck> {
 /**
  * Copy a complete deck folder without overwriting an existing destination.
  * A collaboration server's edit log (history.jsonl) and versions (.versions/)
- * stay behind: they record the original's edits, not the copy's.
+ * stay behind: they record the original's edits, not the copy's. So does the
+ * link to a server deck (.deckwerk-remote/): a copy that kept it would be a
+ * second mirror, and every edit to a talk forked this way would land in the
+ * talk it was forked from.
  */
 export async function copyDeck(sourceDir: string, targetDir: string): Promise<Deck> {
   const source = resolve(sourceDir);
@@ -210,9 +220,9 @@ export async function copyDeck(sourceDir: string, targetDir: string): Promise<De
   }
   if (existsSync(target)) throw new Error(`A file or folder already exists at ${target}`);
 
-  const logs = new Set([...HISTORY_FILES, VERSIONS_DIR].map((name) => join(source, name)));
+  const stayBehind = new Set([...HISTORY_FILES, VERSIONS_DIR, REMOTE_STATE_DIR].map((name) => join(source, name)));
   await cp(source, target, {
-    recursive: true, force: false, errorOnExist: true, filter: (path) => !logs.has(resolve(path)),
+    recursive: true, force: false, errorOnExist: true, filter: (path) => !stayBehind.has(resolve(path)),
   });
   return loadDeck(target);
 }
@@ -231,7 +241,7 @@ export async function saveTheme(
   await writeFile(join(dir, theme), css, 'utf8');
 }
 
-export function classifyMedia(path: string): 'image' | 'video' | null {
+export function classifyMedia(path: string): 'image' | 'video' | 'audio' | null {
   return classifyMediaName(path);
 }
 
@@ -255,7 +265,7 @@ export async function importAsset(
   await mkdir(assetsDir, { recursive: true });
 
   const hash = await hashFile(sourcePath);
-  const ext = extname(sourcePath).toLowerCase();
+  const ext = importedVideoExtension(extname(sourcePath).toLowerCase());
   const stem = sanitize(basename(sourcePath, extname(sourcePath)));
   const name = importedAssetName.original(stem, hash, ext);
   const dest = join(assetsDir, name);
@@ -305,10 +315,36 @@ export async function importAsset(
       finalName = relocated;
     }
   }
+  // AIFF out of Logic, an Ogg from a dataset: neither plays everywhere a
+  // talk is given, so they go in as AAC, the original kept beside it.
+  if (kind === 'audio' && !WEB_SAFE_AUDIO_EXTS.has(ext)) {
+    const converted = importedAssetName.aac(stem, hash);
+    const convertedPath = join(assetsDir, converted);
+    if (!(await hasContent(convertedPath))) {
+      await produceAtomically(convertedPath, (tmp) => transcodeToAac(dest, tmp, onProgress));
+    }
+    finalName = converted;
+  }
   const finalPath = join(assetsDir, finalName);
 
+  if (kind === 'audio') {
+    onProgress?.(null);
+    const info = await probeMedia(finalPath);
+    return {
+      src: `${ASSETS_DIR}/${finalName}`,
+      kind,
+      width: null,
+      height: null,
+      duration: info.duration,
+      waveform: await audioWaveform(finalPath),
+    };
+  }
+
   const info = await probeMedia(finalPath);
-  const fallback = ext === '.pdf' ? { width: 1400, height: 1000 } : { width: null, height: null };
+  // ffprobe cannot open a PDF; its page size is written in the file. Only a
+  // PDF it cannot read falls back to a landscape page-ish box.
+  const page = ext === '.pdf' ? await pdfPageSize(finalPath).catch(() => null) : null;
+  const fallback = page ?? (ext === '.pdf' ? { width: 1400, height: 1000 } : { width: null, height: null });
   return {
     src: `${ASSETS_DIR}/${finalName}`,
     kind,
@@ -470,8 +506,9 @@ export async function importWebPage(
   return { src: `${ASSETS_DIR}/web/${name}`, bytes: Buffer.byteLength(html, 'utf8') };
 }
 
+/** A file stem safe on every file system, and short enough to add suffixes to. */
 function sanitize(name: string): string {
-  return name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'asset';
+  return capAssetStem(name.replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'asset');
 }
 
 async function hashFile(path: string): Promise<string> {

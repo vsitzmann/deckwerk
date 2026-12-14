@@ -135,9 +135,61 @@ describe('editing objects with the slide rail visible', () => {
 
     store.endTransaction();
     const after = [...host.querySelectorAll<HTMLElement>('.rail-thumb')];
-    expect(after[0]).not.toBe(before[0]);
-    expect(after[1]).toBe(before[1]);
+    expect(after).toEqual(before);
+    expect(after[0].querySelector<HTMLElement>('[data-element-id="drag-me"]')?.style.left, 'the dropped object is redrawn').toBe('180px');
     expect(store.slide?.elements[0].x).toBe(180);
+  });
+
+  // Typing syncs the slide being typed on four times a second. Rebuilding
+  // its miniature for each sync re-created every picture on it, and
+  // rebuilding the rail re-created the runs of hidden slides around it: on a
+  // slide of thirty pictures that cost Chromium 100-190 ms frames and Safari
+  // more (editingLatencyBrowser.test.ts).
+  it('redraws only the typed-in object of a miniature, and nothing else in the rail', () => {
+    const { store, host } = setup();
+    store.commit((deck) => {
+      deck.slides[0].elements.push(
+        ...Array.from({ length: 6 }, (_, i) => ({
+          id: `photo-${i}`, type: 'image' as const, src: `assets/photo-${i}.webp`,
+          x: i * 300, y: 0, w: 300, h: 200, rot: 0, z: i, opacity: 1,
+          class: [], style: {}, fit: 'cover' as const, alt: '', sourceBox: null,
+        })),
+        {
+          id: 'caption', type: 'text', x: 100, y: 900, w: 1600, h: 100,
+          rot: 0, z: 10, opacity: 1, class: ['role-caption'], style: {},
+          html: 'A caption', align: 'left', valign: 'top',
+        },
+      );
+      for (const id of ['hidden-a', 'hidden-b']) {
+        deck.slides.push({
+          id, name: id, background: { color: null, image: null },
+          notes: '', elements: [], timeline: [], skipped: true,
+        });
+      }
+    }, { history: false });
+    const rows = [...host.children];
+    const pictures = [...host.querySelectorAll('.rail-item.active img')];
+    expect(pictures).toHaveLength(6);
+    const marked = new Set<Node>([...host.querySelectorAll('*')]);
+
+    store.commit((deck) => {
+      const caption = deck.slides[0].elements.find((element) => element.id === 'caption');
+      if (caption?.type === 'text') caption.html = 'A caption, retyped';
+    });
+
+    expect([...host.children], 'every row, the run of hidden slides included').toEqual(rows);
+    expect([...host.querySelectorAll('.rail-item.active img')], 'every picture on the slide').toEqual(pictures);
+    const caption = host.querySelector<HTMLElement>('.rail-item.active [data-element-id="caption"]')!;
+    expect(caption.textContent).toBe('A caption, retyped');
+    expect(marked.has(caption), 'the caption itself is redrawn').toBe(false);
+    const fresh = [...host.querySelectorAll('*')].filter((node) => !marked.has(node));
+    expect(fresh.every((node) => caption === node || caption.contains(node)), 'nothing but the caption is new').toBe(true);
+
+    // Anything more than a few objects (here: the slide's background) still
+    // redraws the miniature from scratch.
+    const thumb = host.querySelector('.rail-item.active .rail-thumb');
+    store.commit((deck) => { deck.slides[0].background.color = '#123456'; });
+    expect(host.querySelector('.rail-item.active .rail-thumb')).not.toBe(thumb);
   });
 });
 
@@ -470,7 +522,7 @@ describe('deleting slides from the rail', () => {
 
     store.selectSlide(180);
     const collapsed = host.querySelector<HTMLElement>('.rail-collapsed')!;
-    expect(collapsed.title).toBe('Show hidden slides 182–215');
+    expect(collapsed.title).toBe('Show 34 hidden slides');
     expect(host.querySelector('.rail-run')).toBeNull();
 
     pickRow(collapsed, true);
@@ -1063,5 +1115,112 @@ describe('changing layout from the slide context menu', () => {
 
     layoutRow(menu, 'Title slide').click();
     expect(store.get().deck.slides.map((slide) => slide.layout)).toEqual(['title', 'title']);
+  });
+});
+
+describe('collapsible slide sections', () => {
+  beforeEach(() => {
+    document.body.replaceChildren();
+    try { localStorage.clear(); } catch { /* unavailable in some jsdom runtimes */ }
+  });
+  const key = (host: HTMLElement, key: string, shiftKey = false) =>
+    host.dispatchEvent(new KeyboardEvent('keydown', { key, shiftKey, bubbles: true, cancelable: true }));
+  function sectionRail() {
+    const state = setup();
+    state.store.commit((deck) => {
+      for (const [i, depth] of [0, 1, 1, 1, 0].entries()) {
+        deck.slides[i] = {
+          id: `section-${i}`, name: `Slide ${i + 1}`, indentLevel: depth,
+          background: { color: null, image: null }, notes: '', elements: [], timeline: [],
+        };
+      }
+    });
+    state.store.selectSlide(0);
+    return state;
+  }
+  const shown = (host: HTMLElement) => [...host.querySelectorAll<HTMLElement>('.rail-item[data-index]')]
+    .map((row) => Number(row.dataset.index));
+
+  it('folds sections without hiding them from playback or changing the active slide', () => {
+    const { store, host } = sectionRail();
+    store.selectSlide(2);
+    const before = structuredClone(store.get().deck);
+    host.querySelector<HTMLElement>('[data-index="0"] .rail-section-toggle')!.click();
+    expect(shown(host)).toEqual([0, 4]);
+    expect(store.get().slideIndex).toBe(2);
+    expect(store.get().deck).toEqual(before);
+    expect(host.querySelector('[data-index="0"]')?.getAttribute('aria-expanded')).toBe('false');
+    // Edits to a hidden descendant do not reopen a section the author folded.
+    store.commit((deck) => { deck.slides[2].notes = 'Still folded'; });
+    expect(shown(host)).toEqual([0, 4]);
+    // A later explicit selection reveals all ancestors.
+    store.selectSlide(4);
+    store.selectSlide(2);
+    expect(shown(host)).toEqual([0, 1, 2, 3, 4]);
+  });
+
+  it('supports Tab, Shift-Tab and left/right arrows without inserting extra slides', () => {
+    const { store, host } = setup();
+    store.selectSlide(1);
+    key(host, 'Tab');
+    expect(store.get().deck.slides[1].indentLevel).toBe(1);
+    store.selectSlide(0);
+    key(host, 'ArrowLeft');
+    expect(shown(host)).toEqual([0]);
+    key(host, 'ArrowDown');
+    expect(store.get().slideIndex).toBe(0);
+    key(host, 'ArrowRight');
+    expect(shown(host)).toEqual([0, 1]);
+    key(host, 'ArrowRight');
+    expect(store.get().slideIndex).toBe(1);
+    key(host, 'Tab', true);
+    expect(store.get().deck.slides[1].indentLevel).toBeUndefined();
+    expect(store.get().deck.slides).toHaveLength(2);
+    store.undo();
+    expect(store.get().deck.slides[1].indentLevel).toBe(1);
+  });
+
+  it('updates disclosure controls when a previously cached sibling gains children', () => {
+    const { store, host } = setup();
+    const firstRow = host.querySelector('.rail-item');
+    store.selectSlide(1);
+    key(host, 'Tab');
+    expect(host.querySelector('.rail-item')).toBe(firstRow);
+    expect(firstRow?.querySelector('.rail-section-toggle')).not.toBeNull();
+    key(host, 'Tab', true);
+    expect(firstRow?.querySelector('.rail-section-toggle')).toBeNull();
+  });
+
+  it('leaves following slides indentation unchanged when a parent is deleted', () => {
+    const { store, rail } = sectionRail();
+    rail.deleteSlide();
+    expect(store.get().deck.slides.map((slide) => slide.indentLevel ?? 0)).toEqual([1, 1, 1, 0]);
+    store.undo();
+    expect(store.get().deck.slides.map((slide) => slide.indentLevel ?? 0)).toEqual([0, 1, 1, 1, 0]);
+  });
+
+  it('does not let duplicating a heading steal its original children', () => {
+    const { store, rail } = sectionRail();
+    rail.duplicateSlide();
+    expect(store.get().slideIndex).toBe(4);
+    expect(store.get().deck.slides.slice(0, 4).map((slide) => slide.id)).toEqual([
+      'section-0', 'section-1', 'section-2', 'section-3',
+    ]);
+  });
+});
+
+
+describe('visible slide numbering', () => {
+  it('renumbers cached rail rows when an earlier slide is hidden, shown or undone', () => {
+    const { store, host } = setup();
+    const numbers = () => [...host.querySelectorAll('.rail-num')].map((node) => node.textContent);
+    expect(numbers()).toEqual(['1', '2']);
+    store.commit((deck) => { deck.slides[0].skipped = true; });
+    expect(numbers()).toEqual(['—', '1']);
+    store.undo();
+    expect(numbers()).toEqual(['1', '2']);
+    store.commit((deck) => { deck.slides[0].skipped = true; });
+    store.commit((deck) => { deck.slides[0].skipped = false; });
+    expect(numbers()).toEqual(['1', '2']);
   });
 });

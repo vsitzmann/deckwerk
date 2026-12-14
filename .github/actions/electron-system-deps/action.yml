@@ -1,6 +1,6 @@
 name: Electron system dependencies
 description: >
-  xvfb, ffmpeg and the shared libraries Electron needs, installed from a .deb
+  xvfb, ffmpeg, Poppler for PDF pixel checks and the shared libraries Electron needs, installed from a .deb
   cache keyed on the runner image, so a slow Ubuntu mirror cannot eat a job's
   whole time budget.
 
@@ -19,7 +19,7 @@ runs:
       id: key
       shell: bash
       env:
-        PACKAGES: xvfb ffmpeg libnss3 libgtk-3-0 libasound2t64
+        PACKAGES: xvfb ffmpeg poppler-utils libnss3 libgtk-3-0 libasound2t64
       run: |
         echo "packages=$PACKAGES" >> "$GITHUB_OUTPUT"
         list=$(printf '%s' "$PACKAGES" | sha256sum | cut -c1-12)
@@ -76,8 +76,8 @@ runs:
         exit 1
 
     - name: Save the .deb cache
-      # Saved right away rather than in a post step, so a red test run (these
-      # jobs are advisory and often red) still leaves the cache for the next.
+      # Saved right away rather than in a post step, so a red test run (a
+      # failing suite) still leaves the cache for the next.
       if: steps.install.outputs.fetched == 'true'
       uses: actions/cache/save@v4
       continue-on-error: true

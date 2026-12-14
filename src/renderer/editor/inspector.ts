@@ -1,5 +1,21 @@
-import type { Deck, MediaEffect, Slide, SlideElement } from '@shared/deck.js';
+import { codeTypeSection } from './codeInspector.js';
+import {
+  MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, STROKE_DASHES, STROKE_STYLES, videoSpeed, type Deck, type MediaEffect, type ShapeEl, type Slide, type SlideElement, type StrokeDash,
+  type StrokeStyle,
+} from '@shared/deck.js';
+import type { AudioDisplay } from '@shared/deck.js';
+import { isPendingSrc } from '@shared/media.js';
+import { AUDIO_BOX } from '@shared/audio.js';
 import { braceDepthOf } from '@shared/brace.js';
+import { flipElement, normalizeDegrees, type FlipAxis } from '@shared/flip.js';
+import { drawnAtPixelScale, redrawPathAtSize } from '@shared/pathNodes.js';
+import {
+  STROKE_DASH_GLYPHS, STROKE_DASH_LABELS, STROKE_STYLE_GLYPHS, STROKE_STYLE_LABELS, strokeStyleOf,
+} from '@shared/strokeStyles.js';
+import {
+  LINE_END_STYLES, capOf, endStyleOf, isClosedOutline, isLineFamily, openEnds, setEndStyle,
+  type LineEnd, type LineEndStyle,
+} from '@shared/lineFamily.js';
 import {
   paragraphsToList,
   paragraphsToOrderedList,
@@ -11,6 +27,7 @@ import {
   type ListMarkerColorState,
 } from '@shared/paragraphs.js';
 import type {
+  SelectionBlockValue,
   TableBorderPreset,
   TableBorderSettings,
   TableSelection,
@@ -35,6 +52,21 @@ import { ARRANGE_LABELS, arrangeSelection } from './arrange.js';
 import { COLOR_LIVE_END, COLOR_LIVE_START, colorField, colorForInput } from './colorPicker.js';
 import { setCircularMask } from '@shared/mediaMask.js';
 import {
+  DEFAULT_WIPE,
+  syncLengthOf,
+  wipeLayers,
+  wipeOfPair,
+  type CompareMedia,
+  type SyncLength,
+} from '@shared/compare.js';
+import {
+  SYNC_LENGTH_CHOICES,
+  arrangeWipe,
+  clearWipe,
+  setSyncLength,
+  setWipe,
+} from './compareEdits.js';
+import {
   hasTextBox,
   setTextBoxBorder,
   setTextBoxFill,
@@ -58,9 +90,8 @@ import {
   type ShapeShadow,
 } from '@shared/shapeShadow.js';
 import { mediaNaturalSize } from './mediaNatural.js';
-import { releaseDecodedVideo } from '../player/decodedVideoPool.js';
 import { LINE_SPACING_MAX, LINE_SPACING_MIN, lineSpacingValue } from '@shared/lineHeight.js';
-import { angleDial } from './angleDial.js';
+import { angleDial, setDialAngle } from './angleDial.js';
 import {
   cssMediaBorder,
   cssMediaRadius,
@@ -111,6 +142,13 @@ const VIDEO_FLAG_LABELS = {
   loop: 'Loop',
   muted: 'Mute',
   controls: 'Controls',
+} as const;
+
+/** An audio clip's flags, as the inspector names them. */
+const AUDIO_FLAG_LABELS = {
+  controls: 'Show controls while presenting',
+  autoplay: 'Play when the slide appears',
+  loop: 'Loop',
 } as const;
 
 /** What fits in one stop of the playback toggle strip. */
@@ -171,11 +209,11 @@ export class Inspector {
   /** Apply spacing after only the paragraphs covered by the live text selection. */
   onApplyTextSelectionParagraphSpacing?: (value: number | null) => boolean;
   /** Authored spacing shared by the paragraphs in the live text selection. */
-  textSelectionParagraphSpacing?: () => number | null;
+  textSelectionParagraphSpacing?: () => SelectionBlockValue | null;
   /** Set line spacing on only the paragraphs covered by the live text selection. */
   onApplyTextSelectionLineHeight?: (value: number | null) => boolean;
   /** Line spacing shared by the paragraphs in the live text selection. */
-  textSelectionLineHeight?: () => number | null;
+  textSelectionLineHeight?: () => SelectionBlockValue | null;
   onApplyTextSelectionColor?: (value: string | null) => boolean;
   onApplyTextSelectionAlignment?: (value: 'left' | 'center' | 'right' | 'justify') => boolean;
   /** Convert only the paragraphs covered by the live text selection. */
@@ -184,6 +222,8 @@ export class Inspector {
   /** Marker paint for the list items touched by the live text selection. */
   textSelectionMarkerColor?: () => ListMarkerColorState | null;
   onApplyTextSelectionMarkerColor?: (value: string | null) => boolean;
+  /** Indent or outdent the paragraphs and list items the live selection touches. */
+  onShiftTextIndent?: (direction: 'in' | 'out') => boolean;
   tableSelection?: () => TableSelection | null;
   tableBorderSettings?: () => TableBorderSettings;
   onSetTableBorderColor?: (color: string) => void;
@@ -209,25 +249,24 @@ export class Inspector {
   };
   onInsertTableColumn?: (after: boolean) => void;
   onDeleteTableColumn?: () => void;
+  onInsertTableRow?: (after: boolean) => void;
+  onDeleteTableRow?: () => void;
   /** Toggle crop-editing mode on the canvas for an image or video. */
   onToggleMask?: (elementId: string) => void;
   /** Which element is currently in mask mode, so the button can reflect it. */
   maskingElement?: () => string | null;
+  /** Start or stop editing a path's points on the canvas. */
+  onTogglePathEdit?: (elementId: string) => void;
+  /** Which path's points are being edited, so the button can reflect it. */
+  pathEditingElement?: () => string | null;
   /** Show the frame at a given time on the canvas while a trim handle moves. */
   onSeekPreview?: (elementId: string, time: number) => void;
   /** Clip length from the canvas video element, when ffprobe cannot say. */
   videoDuration?: (elementId: string) => number | null;
-  /** Seeks the sidebar trim preview; rebuilt with the panel. */
-  private trimPreviewSeek: ((t: number) => void) | null = null;
-  /**
-   * The sidebar trim preview's `<video>`, kept across panel rebuilds while the
-   * panel still shows the same clip. A fresh element per rebuild had to load
-   * the file and seek to the in-point again, and the abandoned ones kept
-   * loading until they were collected; see `trimSection`.
-   */
-  private trimPreview: { elementId: string; url: string; video: HTMLVideoElement } | null = null;
-  /** The X/Y/W/H/ROT readouts, refreshed in place during a canvas gesture. */
+  /** The X/Y/W/H/angle readouts, refreshed in place during a canvas gesture. */
   private geometryInputs = new Map<'x' | 'y' | 'w' | 'h' | 'rot', HTMLInputElement>();
+  /** The rotation dial beside the angle readout, refreshed with it. */
+  private rotationDial: HTMLElement | null = null;
   /** What the panel showed last, to skip re-renders that would change nothing. */
   private lastDeck: Deck | null = null;
   private lastSelection = '';
@@ -237,6 +276,9 @@ export class Inspector {
   private continuousEdit = false;
   /** The slide and selection the panel was last built for; see `render`. */
   private lastRenderShown = '';
+  /** A field typed into since it last committed, and a rebuild held for it. */
+  private typingIn: HTMLInputElement | HTMLTextAreaElement | null = null;
+  private renderAfterTyping = false;
   private morphHost = document.createElement('section');
   private morphPanel: MorphPanel;
   /** Enter the dedicated editor for the three fixed layout masters. */
@@ -262,6 +304,31 @@ export class Inspector {
       this.store.endTransaction();
       this.continuousEdit = false;
       this.render();
+    });
+    // A field typed into holds a value nobody has committed. Rebuilding the
+    // panel removes it while it has focus; Chromium blurs it on the way out,
+    // and the blur commits what it holds: a collaborator's edit landing
+    // between the 2 and the 0 of "20" set the font size to 2 (6, clamped),
+    // and the 0 typed into the rebuilt field made it 60. A rebuild waits for
+    // the field to commit or lose focus. Capture phase, so the field's own
+    // commit, which runs next, rebuilds the panel at once as before.
+    this.host.addEventListener('input', (event) => {
+      const target = event.target;
+      if (target instanceof HTMLTextAreaElement
+        || (target instanceof HTMLInputElement && TYPED_INPUT_TYPES.has(target.type))) {
+        this.typingIn = target;
+      }
+    });
+    this.host.addEventListener('change', (event) => {
+      if (event.target === this.typingIn) this.typingIn = null;
+    }, true);
+    this.host.addEventListener('change', () => this.renderHeldForTyping());
+    this.host.addEventListener('focusout', (event) => {
+      if (event.target !== this.typingIn) return;
+      this.typingIn = null;
+      // After focus has landed, so the rebuild hands it back to the control
+      // that took it.
+      setTimeout(() => this.renderHeldForTyping(), 0);
     });
     this.morphHost.className = 'morph-section';
     this.morphPanel = new MorphPanel(this.morphHost, store, false);
@@ -330,6 +397,11 @@ export class Inspector {
   }
 
   render(): void {
+    if (this.typingIn?.isConnected && document.activeElement === this.typingIn) {
+      this.renderAfterTyping = true;
+      return;
+    }
+    this.renderAfterTyping = false;
     // Rebuilding the panel destroys whatever control holds the keyboard. When
     // that control is a form field, Chromium hands focus to the element that
     // owns the document selection — during a text edit, the contenteditable —
@@ -347,15 +419,13 @@ export class Inspector {
     const scrolled = shown === this.lastRenderShown ? scrolledAncestors(this.host) : [];
     this.lastRenderShown = shown;
     this.renderPanel();
-    // A rebuild that no longer shows the kept trim preview (another selection,
-    // another clip) lets it go, so it stops holding the file and its decoder.
-    if (this.trimPreview && !this.host.contains(this.trimPreview.video)) {
-      releaseDecodedVideo(this.trimPreview.video);
-      this.trimPreview = null;
-      this.trimPreviewSeek = null;
-    }
     for (const [node, top] of scrolled) node.scrollTop = top;
     this.restoreFocusedControl(focused);
+  }
+
+  /** The rebuild `render` held while a field was being typed into, if any. */
+  private renderHeldForTyping(): void {
+    if (this.renderAfterTyping && !this.typingIn) this.render();
   }
 
   /**
@@ -441,11 +511,16 @@ export class Inspector {
       if (input.value !== text) input.value = text;
       input.placeholder = value === null ? '—' : '';
     }
+    if (this.rotationDial?.isConnected) {
+      const rot = commonValue(selected.map((element) => element.rot));
+      setDialAngle(this.rotationDial, rot === null ? null : rotationToDial(rot));
+    }
   }
 
   private renderPanel(): void {
     const { deck, selection, slideIndex, slideSelection } = this.store.get();
     this.geometryInputs.clear();
+    this.rotationDial = null;
     this.lastDeck = deck;
     this.lastSelection = [...selection].sort().join(',');
     this.lastSlide = slideIndex;
@@ -474,7 +549,12 @@ export class Inspector {
       this.host.appendChild(this.geometrySection(selected));
       const first = selected[0];
       const sameType = selected.every((element) => element.type === first.type);
-      if (
+      if (selected.every(isLineFamily)) {
+        // Lines, arrows, curves and paths are one family, edited alike.
+        const lines = selected as ShapeEl[];
+        if (lines.every((line) => isClosedOutline(line) || line.fill)) this.host.appendChild(this.fillSection(lines));
+        this.host.appendChild(this.strokeSection(lines));
+      } else if (
         first.type === 'shape' &&
         selected.every((element) => element.type === 'shape' && element.shape === first.shape)
       ) {
@@ -703,7 +783,41 @@ export class Inspector {
    * which also loops between them — the native `loop` attribute cannot, since
    * it always restarts at zero.
    */
-  private trimSection(el: Extract<SlideElement, { type: 'video' }>): HTMLElement {
+  /**
+   * How fast the selected videos play, as a multiple of normal speed. Empty
+   * means normal speed. A synced clip's partners take the same speed: the
+   * group plays from one clock, so a partner at another speed could not
+   * stay on its frame.
+   */
+  private videoSpeedField(videos: Array<Extract<SlideElement, { type: 'video' | 'audio' }>>): HTMLElement {
+    const setSpeed = (value: number): void => {
+      const speed = Math.min(MAX_VIDEO_SPEED, Math.max(MIN_VIDEO_SPEED, value));
+      const selection = this.store.get().selection;
+      const groups = new Set(videos.map((video) => (video.type === 'video' ? video.syncGroup : undefined)).filter(Boolean));
+      const slideIndex = this.store.get().slideIndex;
+      this.store.commit((deck) => {
+        for (const element of deck.slides[slideIndex]?.elements ?? []) {
+          if (element.type !== 'video' && element.type !== 'audio') continue;
+          const grouped = element.type === 'video' && element.syncGroup && groups.has(element.syncGroup);
+          if (!selection.has(element.id) && !grouped) continue;
+          if (speed === 1) delete element.playbackRate;
+          else element.playbackRate = speed;
+        }
+      }, { label: videos.every((video) => video.type === 'audio') ? 'Change audio speed' : 'Change video speed' });
+    };
+    const field = numberField('Speed', commonValue(videos.map(videoSpeed)), setSpeed, {
+      step: 0.25,
+      unit: '× normal',
+      placeholder: 'Mixed',
+      onClear: () => setSpeed(1),
+    });
+    field.classList.add('video-speed-field');
+    field.title = 'Playback speed: 2 plays twice as fast, 0.5 at half speed. '
+      + 'The file is untouched; the trim stays in the file\'s own seconds.';
+    return field;
+  }
+
+  private trimSection(el: Extract<SlideElement, { type: 'video' }>): HTMLElement[] {
     const trim = optionSection('Trim', 'video-trim-options');
     const wrap = trim.content;
     const duration = this.durations.get(el.id) ?? null;
@@ -724,7 +838,7 @@ export class Inspector {
         }
       });
       wrap.appendChild(hint('Reading clip length…'));
-      return trim.section;
+      return [trim.section];
     }
 
     const end = el.end ?? duration;
@@ -743,6 +857,8 @@ export class Inspector {
         // replaced by a longer one.
         e.end = stop >= duration - 0.01 ? null : stop;
       });
+      const frame = el.editingPreviewTime ?? Math.max(0, Math.min(start, stop - 0.05));
+      this.onSeekPreview?.(el.id, frame);
     };
 
     // While either handle moves: readout + live frame preview only. The store is
@@ -755,50 +871,14 @@ export class Inspector {
       duration,
       (_edge, v, start, stop) => {
         setReadout(start, stop);
-        this.trimPreviewSeek?.(v);
         this.onSeekPreview?.(el.id, v);
       },
       commit,
     );
 
-    // The frame under the handle, previewed right here in the sidebar. The
-    // canvas is also seeked, but this element is self-contained and cannot be
-    // affected by canvas state — the preview always shows something.
-    //
-    // The element survives panel rebuilds while it shows the same clip: a
-    // rebuild for any other reason (a toggle, a collaborator's edit) used to
-    // create a fresh one, which fetched the file and decoded the in-point
-    // again. render() releases it once a rebuild stops showing it.
-    const url = window.api.assetUrl(el.src);
-    const kept = this.trimPreview;
-    let preview: HTMLVideoElement;
-    if (kept && kept.elementId === el.id && kept.url === url) {
-      preview = kept.video;
-    } else {
-      if (kept) releaseDecodedVideo(kept.video);
-      const created = document.createElement('video');
-      created.className = 'trim-preview';
-      created.muted = true;
-      created.preload = 'auto';
-      // The latest requested time wins, however many rebuilds asked for one
-      // before the metadata arrived.
-      created.addEventListener('loadedmetadata', () => {
-        const time = Number(created.dataset.seekTo);
-        if (Number.isFinite(time)) created.currentTime = time;
-      });
-      created.src = url;
-      preview = created;
-      this.trimPreview = { elementId: el.id, url, video: preview };
-    }
-    const seekPreview = (t: number) => {
-      preview.dataset.seekTo = String(t);
-      if (preview.readyState >= HTMLMediaElement.HAVE_METADATA) preview.currentTime = t;
-    };
-    // Seeking to where the preview already is would still decode a frame.
-    if (preview.dataset.seekTo !== String(el.start)) seekPreview(el.start);
-    this.trimPreviewSeek = seekPreview;
+    const frame = el.editingPreviewTime ?? el.start;
 
-    wrap.append(preview, range);
+    wrap.append(range);
     const reset = button('Reset trim', () =>
       this.store.updateSelected((e) => {
         if (e.type !== 'video') return;
@@ -809,7 +889,43 @@ export class Inspector {
     );
     reset.disabled = el.start === 0 && el.end === null;
     wrap.appendChild(reset);
-    return trim.section;
+    const editing = optionSection('Editing preview', 'video-editing-preview-options');
+    const showFrame = (time: number) => {
+      this.onSeekPreview?.(el.id, time);
+    };
+    const setFrame = (time: number | undefined) => {
+      this.store.updateSelected((target) => {
+        if (target.type !== 'video') return;
+        if (time === undefined) delete target.editingPreviewTime;
+        else target.editingPreviewTime = clamp(time, 0, duration);
+      }, { label: 'Change editing preview' });
+      showFrame(time === undefined ? el.start : clamp(time, 0, duration));
+    };
+    const scrubber = document.createElement('input');
+    scrubber.type = 'range';
+    scrubber.min = '0';
+    scrubber.max = String(duration);
+    scrubber.step = '0.01';
+    scrubber.value = String(frame);
+    scrubber.setAttribute('aria-label', 'Editing preview frame');
+    const timeField = optionalNumberField('Frame', frame,
+      setFrame, () => setFrame(undefined), 's',
+      { min: 0, max: duration, step: 0.01, maxFractionDigits: 2 });
+    const timeInput = timeField.querySelector('input')!;
+    timeInput.placeholder = 'Trim start';
+    timeField.querySelector('button.icon-button')!.setAttribute('title', 'Use trim start');
+    timeField.querySelector('button.icon-button')!.setAttribute('aria-label', 'Use trim start');
+    scrubber.addEventListener('input', () => {
+      const time = Number(scrubber.value);
+      timeInput.value = time.toFixed(2);
+      showFrame(time);
+    });
+    scrubber.addEventListener('change', () => setFrame(Number(scrubber.value)));
+    const follow = button('Use trim start', () => setFrame(undefined), 'ghost trim-reset');
+    follow.disabled = el.editingPreviewTime === undefined;
+    editing.content.append(scrubber, timeField, follow,
+      hint('Frame shown while editing. Playback uses the trim range.'));
+    return [trim.section, editing.section];
   }
 
   /** Align / distribute / match-size for a multi-selection, one undo entry. */
@@ -866,55 +982,98 @@ export class Inspector {
     return wrap;
   }
 
-  /** x/y/w/h, plus opacity and rotation. Applies to the whole selection. */
+  /**
+   * Position, size and rotation on rows of their own, as Keynote's Arrange
+   * pane lays them out, then opacity and paint order. The same for every
+   * kind of object, and applied to the whole selection: a field shows the
+   * value the selection shares, or is blank when it is mixed.
+   */
   private geometrySection(selected: SlideElement[]): HTMLElement {
     const geometry = optionSection('Geometry', 'geometry-options');
     geometry.section.classList.add('geometry-section');
     const wrap = geometry.content;
     const first = selected[0];
     const multi = selected.length > 1;
+    const shared = (key: 'x' | 'y' | 'w' | 'h' | 'rot' | 'z'): number | null =>
+      multi ? commonValue(selected.map((element) => element[key])) : first[key];
 
-    const row = document.createElement('div');
-    row.className = 'field-grid';
-    for (const key of ['x', 'y', 'w', 'h'] as const) {
-      const field = numberField(
-        key.toUpperCase(),
-        multi ? commonValue(selected.map((element) => element[key])) : first[key],
-        (v) => {
-          this.store.updateSelected((el) => {
-            if (key === 'w' || key === 'h') el[key] = Math.max(8, v);
-            else {
-              const delta = v - el[key];
-              el[key] = v;
-              if (el.type === 'shape' && el.control) el.control[key] += delta;
-            }
-          });
-        },
-      );
+    const boxField = (key: 'x' | 'y' | 'w' | 'h'): HTMLElement => {
+      const field = numberField(key.toUpperCase(), shared(key), (v) => {
+        this.store.updateSelected((el) => {
+          if (key === 'w' || key === 'h') {
+            const redraw = el.type === 'shape' && drawnAtPixelScale(el)
+              ? { path: el.path!, w: el.w, h: el.h }
+              : null;
+            el[key] = Math.max(8, v);
+            if (redraw && el.type === 'shape') redrawPathAtSize(el, redraw.path, redraw);
+          } else {
+            const delta = v - el[key];
+            el[key] = v;
+            if (el.type === 'shape' && el.control) el.control[key] += delta;
+          }
+        });
+      });
       const input = field.querySelector('input');
       if (input) this.geometryInputs.set(key, input);
-      row.appendChild(field);
+      return field;
+    };
+    wrap.appendChild(geometryRow('Position', boxField('x'), boxField('y')));
+    wrap.appendChild(geometryRow('Size', boxField('w'), boxField('h')));
+
+    // The knob and the number are two faces of one rotation: turning the knob
+    // previews on the canvas as it goes and is one undo step when let go.
+    const rotation = shared('rot');
+    const rotate = (degrees: number): void =>
+      this.store.updateSelected((el) => { el.rot = degrees; }, { label: 'Rotate' });
+    const angleField = numberField('Angle', rotation, rotate, { unit: '°' });
+    const angleInput = angleField.querySelector('input');
+    if (angleInput) this.geometryInputs.set('rot', angleInput);
+    const dial = angleDial(rotation === null ? null : rotationToDial(rotation), {
+      onBegin: () => {
+        this.continuousEdit = true;
+        this.store.beginTransaction('Rotate');
+      },
+      onInput: (degrees) => {
+        const turned = rotationToDial(degrees);
+        if (angleInput) angleInput.value = String(turned);
+        rotate(turned);
+      },
+      onEnd: () => {
+        this.store.endTransaction();
+        this.continuousEdit = false;
+        this.render();
+      },
+    }, 'Rotation');
+    this.rotationDial = dial;
+    const turn = document.createElement('div');
+    turn.className = 'geometry-rotate';
+    turn.append(dial, angleField);
+
+    const flip = document.createElement('div');
+    flip.className = 'field field-flip';
+    const flipLabel = document.createElement('span');
+    flipLabel.textContent = 'Flip';
+    const flips = document.createElement('div');
+    flips.className = 'align-strip flip-strip';
+    for (const [axis, title] of [
+      ['horizontal', 'Flip horizontally'],
+      ['vertical', 'Flip vertically'],
+    ] as Array<[FlipAxis, string]>) {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'align-strip-button';
+      b.title = title;
+      b.setAttribute('aria-label', title);
+      b.dataset.flip = axis;
+      b.appendChild(inlineGlyph(FLIP_GLYPHS[axis]));
+      b.addEventListener('click', () =>
+        this.store.updateSelected((el) => flipElement(el, axis), { label: title }));
+      flips.appendChild(b);
     }
-    wrap.appendChild(row);
+    flip.append(flipLabel, flips);
+    wrap.appendChild(geometryRow('Rotate', turn, flip));
 
-    const row2 = document.createElement('div');
-    row2.className = 'field-grid field-grid-2';
-    const rotation = numberField('ROT', multi ? commonValue(selected.map((element) => element.rot)) : first.rot, (v) =>
-      this.store.updateSelected((el) => (el.rot = v)), { unit: '°' },
-    );
-    const rotationInput = rotation.querySelector('input');
-    if (rotationInput) this.geometryInputs.set('rot', rotationInput);
-    row2.appendChild(rotation);
-    row2.appendChild(
-      numberField('Z', multi ? commonValue(selected.map((element) => element.z)) : first.z, (v) =>
-        this.store.updateSelected((el) => (el.z = Math.round(v))),
-      ),
-    );
-    wrap.appendChild(row2);
-
-    const bottom = document.createElement('div');
-    bottom.className = 'geometry-bottom-row';
-    bottom.appendChild(opacityField(
+    const opacity = opacityField(
       multi ? commonValue(selected.map((element) => element.opacity)) : first.opacity,
       () => {
         this.continuousEdit = true;
@@ -927,7 +1086,13 @@ export class Inspector {
         this.store.endTransaction();
         this.continuousEdit = false;
       },
-    ));
+    );
+    opacity.classList.add('geometry-opacity');
+    wrap.appendChild(geometryRow('Opacity', opacity));
+
+    const depth = numberField('Z', shared('z'), (v) =>
+      this.store.updateSelected((el) => (el.z = Math.round(v))),
+    );
 
     const arrange = document.createElement('div');
     arrange.className = 'field field-arrange';
@@ -951,8 +1116,7 @@ export class Inspector {
       order.appendChild(b);
     }
     arrange.append(arrangeLabel, order);
-    bottom.appendChild(arrange);
-    wrap.appendChild(bottom);
+    wrap.appendChild(geometryRow('Layer', depth, arrange));
 
     // A title or body box that has drifted off its layout slot has no way
     // back but trial and error; give it one. Shown only for the slot's own box
@@ -1006,19 +1170,124 @@ export class Inspector {
    * A size shorter than the line is wide is kept as typed but drawn at the
    * line's width (`arrowHeadSize`), so thickening the line never buries it.
    */
+  /**
+   * The one Stroke section every line in the family shares — a line, an
+   * arrow, a curve, a path from the pen or the pencil, a polygon's outline:
+   * its colour and width, how it is drawn (pen, brush, pencil, marker),
+   * solid or broken, the cap on each open end, and the way into its points.
+   */
+  private strokeSection(shapes: ShapeEl[]): HTMLElement {
+    const section = optionSection('Stroke', 'shape-stroke-options');
+    const first = shapes[0];
+    const shared = <T,>(read: (shape: ShapeEl) => T): T | null => commonValue(shapes.map(read));
+
+    const paint = document.createElement('div');
+    paint.className = 'compact-field-row';
+    const color = colorField('Color', shared((shape) => shape.stroke) ?? first.stroke, (value) =>
+      this.store.updateSelected((element) => {
+        if (element.type === 'shape') element.stroke = value;
+      }, { label: value ? 'Change stroke colour' : 'Remove stroke' }),
+      { clear: { kind: 'none', label: 'No stroke' } },
+    );
+    color.classList.add('field-color-stacked');
+    paint.appendChild(color);
+    paint.appendChild(numberField('WIDTH', shared((shape) => shape.strokeWidth), (value) =>
+      this.store.updateSelected((element) => {
+        if (element.type === 'shape') element.strokeWidth = Math.max(0, value);
+      }, { label: 'Change stroke width' }), { unit: 'px', step: 0.5 },
+    ));
+    section.content.appendChild(paint);
+
+    const style = shared((shape) => strokeStyleOf(shape));
+    section.content.appendChild(segmentedSelectField(
+      'Style',
+      STROKE_STYLES.map((value) => ({ value, title: STROKE_STYLE_LABELS[value], icon: STROKE_STYLE_GLYPHS[value] })),
+      style ?? '',
+      (value) => this.store.updateSelected((element) => {
+        if (element.type !== 'shape') return;
+        if (value === 'pen') delete element.strokeStyle;
+        else element.strokeStyle = value as StrokeStyle;
+      }, { label: 'Change stroke style' }),
+    ));
+
+    // A brush stroke is an outline filled in: it has no dashes to break.
+    if (style !== 'brush') {
+      section.content.appendChild(segmentedSelectField(
+        'Dash',
+        (['solid', ...STROKE_DASHES] as const).map((value) => ({
+          value, title: STROKE_DASH_LABELS[value], icon: STROKE_DASH_GLYPHS[value],
+        })),
+        shared((shape) => shape.strokeDash ?? 'solid') ?? '',
+        (value) => this.store.updateSelected((element) => {
+          if (element.type !== 'shape') return;
+          if (value === 'solid') delete element.strokeDash;
+          else element.strokeDash = value as StrokeDash;
+        }, { label: 'Change stroke dash' }),
+      ));
+    }
+
+    // Caps go on open ends only: a closed outline has none.
+    const capped = (['start', 'end'] as const).filter((end) => shapes.every((shape) => openEnds(shape)[end]));
+    if (capped.length > 0) {
+      // One strip per end, a row each: every arrowhead shape sits beside the
+      // dot and the bar, so choosing one is a single click, as in Illustrator.
+      const caps = document.createElement('div');
+      caps.className = 'line-cap-fields';
+      for (const end of capped) {
+        caps.appendChild(segmentedSelectField(
+          end === 'start' ? 'Start' : 'End',
+          LINE_END_STYLES.map((style) => ({ value: style, title: LINE_END_LABELS[style], icon: lineEndGlyph(style, end) })),
+          shared((shape) => endStyleOf(shape, end)) ?? '',
+          (value) => this.store.updateSelected((element) => {
+            if (element.type === 'shape') setEndStyle(element, end, value as LineEndStyle);
+          }, { label: `${end === 'start' ? 'Start' : 'End'} cap: ${LINE_END_LABELS[value as LineEndStyle]}` }),
+        ));
+      }
+      section.content.appendChild(caps);
+      if (shapes.some((shape) => capped.some((end) => capOf(shape, end) !== 'none'))) {
+        section.content.appendChild(this.arrowSizeRow(shapes));
+      }
+    }
+
+    if (shapes.length === 1 && this.onTogglePathEdit) {
+      const editing = this.pathEditingElement?.() === first.id;
+      section.content.appendChild(button(
+        editing ? 'Done editing points' : 'Edit points',
+        () => this.onTogglePathEdit?.(first.id),
+        'panel-action path-edit-toggle',
+      ));
+    }
+    return section.section;
+  }
+
+  /** The inside of a closed path: its colour, or a gradient. */
+  private fillSection(shapes: ShapeEl[]): HTMLElement {
+    const section = optionSection('Fill', 'shape-fill-options');
+    const fill = colorField('Color', commonValue(shapes.map((shape) => shape.fill)) ?? shapes[0].fill, (value) =>
+      this.store.updateSelected((element) => {
+        if (element.type === 'shape') element.fill = value;
+      }),
+      { clear: { kind: 'none', label: 'No fill (transparent)' } },
+    );
+    fill.classList.add('field-color-stacked');
+    section.content.appendChild(fill);
+    section.content.appendChild(this.gradientFields(shapes));
+    return section.section;
+  }
+
   private arrowSizeRow(shapes: Array<Extract<SlideElement, { type: 'shape' }>>): HTMLElement {
     const row = document.createElement('div');
     row.className = 'compact-field-row';
     const authored = commonValue(shapes.map((shape) => shape.arrowSize ?? null));
-    row.appendChild(numberField('HEAD SIZE', authored, (value) =>
+    row.appendChild(numberField('CAP SIZE', authored, (value) =>
       this.store.updateSelected((element) => {
         if (element.type === 'shape') element.arrowSize = Math.max(1, Math.min(1000, value));
-      }, { label: 'Change arrowhead size' }), {
+      }, { label: 'Change cap size' }), {
       unit: 'px',
       placeholder: 'Auto',
       onClear: () => this.store.updateSelected((element) => {
         if (element.type === 'shape') delete element.arrowSize;
-      }, { label: 'Automatic arrowhead size' }),
+      }, { label: 'Automatic cap size' }),
     }));
     return row;
   }
@@ -1334,27 +1603,10 @@ export class Inspector {
     shapes: Array<Extract<SlideElement, { type: 'shape' }>>,
   ): HTMLElement {
     const kind = shapes[0].shape;
-    const label = kind === 'arrow' ? 'Arrow style'
-      : kind === 'line' ? 'Line style'
-        : kind === 'brace' ? 'Brace style' : 'Shape style';
-    const wrap = group(label);
+    const wrap = group(kind === 'brace' ? 'Brace style' : 'Shape style');
 
     if (kind === 'brace') {
       // A brace is shaped by its point handle on the slide; it has no fill.
-    } else if (kind === 'line' || kind === 'arrow') {
-      wrap.appendChild(mixedCheckboxField(
-        'Curved',
-        commonValue(shapes.map((shape) => Boolean(shape.control))),
-        (on) => this.store.updateSelected((element) => {
-          if (element.type !== 'shape') return;
-          element.control = on
-            ? { x: element.x + element.w / 2, y: element.y + element.h / 2 - Math.max(80, element.w / 3) }
-            : null;
-        }),
-      ));
-      if (shapes.some((shape) => shape.arrowStart || shape.arrowEnd || shape.shape === 'arrow')) {
-        wrap.appendChild(this.arrowSizeRow(shapes));
-      }
     } else {
       wrap.appendChild(colorField(
         'Fill',
@@ -1651,8 +1903,35 @@ export class Inspector {
         ), VIDEO_FLAG_SHORT[key]));
       }
       playback.content.appendChild(flags);
+      playback.content.appendChild(this.videoSpeedField(
+        media.filter((element): element is Extract<SlideElement, { type: 'video' }> => element.type === 'video'),
+      ));
+      // Real next to simulated, before next to after: one clock while presenting.
+      const groups = media.map((element) => (element.type === 'video' ? element.syncGroup ?? null : null));
+      const shared = groups[0] !== null && groups.every((group) => group === groups[0]);
+      const sync = checkboxField('Play in sync', shared, (on) => {
+        const group = `sync-${media[0].id}`;
+        this.store.updateSelected((element) => {
+          if (element.type !== 'video') return;
+          if (on) {
+            element.syncGroup = group;
+          } else {
+            delete element.syncGroup;
+            delete element.syncLength;
+          }
+        });
+      });
+      sync.title = 'While presenting, these videos play, pause and loop together, '
+        + 'each measured from its own in-point';
+      playback.content.appendChild(sync);
+      // A wipe offers the same choice in its own section, below.
+      const elements = this.store.slide?.elements ?? [];
+      if (shared && groups[0] && !wipeOfPair(elements, media.map((element) => element.id))) {
+        playback.content.appendChild(this.syncLengthField(groups[0]));
+      }
       wrap.appendChild(playback.section);
     }
+    if (media.length === 2) wrap.appendChild(this.wipeArrangeSection(media));
     const masking = optionSection('Mask', 'media-masking-options', 'non-destructive');
     const maskSettings = document.createElement('div');
     maskSettings.className = 'media-mask-settings';
@@ -1726,8 +2005,173 @@ export class Inspector {
     return wrap;
   }
 
+  /**
+   * Two pictures selected: stack them as a before/after wipe, or, when they
+   * already are one, the wipe's own controls.
+   */
+  private wipeArrangeSection(media: CompareMedia[]): HTMLElement {
+    const layers = wipeOfPair(this.store.slide?.elements ?? [], media.map((element) => element.id));
+    if (layers) return this.wipeSection(layers.top);
+    const section = optionSection('Compare', 'media-compare-options', 'before / after');
+    const arrange = button('Arrange as wipe', () => {
+      arrangeWipe(this.store, [media[0].id, media[1].id]);
+    }, 'panel-action');
+    arrange.title = media[0].type === 'video'
+      ? 'Stack both videos in one box, playing in sync, split by a divider the presenter can drag'
+      : 'Stack both pictures in one box, split by a divider the presenter can drag';
+    section.content.appendChild(arrange);
+    return section.section;
+  }
+
+  /** The wipe this picture is a layer of, top or beneath, if any. */
+  private wipeControls(el: CompareMedia): HTMLElement | null {
+    const layers = wipeLayers(this.store.slide?.elements ?? [], el);
+    return layers ? this.wipeSection(layers.top) : null;
+  }
+
+  /**
+   * How long sync group `group` runs when its clips differ in length:
+   * Shortest / Hold last / Black (shared/compare.ts `SyncLength`).
+   */
+  private syncLengthField(group: string): HTMLElement {
+    const members = this.store.slide?.elements.filter((element) =>
+      element.type === 'video' && element.syncGroup === group) ?? [];
+    const field = segmentedSelectField(
+      'Length',
+      [...SYNC_LENGTH_CHOICES],
+      syncLengthOf(members),
+      (value) => setSyncLength(this.store, group, value as SyncLength),
+    );
+    field.classList.add('sync-length-field');
+    field.title = 'When the clips differ in length';
+    return field;
+  }
+
+  private wipeSection(top: CompareMedia): HTMLElement {
+    const section = optionSection('Wipe', 'media-compare-options', 'before / after');
+    section.content.appendChild(opacityField(
+      top.wipe ?? DEFAULT_WIPE,
+      () => {
+        this.continuousEdit = true;
+        this.store.beginTransaction('Move wipe divider');
+      },
+      (value) => setWipe(this.store, top.id, value),
+      () => {
+        this.store.endTransaction();
+        this.continuousEdit = false;
+      },
+      'Divider',
+    ));
+    // Two clips: how long the pair runs when one is shorter.
+    const under = wipeLayers(this.store.slide?.elements ?? [], top)?.under;
+    if (top.type === 'video' && top.syncGroup && under?.type === 'video' && under.syncGroup === top.syncGroup) {
+      section.content.appendChild(this.syncLengthField(top.syncGroup));
+    }
+    const off = button('Turn off wipe', () => clearWipe(this.store, top.id), 'panel-action');
+    off.title = 'Show both layers whole again; they stay stacked in place';
+    section.content.appendChild(off);
+    return section.section;
+  }
+
+  /** Trim for a sound: the same in/out handles as a video's, without the frame preview. */
+  private audioTrimSection(el: Extract<SlideElement, { type: 'audio' }>): HTMLElement {
+    const trim = optionSection('Trim', 'video-trim-options');
+    const wrap = trim.content;
+    const duration = this.durations.get(el.id) ?? null;
+    if (duration === null) {
+      if (!isPendingSrc(el.src)) {
+        void window.api.probeAsset(el.src).then((info) => {
+          if (info.duration && info.duration > 0) {
+            this.durations.set(el.id, info.duration);
+            this.render();
+          }
+        });
+      }
+      wrap.appendChild(hint(isPendingSrc(el.src) ? 'Still uploading…' : 'Reading clip length…'));
+      return trim.section;
+    }
+    const end = el.end ?? duration;
+    const readout = trim.caption;
+    readout.hidden = false;
+    const setReadout = (from: number, to: number) => {
+      readout.textContent = `${from.toFixed(2)} – ${to.toFixed(2)} s of ${duration.toFixed(2)}`;
+    };
+    setReadout(el.start, end);
+    const range = trimRangeSlider(el.start, end, duration, (_edge, _v, start, stop) => setReadout(start, stop),
+      (start, stop) => this.store.updateSelected((e) => {
+        if (e.type !== 'audio') return;
+        e.start = Math.max(0, Math.min(start, stop - 0.05));
+        e.end = stop >= duration - 0.01 ? null : stop;
+      }, { label: 'Trim audio' }));
+    wrap.appendChild(range);
+    const reset = button('Reset trim', () => this.store.updateSelected((e) => {
+      if (e.type !== 'audio') return;
+      e.start = 0;
+      e.end = null;
+    }, { label: 'Reset audio trim' }), 'ghost trim-reset');
+    reset.disabled = el.start === 0 && el.end === null;
+    wrap.appendChild(reset);
+    return trim.section;
+  }
+
   private typeSection(el: SlideElement): HTMLElement | null {
     switch (el.type) {
+      case 'audio': {
+        const wrap = typeSections();
+        const look = optionSection('Audio', 'audio-display-options');
+        look.content.appendChild(segmentedSelectField('Show', [
+          { value: 'waveform', title: 'Waveform with a play button', text: 'Waveform' },
+          { value: 'icon', title: 'Speaker icon, as in Keynote and PowerPoint', text: 'Icon' },
+        ], el.display, (value) => this.store.updateSelected((e) => {
+          if (e.type !== 'audio' || e.display === value) return;
+          const display = value as AudioDisplay;
+          // Each look has its own natural shape: keep the centre, take its box.
+          const box = AUDIO_BOX[display];
+          e.x = Math.round(e.x + (e.w - box.w) / 2);
+          e.y = Math.round(e.y + (e.h - box.h) / 2);
+          e.w = box.w;
+          e.h = box.h;
+          e.display = display;
+        }, { label: value === 'icon' ? 'Show sound as an icon' : 'Show sound as a waveform' })));
+        const color = colorField('Color', el.color ?? null, (value) => this.store.updateSelected((e) => {
+          if (e.type !== 'audio') return;
+          if (value) e.color = value;
+          else delete e.color;
+        }, { label: 'Change audio colour' }), { clear: { kind: 'none', label: 'Default blue' } });
+        look.content.appendChild(color);
+        wrap.appendChild(look.section);
+
+        const playback = optionSection('Playback', 'video-playback-options');
+        const play = document.createElement('button');
+        play.className = 'panel-action video-preview-toggle';
+        const setLabel = (playing: boolean) => {
+          play.textContent = playing ? '❚❚ Pause preview' : '▶ Play preview';
+          play.title = playing ? 'Stop listening' : 'Listen to the clip';
+        };
+        setLabel(false);
+        play.disabled = isPendingSrc(el.src);
+        play.addEventListener('click', () => setLabel(this.onTogglePlay?.(el.id) ?? false));
+        playback.content.appendChild(play);
+        const flags = document.createElement('div');
+        flags.className = 'video-checkbox-grid';
+        for (const key of ['controls', 'autoplay', 'loop'] as const) {
+          flags.appendChild(toggleSegment(
+            checkboxField(AUDIO_FLAG_LABELS[key], el[key], (v) => this.store.updateSelected((e) => {
+              if (e.type === 'audio') e[key] = v;
+            })),
+            VIDEO_FLAG_SHORT[key],
+          ));
+        }
+        playback.content.appendChild(flags);
+        playback.content.appendChild(this.videoSpeedField([el]));
+        if (!el.controls && el.display === 'icon') {
+          playback.content.appendChild(hint('Hidden while presenting: only its builds play it.'));
+        }
+        wrap.appendChild(playback.section);
+        wrap.appendChild(this.audioTrimSection(el));
+        return wrap;
+      }
+
       case 'video': {
         const wrap = typeSections();
 
@@ -1762,11 +2206,33 @@ export class Inspector {
           ));
         }
         playback.content.appendChild(flags);
+        playback.content.appendChild(this.videoSpeedField([el]));
+        if (el.syncGroup) {
+          const partners = this.store.slide?.elements.filter((other) =>
+            other.id !== el.id && other.type === 'video' && other.syncGroup === el.syncGroup).length ?? 0;
+          const note = document.createElement('div');
+          note.className = 'insp-hint';
+          note.textContent = partners > 0
+            ? `Plays in sync with ${partners} other video${partners === 1 ? '' : 's'}`
+            : 'In a sync group with no other video on this slide';
+          const unsync = button('Unsync', () => this.store.updateSelected((e) => {
+            if (e.type !== 'video') return;
+            delete e.syncGroup;
+            delete e.syncLength;
+          }), 'panel-action');
+          playback.content.append(note, unsync);
+          // A layer of a wipe has the choice in the Wipe section instead.
+          if (partners > 0 && !wipeLayers(this.store.slide?.elements ?? [], el)?.under) {
+            playback.content.appendChild(this.syncLengthField(el.syncGroup));
+          }
+        }
         wrap.appendChild(playback.section);
+        const videoWipe = this.wipeControls(el);
+        if (videoWipe) wrap.appendChild(videoWipe);
 
         // Trim is about time, like playback, so it sits beside it rather than
         // after the mask and border sections.
-        wrap.appendChild(this.trimSection(el));
+        wrap.append(...this.trimSection(el));
         wrap.appendChild(this.mediaMaskControls(el.id));
         wrap.appendChild(this.mediaBorderControls());
         wrap.appendChild(this.mediaEffectsControls());
@@ -1787,6 +2253,8 @@ export class Inspector {
 
       case 'image': {
         const wrap = typeSections();
+        const imageWipe = this.wipeControls(el);
+        if (imageWipe) wrap.appendChild(imageWipe);
         wrap.appendChild(this.mediaMaskControls(el.id));
         wrap.appendChild(this.mediaBorderControls());
         wrap.appendChild(this.mediaEffectsControls());
@@ -1964,6 +2432,7 @@ export class Inspector {
             ['bold', 'B', 'Bold (Cmd/Ctrl+B)'],
             ['italic', 'I', 'Italic (Cmd/Ctrl+I)'],
             ['underline', 'U', 'Underline (Cmd/Ctrl+U)'],
+            ['strikethrough', 'S', 'Strikethrough (Cmd/Ctrl+Shift+X)'],
             ['superscript', 'x²', 'Superscript (Cmd/Ctrl+Shift+=)'],
             ['subscript', 'x₂', 'Subscript (Cmd/Ctrl+Shift+-)'],
           ] as const) {
@@ -2148,6 +2617,44 @@ export class Inspector {
           listRow.lastElementChild?.classList.add('field-color-stacked');
         }
 
+        // Indent acts on lines, so like superscript it needs a caret: a list
+        // item moves a level (as Tab does), any other paragraph steps in.
+        {
+          const editing = this.editingText?.() ?? false;
+          const table = /<table\b/i.test(el.html);
+          const indentRow = document.createElement('div');
+          indentRow.className = 'text-list-row text-indent-row';
+          const indent = document.createElement('div');
+          indent.className = 'field text-indent';
+          const indentLabel = document.createElement('span');
+          indentLabel.textContent = 'Indent';
+          const strip = document.createElement('div');
+          strip.className = 'segmented-buttons';
+          strip.setAttribute('role', 'group');
+          for (const [direction, title] of [
+            ['out', 'Outdent (Cmd/Ctrl+[)'],
+            ['in', 'Indent (Cmd/Ctrl+])'],
+          ] as const) {
+            const choice = document.createElement('button');
+            choice.type = 'button';
+            choice.className = 'segment-button';
+            choice.dataset.direction = direction;
+            choice.title = !editing
+              ? `${title} — place the caret in the text first`
+              : table ? 'Indent does not apply to tables' : title;
+            choice.setAttribute('aria-label', title);
+            choice.disabled = !editing || table;
+            choice.appendChild(inlineGlyph(INDENT_GLYPHS[direction]));
+            // Keep the caret: a focus change would end the edit first.
+            choice.addEventListener('pointerdown', (event) => event.preventDefault());
+            choice.addEventListener('click', () => this.onShiftTextIndent?.(direction));
+            strip.appendChild(choice);
+          }
+          indent.append(indentLabel, strip);
+          indentRow.appendChild(indent);
+          layout.content.appendChild(indentRow);
+        }
+
         if (/<table\b/i.test(el.html)) {
           const table = optionSection('Table', 'text-table-options');
           const selected = this.tableSelection?.();
@@ -2216,6 +2723,18 @@ export class Inspector {
             (remove as HTMLButtonElement).disabled = selected.columns <= 1;
             columns.appendChild(remove);
             table.content.appendChild(columns);
+            const rows = document.createElement('div');
+            rows.className = 'button-row table-row-buttons';
+            rows.append(
+              button('Insert row above', () => this.onInsertTableRow?.(false)),
+              button('Insert row below', () => this.onInsertTableRow?.(true)),
+            );
+            const removeRows = button('Delete row', () => this.onDeleteTableRow?.());
+            removeRows.classList.add('danger');
+            // Deleting every row would leave no table: at least one stays.
+            (removeRows as HTMLButtonElement).disabled = rowEnd - rowStart + 1 >= selected.rows;
+            rows.appendChild(removeRows);
+            table.content.appendChild(rows);
           }
           // Table actions operate on the cell selection owned by the live
           // contenteditable. None of these buttons needs focus; keeping the
@@ -2283,10 +2802,16 @@ export class Inspector {
           ),
         );
         layout.content.appendChild(alignment);
+        // Paragraphs that disagree show nothing, so whatever is typed applies
+        // to all of them; a number shown there would be one paragraph's, and
+        // typing that same number would change nothing.
         const selectedParagraphSpacing = this.textSelectionParagraphSpacing?.() ?? null;
-        layout.content.appendChild(optionalNumberField(
+        const shownParagraphSpacing = selectedParagraphSpacing?.mixed
+          ? null
+          : selectedParagraphSpacing?.value ?? el.paragraphSpacing ?? null;
+        const paragraphSpacingField = optionalNumberField(
           'Paragraph spacing',
-          selectedParagraphSpacing ?? el.paragraphSpacing ?? null,
+          shownParagraphSpacing,
           (value) => {
             const spacing = Math.max(0, value);
             if (this.onApplyTextSelectionParagraphSpacing?.(spacing)) return;
@@ -2303,16 +2828,22 @@ export class Inspector {
           'px',
           {
             min: 0,
-            themeValue: (selectedParagraphSpacing ?? el.paragraphSpacing ?? null) === null
+            themeValue: shownParagraphSpacing === null && !selectedParagraphSpacing?.mixed
               ? computedTypography?.paragraphSpacing ?? null
               : null,
           },
-        ));
+        );
+        if (selectedParagraphSpacing?.mixed) {
+          paragraphSpacingField.querySelector('input')!.placeholder = 'Mixed';
+        }
+        layout.content.appendChild(paragraphSpacingField);
         // Editing with a selection, the control is the selected paragraphs'
         // spacing (as Paragraph spacing is); otherwise the box's.
         const selectedLineHeight = this.textSelectionLineHeight?.() ?? null;
-        const shownLineHeight = selectedLineHeight ?? boxLineSpacing(el);
-        layout.content.appendChild(lineSpacingField(
+        const shownLineHeight = selectedLineHeight?.mixed
+          ? null
+          : selectedLineHeight?.value ?? boxLineSpacing(el);
+        const lineHeightField = lineSpacingField(
           shownLineHeight,
           (value) => {
             if (this.onApplyTextSelectionLineHeight?.(value)) return;
@@ -2326,14 +2857,21 @@ export class Inspector {
               if (e.type === 'text') setWholeTextLineHeight(e, null);
             }, { label: 'Use theme line spacing' });
           },
-          shownLineHeight === null ? computedTypography?.lineHeight ?? null : null,
-        ));
+          shownLineHeight === null && !selectedLineHeight?.mixed ? computedTypography?.lineHeight ?? null : null,
+        );
+        if (selectedLineHeight?.mixed) lineHeightField.querySelector('input')!.placeholder = 'Mixed';
+        layout.content.appendChild(lineHeightField);
         wrap.append(typography.section, layout.section, this.textBoxSection(el));
         wrap.appendChild(this.shadowSection([el], 'text'));
         // A box shadow needs a box: it appears once the text has a fill or a border.
         if (hasTextBox(el.style)) wrap.appendChild(this.shadowSection([el], 'box'));
         return wrap;
       }
+
+      case 'code':
+        return codeTypeSection(el, this.store, {
+          typeSections, optionSection, checkboxField, numberField,
+        });
 
       case 'web': {
         const wrap = typeSections();
@@ -2401,19 +2939,23 @@ export class Inspector {
 
       case 'shape': {
         const wrap = typeSections();
+        if (isLineFamily(el)) {
+          // A line, an arrow, a curve, a path: a Stroke section like every
+          // other line's, and a Fill when it closes round an inside.
+          if (isClosedOutline(el) || el.fill) wrap.appendChild(this.fillSection([el]));
+          wrap.appendChild(this.strokeSection([el]));
+          wrap.appendChild(this.shadowSection([el], 'shape'));
+          return wrap;
+        }
         const style = optionSection('Style', 'shape-style-options');
+        // Lines and arrows are the Stroke section's (above): an arrow is a
+        // line with an arrow cap, not a kind of box.
         const kinds: Array<{ value: string; title: string; icon: string }> = [
           { value: 'rect', title: 'Rectangle', icon: SHAPE_KIND_GLYPHS.rect },
           { value: 'ellipse', title: 'Ellipse', icon: SHAPE_KIND_GLYPHS.ellipse },
-          { value: 'line', title: 'Line', icon: SHAPE_KIND_GLYPHS.line },
-          { value: 'arrow', title: 'Arrow', icon: SHAPE_KIND_GLYPHS.arrow },
           { value: 'brace', title: 'Curly brace', icon: SHAPE_KIND_GLYPHS.brace },
         ];
-        // Imported vector art keeps its geometry as a path; it can be shown
-        // but not chosen, since there is no path to switch another kind to.
-        if (el.shape === 'path') {
-          kinds.push({ value: 'path', title: 'Path (drag its corners on the slide)', icon: SHAPE_KIND_GLYPHS.path });
-        }
+        if (el.shape === 'path') kinds.push({ value: 'path', title: 'Path', icon: SHAPE_KIND_GLYPHS.path });
         style.content.appendChild(
           segmentedSelectField('Kind', kinds, el.shape, (v) =>
             this.store.updateSelected((e) => {
@@ -2422,12 +2964,11 @@ export class Inspector {
           ),
         );
         const brace = el.shape === 'brace';
-        const stroked = el.shape === 'line' || el.shape === 'arrow' || brace;
         const paint = document.createElement('div');
         paint.className = 'compact-field-row';
-        // A line has no interior, so Fill and Radius would do nothing; the
+        // A brace has no interior, so Fill and Radius would do nothing; the
         // slot goes to the stroke width instead.
-        if (!stroked) {
+        if (!brace) {
           const fill = colorField('Fill', el.fill, (v) =>
             this.store.updateSelected((e) => {
               if (e.type === 'shape') e.fill = v;
@@ -2450,10 +2991,10 @@ export class Inspector {
             if (e.type === 'shape') e.strokeWidth = Math.max(0, v);
           }), { unit: 'px' },
         );
-        if (stroked) paint.appendChild(width);
+        if (brace) paint.appendChild(width);
         style.content.appendChild(paint);
-        if (!stroked) style.content.appendChild(this.gradientFields([el]));
-        if (!stroked) {
+        if (!brace) {
+          style.content.appendChild(this.gradientFields([el]));
           const nums = document.createElement('div');
           nums.className = 'compact-field-row';
           nums.appendChild(width);
@@ -2465,7 +3006,7 @@ export class Inspector {
             ),
           );
           style.content.appendChild(nums);
-        } else if (brace) {
+        } else {
           const row = document.createElement('div');
           row.className = 'compact-field-row';
           row.appendChild(
@@ -2476,37 +3017,6 @@ export class Inspector {
             ),
           );
           style.content.appendChild(row);
-        } else {
-          const flags = document.createElement('div');
-          flags.className = 'compact-field-row shape-line-flags';
-          flags.appendChild(
-            checkboxField('Curved', Boolean(el.control), (on) =>
-              this.store.updateSelected((e) => {
-                if (e.type !== 'shape') return;
-                e.control = on
-                  ? { x: e.x + e.w / 2, y: e.y + e.h / 2 - Math.max(80, e.w / 3) }
-                  : null;
-              }),
-            ),
-          );
-          flags.appendChild(
-            checkboxField('Head at end', el.arrowEnd, (on) =>
-              this.store.updateSelected((e) => {
-                if (e.type === 'shape') e.arrowEnd = on;
-              }, { label: on ? 'Add arrowhead at end' : 'Remove arrowhead at end' }),
-            ),
-          );
-          flags.appendChild(
-            checkboxField('Head at start', el.arrowStart, (on) =>
-              this.store.updateSelected((e) => {
-                if (e.type === 'shape') e.arrowStart = on;
-              }, { label: on ? 'Add arrowhead at start' : 'Remove arrowhead at start' }),
-            ),
-          );
-          style.content.appendChild(flags);
-          if (el.arrowStart || el.arrowEnd || el.shape === 'arrow') {
-            style.content.appendChild(this.arrowSizeRow([el]));
-          }
         }
         wrap.appendChild(style.section);
         wrap.appendChild(this.shadowSection([el], 'shape'));
@@ -3008,6 +3518,30 @@ function scrolledAncestors(node: HTMLElement): Array<[HTMLElement, number]> {
   return found;
 }
 
+/** Input types an author types a value into, committed on change. */
+const TYPED_INPUT_TYPES = new Set(['text', 'number', 'search', 'url', 'email', 'tel']);
+
+/** One labelled row of the Geometry section: its name, then two cells. */
+function geometryRow(label: string, ...cells: HTMLElement[]): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'geometry-row';
+  row.dataset.row = label.toLowerCase();
+  const name = document.createElement('span');
+  name.className = 'geometry-row-label';
+  name.textContent = label;
+  row.append(name, ...cells);
+  return row;
+}
+
+/**
+ * Element rotation (clockwise degrees) as the angle dial reads it (counter-
+ * clockwise from the right), and back: the dial's hand points where the
+ * object's own right-hand side points on the slide. The map is its own inverse.
+ */
+function rotationToDial(degrees: number): number {
+  return normalizeDegrees(-degrees);
+}
+
 export function numberField(
   label: string,
   value: number | null,
@@ -3063,12 +3597,13 @@ function opacityField(
   onBegin: () => void,
   onInput: (value: number) => void,
   onEnd: () => void,
+  name = 'Opacity',
 ): HTMLElement {
   const wrap = document.createElement('label');
   wrap.className = 'field field-opacity';
 
   const label = document.createElement('span');
-  label.textContent = 'Opacity';
+  label.textContent = name;
 
   const controls = document.createElement('div');
   controls.className = 'field-opacity-controls';
@@ -3078,7 +3613,7 @@ function opacityField(
   input.max = '100';
   input.step = '1';
   input.value = String(value === null ? 50 : Math.round(clamp(value, 0, 1) * 100));
-  input.setAttribute('aria-label', 'Opacity');
+  input.setAttribute('aria-label', name);
 
   const output = document.createElement('output');
   output.textContent = value === null ? 'Mixed' : `${input.value}%`;
@@ -3414,6 +3949,12 @@ function inlineGlyph(markup: string): SVGElement {
   return svg;
 }
 
+/** The object (filled) and where a flip puts it (outlined), either side of the dashed axis. */
+const FLIP_GLYPHS: Record<FlipAxis, string> = {
+  horizontal: '<path d="M7 1v12" stroke-dasharray="1.5 1.5"/><path class="fill" d="M1 7l4.5-4.5v9z"/><path d="M13 7L8.5 2.5v9z"/>',
+  vertical: '<path d="M1 7h12" stroke-dasharray="1.5 1.5"/><path class="fill" d="M7 1L2.5 5.5h9z"/><path d="M7 13l-4.5-4.5h9z"/>',
+};
+
 /** Stacking order: the filled square is the selection, the outline the rest. */
 const ARRANGE_GLYPHS = {
   front: '<rect x="1.5" y="5.5" width="7" height="7" rx=".5"/><rect class="fill" x="5.5" y="1.5" width="7" height="7" rx=".5"/>',
@@ -3433,6 +3974,33 @@ const LIST_GLYPHS = {
   Bulleted: '<circle class="fill" cx="3" cy="3.5" r="1.2"/><circle class="fill" cx="3" cy="7" r="1.2"/><circle class="fill" cx="3" cy="10.5" r="1.2"/><path d="M6 3.5h6M6 7h6M6 10.5h6"/>',
   Numbered: '<path class="fill" d="M2.2 2.2h1.2v2.8h-.9V3h-.6zM2 6.3c0-.6.5-1 1.2-1s1.2.4 1.2 1c0 .4-.3.7-.8 1.1l-.5.4h1.3v.7H2v-.6l1.3-1.1c.3-.2.4-.4.4-.5 0-.2-.1-.3-.4-.3-.2 0-.4.1-.4.4zm.1 4.1h.8c0 .2.2.3.4.3s.4-.1.4-.3-.2-.3-.5-.3H3v-.6h.2c.3 0 .4-.1.4-.3s-.1-.3-.3-.3-.4.1-.4.3h-.8c0-.6.5-.9 1.2-.9s1.1.3 1.1.8c0 .3-.2.5-.5.6.3.1.6.3.6.7 0 .5-.5.9-1.2.9s-1.2-.4-1.2-.9z"/><path d="M6 3.5h6M6 7h6M6 10.5h6"/>',
 } as const;
+
+/** Outdent and Indent: the List glyph's three lines and an arrow beside them. */
+const INDENT_GLYPHS = {
+  out: '<path d="M6 3.5h6M6 7h6M6 10.5h6M4 5L2 7l2 2"/>',
+  in: '<path d="M6 3.5h6M6 7h6M6 10.5h6M2 5l2 2-2 2"/>',
+} as const;
+
+const LINE_END_LABELS: Record<LineEndStyle, string> = {
+  none: 'None', triangle: 'Arrow', curved: 'Curved arrow', stealth: 'Stealth arrow', open: 'Open arrow',
+  dot: 'Dot', bar: 'Bar',
+};
+
+/** Each cap on a short line, drawn at the end it is for. */
+function lineEndGlyph(style: LineEndStyle, end: LineEnd): string {
+  const drawn = {
+    none: '<path d="M2 7h10"/>',
+    // The four heads share one length, so that only their shapes differ: the
+    // curved head's sides bow in, the stealth's are straight.
+    triangle: '<path d="M2 7h6"/><path class="fill" d="M13.2 7 6.4 3.2v7.6z"/>',
+    curved: '<path d="M2 7h8"/><path class="fill" d="M13.2 7C10.8 6.1 7.8 4.6 6 3L7.5 7 6 11C7.8 9.4 10.8 7.9 13.2 7z"/>',
+    stealth: '<path d="M2 7h8"/><path class="fill" d="M13.2 7 6 3.2 8.8 7 6 10.8z"/>',
+    open: '<path d="M2 7h10.4"/><path d="M7.4 3.4 12.4 7 7.4 10.6"/>',
+    dot: '<path d="M2 7h8"/><circle class="fill" cx="10.5" cy="7" r="2.2"/>',
+    bar: '<path d="M2 7h9.5M11.5 3.5v7"/>',
+  }[style];
+  return end === 'end' ? drawn : `<g transform="matrix(-1 0 0 1 14 0)">${drawn}</g>`;
+}
 
 const SHAPE_KIND_GLYPHS = {
   rect: '<rect x="2" y="3" width="10" height="8" rx=".5"/>',

@@ -1,6 +1,6 @@
 # DeckWerk
 
-**DeckWerk is an opinionated cross-platform what-you-see-is-what-you-get slide editor by Vincent Sitzmann.**
+**DeckWerk: open-source, collaborative and agentic slides, with perfect video.** A what-you-see-is-what-you-get slide editor for Linux, macOS and Windows, by Vincent Sitzmann.
 
 *Deck* as in slide deck, and *Werk* as in the German word that means "a work (of art, literature, etc)", a factory, or a structure.
 
@@ -16,29 +16,25 @@ DeckWerk is intended for research talks, lectures, demos, and other presentation
 
 ## Installing
 
-**macOS** — via [Homebrew](https://brew.sh):
+Download the installer for your system from [deckwerk.org](https://deckwerk.org/#install)
+or the [latest release](https://github.com/vsitzmann/deckwerk/releases/latest):
 
-```bash
-brew install --cask vsitzmann/tap/deckwerk
-```
+- **macOS** — the `.dmg` for Apple Silicon (`mac-arm64`) or Intel (`mac-x64`).
+  Open it and drag DeckWerk into Applications. Homebrew users can
+  `brew install --cask vsitzmann/tap/deckwerk` instead.
+- **Windows** — the `setup.exe`. It is not signed yet, so Windows may stop it
+  at first: choose *More info*, then *Run anyway*.
+- **Linux (x64)** — the `.AppImage` (allow it to run as a program, then
+  double-click it), the `.deb` for Debian and Ubuntu, or the `.tar.gz`.
 
-The app is not yet signed with an Apple Developer ID, so macOS will refuse to
-open it at first. Clear the quarantine flag once after installing:
-
-```bash
-xattr -dr com.apple.quarantine /Applications/DeckWerk.app
-```
-
-**Linux (x64)** — download the `.AppImage`, `.deb`, or `.tar.gz` from the
-[latest release](https://github.com/vsitzmann/deckwerk/releases/latest). On
-Debian and Ubuntu:
-
-```bash
-sudo apt install ./deckwerk_*_amd64.deb
-```
-
-**Windows** — download the `setup.exe` from the
-[latest release](https://github.com/vsitzmann/deckwerk/releases/latest).
+**Updating** — DeckWerk looks for a newer release on GitHub shortly after it
+starts and then once a day. It only reads the release's version; nothing is
+downloaded until you say so. When there is one, a small notice in the corner
+offers **Update**: the macOS, Windows and AppImage builds download it, then
+restart into it when you choose. The `.deb`, the `.tar.gz` and a Flatpak do not
+replace themselves, so for those the notice's **Download** opens the release
+page. **DeckWerk menu → Check for Updates…** checks right away, and
+**Check Automatically** in the same menu turns the automatic check off.
 
 **From source** — you will need [Node.js](https://nodejs.org/) 22 or newer,
 Python 3.10 or newer, and Git:
@@ -65,7 +61,43 @@ DeckWerk starts from a different set of assumptions:
 - An AI agent should be able to edit the same presentation as a person.
 - Starting a collaborative session should not require creating accounts or uploading a talk to a third-party service.
 
-These assumptions make DeckWerk opinionated. It is not trying to reproduce every feature of PowerPoint or Keynote. It is trying to make a particular kind of visual, media-rich presentation easy to create and collaborate on in trusted networks and tailnets such as labs or companies.
+DeckWerk is not trying to reproduce every feature of PowerPoint or Keynote. It is trying to make a particular kind of visual, media-rich presentation easy to create and collaborate on in trusted networks and tailnets such as labs or companies.
+
+## Slide sections
+
+Select slides in the left navigator and press **Tab** to indent them, or
+**Shift-Tab** to remove their indentation. The same commands are available
+in the slide's right-click menu. Sections have one level of indentation.
+Indent and outdent change only the selected slides, leaving every other slide's
+indentation unchanged. Sections are implied by the resulting sequence. These
+changes can be undone like other edits.
+
+Click the arrow beside a parent slide to collapse or expand its section. With
+the navigator focused, **Left/Right** collapse/expand and **Up/Down** move between
+visible slides. Dragging a parent moves its descendants with it. Folding affects
+only the navigator: every unskipped slide still appears when presenting.
+
+Section structure is saved in the deck and shared with collaborators. Each
+person's collapsed sections are remembered locally for that deck.
+
+Slide numbers and progress totals count only unskipped slides. Hidden slides show
+“—” in the navigator and remain accessible by id through `slide-agent`; numeric
+CLI references follow the visible-slide numbering. Collapsing a section does not
+change its slides' numbers. The navigator's scrollbar stays visible while idle.
+
+Press **Option+Command+P** on macOS to start the selected presentation mode,
+just like clicking **Present**.
+
+The **DeckWerk** menu includes **Show video badges**, a personal preference saved
+on this browser/device across decks. It defaults to on and can be toggled without
+changing the shared presentation.
+
+Select one text box, image, or video and press **Command+Option+C** to copy its
+style. Select matching objects and press **Command+Option+V** to apply it in one
+undoable change (Ctrl+Alt+C / Ctrl+Alt+V on Windows/Linux). Images and
+videos share styles. Text styles apply to text boxes. The same commands are in
+the object's context menu. Content, geometry, media crops, and playback settings
+stay with the target; style copying uses a separate clipboard.
 
 ## Design principles
 
@@ -100,6 +132,15 @@ feature-complete, collaborative deck editor in the browser, with no accounts
 and nothing to install for collaborators. Point it at a folder of
 presentations; everyone who opens the address gets a file picker, then the
 full editor, with live cursors, selections and edits from everyone else.
+
+> [!CAUTION]
+> **Run the headless server behind a tailnet. Never expose it to the internet.**
+> It has no passwords or user accounts: anyone who can reach its port can open,
+> edit and download every presentation it serves. Don't forward the port, open
+> it in a cloud firewall, put it behind a public reverse proxy, or publish it
+> with `tailscale funnel`. See [Setting up a
+> tailnet](manual/06-headless-server.md#setting-up-a-tailnet) for a step-by-step
+> setup.
 
 ![The presentation picker](docs/images/collab-picker.png)
 
@@ -166,6 +207,18 @@ DeckWerk presentations are stored locally as folders containing the presentation
 A talk does not need to be uploaded to a service before it can be edited, presented, shared, or archived.
 
 DeckWerk can also export a presentation for playback in a web browser, providing a portable fallback when presenting from another machine.
+
+For two-screen presentations, enable **Offline Speaker View** in the desktop
+web export dialog or pass `--speaker-view` to `npm run export`. Copy the whole
+export folder to the presenting device and open `index.html` in a browser.
+Move the pointer near the slide’s bottom-right corner to reveal **⋯**, then
+choose **Open Speaker View**. On a touchscreen, tap the button’s corner.
+The controls hide when idle. You can also press **S** to open Speaker View.
+Put the audience window on the extended display
+and keep the notes, previews, and controls on the built-in screen. Both windows
+run locally without DeckWerk or a server. Allow pop-ups if the browser asks.
+The exported deck data includes speaker notes, so only share it with people
+who may read them.
 
 ## Project status
 

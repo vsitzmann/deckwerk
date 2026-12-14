@@ -6,6 +6,7 @@ import {
   groupIntoSteps,
   resolveState,
   stepCount,
+  unitClicks,
 } from '../src/shared/timeline.js';
 import {
   applyParagraphVisibility,
@@ -110,10 +111,26 @@ describe('paragraph normalisation', () => {
     expect(normalizeParagraphHtml('<ul><li>a</li><ul><li>b</li></ul><li>c</li></ul>')).toBe(
       '<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>',
     );
-    // Indenting the first bullet leaves no item to attach to; it gets one.
+    // Indenting the first bullet leaves no item to attach to; it gets one,
+    // which is not a line of its own (no marker, no number; see type.css).
     expect(normalizeParagraphHtml('<ul><ul><li>a</li></ul></ul>')).toBe(
-      '<ul><li><ul><li>a</li></ul></li></ul>',
+      '<ul><li data-list-holder=""><ul><li>a</li></ul></li></ul>',
     );
+  });
+
+  it('keeps a holder item while it holds blocks, and only then', () => {
+    const held = '<ul><li data-list-holder=""><ul><li>a</li></ul></li><li>b</li></ul>';
+    expect(normalizeParagraphHtml(held), 'already settled').toBe(held);
+    // Its item un-bulleted: the paragraph is still indented, still unmarked.
+    const freed = '<ol><li data-list-holder=""><p>a</p></li><li>b</li></ol>';
+    expect(normalizeParagraphHtml(freed)).toBe(freed);
+    // Its item outdented, it holds nothing and goes.
+    expect(normalizeParagraphHtml('<ul><li data-list-holder=""><br></li><li>a</li></ul>'))
+      .toBe('<ul><li>a</li></ul>');
+    expect(normalizeParagraphHtml('<p>x</p><ul><li data-list-holder=""></li></ul>')).toBe('<p>x</p>');
+    // Words pasted straight into it are a line: an ordinary item.
+    expect(normalizeParagraphHtml('<ul><li data-list-holder="">w<ul><li>a</li></ul></li></ul>'))
+      .toBe('<ul><li>w<ul><li>a</li></ul></li></ul>');
   });
 
   it('joins adjacent ordered lists created by editing back into one sequence', () => {
@@ -155,6 +172,17 @@ describe('by-paragraph expansion', () => {
     expect(units).toHaveLength(4);
     expect(units[3].action.target).toBe('b');
     expect(groupIntoSteps(slide)).toHaveLength(5);
+    // Each paragraph takes a click of its own, and the build after them the next.
+    expect(unitClicks(slide)).toEqual([1, 2, 3, 4]);
+  });
+
+  it('numbers a build by the click it runs on, 0 before the first', () => {
+    const slide = slideWith(THREE_PARAS, [
+      { id: 't-a', trigger: { on: 'afterPrev' }, action: { type: 'appear', target: 'b' } },
+      byParagraph(),
+      { id: 't-b', trigger: { on: 'withPrev' }, action: { type: 'appear', target: 'b' } },
+    ]);
+    expect(unitClicks(slide)).toEqual([0, 1, 2, 3, 3]);
   });
 
   it('treats byParagraph on a non-text target as a whole-element reveal', () => {
@@ -211,6 +239,8 @@ describe('Build panel by-paragraph card', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     new TimelinePanel(host, store);
+    // The settings card shows the build on what is selected.
+    if (timeline.length > 0) store.select(['txt']);
     return { host, store };
   }
 

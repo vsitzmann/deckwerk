@@ -25,16 +25,54 @@ export const IMAGE_EXTS = new Set([
  * H.264 without the author choosing that.
  */
 export const CONVERTED_IMAGE_EXTS = new Set(['.heic', '.heif', '.tif', '.tiff', '.bmp']);
-export const VIDEO_EXTS = new Set(['.mp4', '.mov', '.m4v', '.webm', '.mkv', '.avi']);
+export const VIDEO_EXTS = new Set(['.mp4', '.mov', '.qt', '.m4v', '.webm', '.mkv', '.avi']);
+
+/**
+ * Sound files. `.mp4` and `.webm` can hold sound alone too, but they stay
+ * video: a clip dropped as `.mp4` is a clip far more often than a song.
+ */
+export const AUDIO_EXTS = new Set([
+  '.mp3', '.wav', '.wave', '.m4a', '.aac', '.ogg', '.oga', '.opus', '.flac',
+  '.aif', '.aiff', '.aifc', '.caf', '.wma', '.weba',
+]);
+
+/**
+ * Sound files played as they are, in Chromium and in Safari alike. The rest
+ * (AIFF, Ogg, Opus, WMA…) are re-encoded to AAC on the way in, as an HEVC
+ * screen recording is to H.264: Chromium cannot play AIFF, and Safari, where
+ * talks are given, plays no Ogg.
+ */
+export const WEB_SAFE_AUDIO_EXTS = new Set(['.mp3', '.wav', '.wave', '.m4a', '.aac', '.flac']);
+
+/** Content types the asset servers send sound files with. */
+export const AUDIO_MIME: Record<string, string> = {
+  '.mp3': 'audio/mpeg', '.wav': 'audio/wav', '.wave': 'audio/wav', '.m4a': 'audio/mp4',
+  '.aac': 'audio/aac', '.flac': 'audio/flac', '.ogg': 'audio/ogg', '.oga': 'audio/ogg',
+  '.opus': 'audio/ogg', '.aif': 'audio/aiff', '.aiff': 'audio/aiff', '.aifc': 'audio/aiff',
+  '.caf': 'audio/x-caf', '.weba': 'audio/webm',
+};
+
+/**
+ * The extension a source file is kept under in `assets/`. A `.qt` is plain
+ * QuickTime (Keynote keeps some movies that way), but nothing serves `.qt` as
+ * video: it goes in as the `.mov` it is.
+ */
+export function importedVideoExtension(ext: string): string {
+  return ext === '.qt' ? '.mov' : ext;
+}
 
 /** Classify by file name/path extension; null means "not droppable media". */
-export function classifyMediaName(name: string): 'image' | 'video' | null {
+export function classifyMediaName(name: string): DroppedMediaKind | null {
   const m = /\.[^./\\]+$/.exec(name);
   const ext = m ? m[0].toLowerCase() : '';
   if (IMAGE_EXTS.has(ext)) return 'image';
   if (VIDEO_EXTS.has(ext)) return 'video';
+  if (AUDIO_EXTS.has(ext)) return 'audio';
   return null;
 }
+
+/** The kinds of file that can be dropped or pasted onto a slide. */
+export type DroppedMediaKind = 'image' | 'video' | 'audio';
 
 /** Extensions for media a file names only by MIME type. */
 const EXTENSION_BY_TYPE: Record<string, string> = {
@@ -43,6 +81,10 @@ const EXTENSION_BY_TYPE: Record<string, string> = {
   'image/tiff': '.tiff', 'image/bmp': '.bmp', 'application/pdf': '.pdf',
   'video/mp4': '.mp4', 'video/quicktime': '.mov', 'video/webm': '.webm',
   'video/x-matroska': '.mkv', 'video/x-m4v': '.m4v',
+  'audio/mpeg': '.mp3', 'audio/mp3': '.mp3', 'audio/wav': '.wav', 'audio/x-wav': '.wav',
+  'audio/wave': '.wav', 'audio/vnd.wave': '.wav', 'audio/mp4': '.m4a', 'audio/x-m4a': '.m4a',
+  'audio/aac': '.aac', 'audio/ogg': '.ogg', 'audio/opus': '.opus', 'audio/flac': '.flac',
+  'audio/x-flac': '.flac', 'audio/aiff': '.aiff', 'audio/x-aiff': '.aiff', 'audio/webm': '.weba',
 };
 
 /**
@@ -84,6 +126,46 @@ export function pendingName(src: string): string {
 }
 
 /**
+ * Longest asset file stem kept, in UTF-8 bytes. A dropped file keeps its
+ * name, and a name can be a whole URL (a Keynote deck carried a
+ * 248-character hex-encoded one): with the content hash and a derived suffix
+ * (`.h264.mp4`) added, or a copier's temporary `.<pid>.copy-tmp`, it passed
+ * the 255-byte limit on a file name and the write failed with ENAMETOOLONG.
+ * The Keynote importer caps its names the same way (MAX_ASSET_STEM_BYTES).
+ */
+export const MAX_ASSET_STEM_BYTES = 80;
+
+/** `stem`, or its beginning and a hash of the whole when it is too long. */
+export function capAssetStem(stem: string, max = MAX_ASSET_STEM_BYTES): string {
+  const encoder = new TextEncoder();
+  if (encoder.encode(stem).length <= max) return stem;
+  const digest = fnv1a(stem);
+  let cut = '';
+  for (const char of stem) {
+    if (encoder.encode(cut + char).length > max - digest.length - 1) break;
+    cut += char;
+  }
+  return `${cut.replace(/[-.]+$/, '')}-${digest}`;
+}
+
+/** A file name with its stem capped (`capAssetStem`) and its extension kept. */
+export function capAssetFileName(name: string, max = MAX_ASSET_STEM_BYTES): string {
+  const ext = /\.[A-Za-z0-9]{1,8}$/.exec(name)?.[0] ?? '';
+  const stem = name.slice(0, name.length - ext.length);
+  return stem ? capAssetStem(stem, max) + ext : capAssetStem(name, max);
+}
+
+/** 32-bit FNV-1a as eight hex digits: short, stable, and in every runtime. */
+function fnv1a(text: string): string {
+  let hash = 0x811c9dc5;
+  for (const byte of new TextEncoder().encode(text)) {
+    hash ^= byte;
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, '0');
+}
+
+/**
  * The names `importAsset` gives a file it copies into `assets/`: the dropped
  * original under its stem and an 8-hex content hash, and the browser-ready
  * copies it derives from that original when Chromium cannot use it as-is.
@@ -96,6 +178,8 @@ export const importedAssetName = {
   convertedImage: (stem: string, hash: string): string => `${stem}.${hash}.png`,
   /** A video in a codec Chromium cannot play, transcoded to H.264. */
   h264: (stem: string, hash: string): string => `${stem}.${hash}.h264.mp4`,
+  /** A sound in a format Safari or Chromium cannot play, re-encoded to AAC. */
+  aac: (stem: string, hash: string): string => `${stem}.${hash}.aac.m4a`,
   /** A playable video with its index moved to the front, byte for byte otherwise. */
   fastStart: (stem: string, hash: string, ext: string): string => `${stem}.${hash}.fs${ext}`,
 };
@@ -110,6 +194,10 @@ const DERIVED_NAMES: Array<{
   {
     pattern: new RegExp(`^(.+)\\.(${HASH})\\.h264\\.mp4$`),
     originals: (stem, hash) => [...VIDEO_EXTS].map((ext) => importedAssetName.original(stem, hash, ext)),
+  },
+  {
+    pattern: new RegExp(`^(.+)\\.(${HASH})\\.aac\\.m4a$`),
+    originals: (stem, hash) => [...AUDIO_EXTS].map((ext) => importedAssetName.original(stem, hash, ext)),
   },
   {
     pattern: new RegExp(`^(.+)\\.(${HASH})\\.fs(\\.[a-z0-9]+)$`),

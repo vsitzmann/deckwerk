@@ -1,5 +1,5 @@
 import '../player/player.css';
-import { parseDeck } from '@shared/deck.js';
+import { parseDeckForPlayback } from '@shared/deck.js';
 import { bindPresentKeys } from '../player/keys.js';
 import { Player } from '../player/player.js';
 import { eventOnInteractiveWeb, slideLinkFromEvent } from '../player/links.js';
@@ -18,6 +18,7 @@ import { eventOnInteractiveWeb, slideLinkFromEvent } from '../player/links.js';
 declare global {
   interface Window {
     __DECK__?: unknown;
+    DeckWerkExportSpeaker?: typeof import('./speaker.js');
     /** Test/diagnostic handle for rendering an exact slide build state. */
     __SLIDE_PLAYER__?: Player;
   }
@@ -31,29 +32,50 @@ function boot(): void {
     return;
   }
 
-  const deck = parseDeck(window.__DECK__);
+  // What this player cannot read is left out, named in the console; a deck
+  // it cannot read at all says so on screen instead of going black.
+  let parsed: ReturnType<typeof parseDeckForPlayback>;
+  try {
+    parsed = parseDeckForPlayback(window.__DECK__);
+  } catch (error) {
+    root.textContent = `This deck cannot be shown: ${error instanceof Error ? error.message : String(error)}`;
+    root.style.cssText += ';color:#eee;font:16px/1.5 system-ui,sans-serif;padding:24px;white-space:pre-wrap';
+    throw error;
+  }
+  const { deck, dropped } = parsed;
+  for (const what of dropped) console.warn(`Left out what this player cannot read: ${what}`);
+  const speakerBundle = window.DeckWerkExportSpeaker;
+  if (speakerBundle?.mountExportSpeakerWindow(root, deck)) return;
+  const speaker = speakerBundle?.exportSpeakerControls(root, deck.canvas);
   const player = new Player({
     deck,
     container: root,
     // Assets sit next to index.html, so their deck-relative paths already work.
     resolveSrc: (src) => src,
+    onCursor: speaker?.onCursor,
   });
   window.__SLIDE_PLAYER__ = player;
 
-  bindPresentKeys(window, player);
+  bindPresentKeys(window, player, speaker ? {
+    onBlank: () => speaker.onBlank(player.toggleBlank()),
+  } : undefined);
+  speaker?.mount(player);
 
   // Deep-linking for humans and agents alike: index.html#7 opens slide 7.
   // With this, "render slide N" is one headless-chromium screenshot away —
-  // no app, no server.
+  // no app, no server. A link is a jump, never a transition: a capture that
+  // walks #6, #7, #8 in one page otherwise photographed slide 7's Morph from
+  // slide 6 in flight, with slide 6's objects still on it.
   const jumpToHash = () => {
     const n = Number.parseInt(location.hash.replace('#', ''), 10);
-    if (Number.isFinite(n) && n >= 1) player.goToSlide(n - 1);
+    if (Number.isFinite(n) && n >= 1) player.goTo({ slide: n - 1, step: 0 }, { morph: false });
   };
   window.addEventListener('hashchange', jumpToHash);
   jumpToHash();
 
   window.addEventListener('mousedown', (e) => {
-    if (slideLinkFromEvent(e) || eventOnInteractiveWeb(e)) return;
+    if ((e.target instanceof Element && e.target.closest('[data-export-controls]'))
+      || slideLinkFromEvent(e) || eventOnInteractiveWeb(e)) return;
     if (e.button === 0) player.next();
     else if (e.button === 2) player.prev();
   });

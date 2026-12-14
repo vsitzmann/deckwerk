@@ -109,7 +109,7 @@ export function collectAssetSrcs(request: ClipboardWriteRequest): string[] {
   const srcs = new Set<string>();
   const fromElements = (elements: SlideElement[]) => {
     for (const el of elements) {
-      if (el.type === 'image') srcs.add(el.src);
+      if (el.type === 'image' || el.type === 'audio') srcs.add(el.src);
       // A web element's page is an asset like a video's file: without it the
       // pasted box shows nothing.
       if (el.type === 'video' || el.type === 'web') {
@@ -164,7 +164,7 @@ export function rewriteAssetSrcs(
   const rewriteElements = (elements: SlideElement[], timeline: TimelineEntry[]) => {
     const removed = new Set<string>();
     for (const el of elements) {
-      if (el.type !== 'image' && el.type !== 'video' && el.type !== 'web') continue;
+      if (el.type !== 'image' && el.type !== 'video' && el.type !== 'web' && el.type !== 'audio') continue;
       const src = map.get(el.src);
       if (src === undefined && options.dropUnmapped) {
         removed.add(el.id);
@@ -172,7 +172,7 @@ export function rewriteAssetSrcs(
         continue;
       }
       el.src = src ?? el.src;
-      if (el.type !== 'image') el.poster = optional(el.poster);
+      if (el.type === 'video' || el.type === 'web') el.poster = optional(el.poster);
     }
     if (removed.size === 0) return { elements, timeline };
     return {

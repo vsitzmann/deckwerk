@@ -1,3 +1,4 @@
+import { slideNumberLabel, slideProgressLabel } from '@shared/slideNumbering.js';
 import '../player/player.css';
 import '../player/type.css';
 import '../appChrome.css';
@@ -21,10 +22,11 @@ import { createToolbarPicker } from '../editor/exportPicker.js';
 import { applyStageScale, renderSlide, rewriteCssAssetUrls } from '../player/render.js';
 import { applyStaticSlideState } from '../player/staticState.js';
 import { revealImagesWhenDecoded } from '../player/imageDecode.js';
-import { freezePreviewVideos, releasePreviewVideos } from '../player/previewPoster.js';
+import { freezePreviewVideos, releasePreviewVideos, setPreviewInPageCapture } from '../player/previewPoster.js';
 import { CollabBridge } from './collabBridge.js';
 import { createConnectionNotice } from './connectionNotice.js';
 import { installNetApi } from './netApi.js';
+import { installWindowApiPosterProvider } from '../player/previewPosterProvider.js';
 import { createAgentPanelApi, type AgentPanelBrowserApi } from './agentPanelApi.js';
 import { agentConnectPrompt } from './agentPrompt.js';
 import { startPresenting } from './presentOverlay.js';
@@ -68,6 +70,12 @@ interface ServerConfig {
 }
 
 installNetApi({ deckId, saveTheme: () => {} });
+// Pictures of video slides are the server's stills, never the clip itself:
+// a phone loading a talk's videos to draw its previews was slow on every
+// slide that had one, and with the remote it held up the clicks. Presenting
+// from the phone plays them; that is another page.
+installWindowApiPosterProvider();
+setPreviewInPageCapture(false);
 const resolveSrc = (src: string): string => window.api.assetUrl(src);
 
 const store = new EditorStore(emptyDeck('Connecting…'));
@@ -231,7 +239,7 @@ function renderComments(threadId?: string): void {
   const slide = deck.slides[slideIndex];
   const open = deck.slides.reduce((sum, candidate) => sum + slideOpenThreads(candidate), 0);
   commentsHead.replaceChildren(
-    scopeButton('slide', `Slide ${slideIndex + 1}`),
+    scopeButton('slide', `Slide ${slideNumberLabel(deck.slides, slideIndex)}`),
     scopeButton('all', open ? `All slides (${open})` : 'All slides'),
   );
   if (commentsScope === 'all') {
@@ -288,7 +296,7 @@ function renderOverview(): void {
     group.className = 'm-overview-slide';
     const heading = document.createElement('h3');
     const title = slideTitle(slide);
-    heading.textContent = `Slide ${index + 1}${title ? ` · ${title}` : ''}`;
+    heading.textContent = `Slide ${slideNumberLabel(deck.slides, index)}${title ? ` · ${title}` : ''}`;
     group.append(heading);
     for (const { thread, where } of shown) {
       const item = document.createElement('button');
@@ -366,9 +374,22 @@ const notesButton = barButton('Notes', () => togglePanel('notes'));
 notesButton.dataset.togglesPanel = 'notes';
 const agentButton = barButton('Agent', () => copyAgentPrompt());
 agentButton.hidden = true;
+// Shown while somebody presents this deck: the clicker, without the
+// presenter having to find this phone in a list first.
+const remoteButton = barButton('Remote', () => remote.request());
+remoteButton.title = 'Ask the presentation for its remote';
+remoteButton.hidden = true;
 const presentButton = barButton('Present', () => present());
 presentButton.classList.add('primary');
 const more = createToolbarPicker('⋯', [
+  {
+    label: 'All presentations',
+    action: () => {
+      const deck = params.get('deck') ?? '';
+      const folder = deck.includes('/') ? deck.slice(0, deck.lastIndexOf('/')) : '';
+      location.assign(folder ? `./?folder=${encodeURIComponent(folder)}` : './');
+    },
+  },
   { label: 'Copy link', action: () => void copyText(location.href).then(() => toast('Link copied.'), () => toast(location.href)) },
   {
     label: 'Open in the editor',
@@ -379,7 +400,7 @@ const more = createToolbarPicker('⋯', [
   },
 ]);
 more.classList.add('m-more');
-el('m-bar').append(title, notesButton, commentsButton, agentButton, presentButton, more);
+el('m-bar').append(title, notesButton, commentsButton, agentButton, remoteButton, presentButton, more);
 
 function barButton(label: string, action: () => void): HTMLButtonElement {
   const button = document.createElement('button');
@@ -396,7 +417,7 @@ function renderBar(): void {
   const open = deck.slides.reduce((sum, slide) => sum + slideOpenThreads(slide), 0);
   commentsButton.textContent = open ? `Comments ${open}` : 'Comments';
   commentsButton.classList.toggle('has-open', open > 0);
-  position.textContent = deck.slides.length ? `${slideIndex + 1} / ${deck.slides.length}` : '';
+  position.textContent = deck.slides.length ? slideProgressLabel(deck.slides, slideIndex).replace('/', ' / ') : '';
   prevButton.disabled = slideIndex <= 0;
   nextButton.disabled = slideIndex >= deck.slides.length - 1;
 }
@@ -410,7 +431,7 @@ function present(): void {
     toast('Presenting needs the server — waiting to reconnect.');
     return;
   }
-  startPresenting(
+  void startPresenting(
     deckId!,
     store.get().slideIndex,
     () => ({ deck: store.get().deck, themeCss, hostClientId: bridge.clientId }),
@@ -477,6 +498,7 @@ const bridge = new CollabBridge(wsUrl, undefined, {
     peers.clear();
     for (const peer of welcome.peers) peers.set(peer.clientId, peer);
     rail.refreshPresence();
+    renderRemoteButton();
     if (linkedComment) {
       const commentId = linkedComment;
       linkedComment = null;
@@ -491,11 +513,13 @@ const bridge = new CollabBridge(wsUrl, undefined, {
   onPeerPresence: (state) => {
     peers.set(state.clientId, state);
     rail.refreshPresence();
+    renderRemoteButton();
   },
   onPeerCursor: () => {},
   onPeerLeft: (clientId) => {
     peers.delete(clientId);
     rail.refreshPresence();
+    renderRemoteButton();
   },
   onThemeCss: (css) => setTheme(css),
   onStatus: () => {},
@@ -534,6 +558,7 @@ const bridge = new CollabBridge(wsUrl, undefined, {
 store.onLocalEdit = bridge.localEdit;
 bridge.setSurface({ device: 'phone' });
 
+const someonePresenting = (): boolean => [...peers.values()].some((peer) => peer.presenting);
 const remote = new RemoteReceiver({
   send: (message) => bridge.sendRemote(message),
   deck: () => store.get().deck,
@@ -541,7 +566,13 @@ const remote = new RemoteReceiver({
   themeCss: () => themeCss,
   resolveSrc,
   onStatus: toast,
+  presenting: someonePresenting,
+  onActiveChange: () => renderRemoteButton(),
 });
+
+function renderRemoteButton(): void {
+  remoteButton.hidden = !someonePresenting() || remote.active();
+}
 
 /** Where this person is, so the others see a phone on slide 12. */
 let lastPresence = '';

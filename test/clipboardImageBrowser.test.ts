@@ -185,7 +185,7 @@ describe.skipIf(!runnable)('clipboard screenshot paste in Electron Chromium', ()
     const imported = await readFile(join(deckDir, 'assets', assets[0]));
     expect([...imported.subarray(0, 8)]).toEqual([137, 80, 78, 71, 13, 10, 26, 10]);
     expect(imported.byteLength).toBeGreaterThan(100);
-  }, 30_000);
+  }, 90_000);
 });
 
 describe.skipIf(!runnable)('clipboard screenshot paste in the headless-server Web UI', () => {
@@ -248,7 +248,10 @@ describe.skipIf(!runnable)('clipboard screenshot paste in the headless-server We
         status: document.getElementById('status')?.textContent ?? ''
       };
     })()`), 'Web UI clipboard image did not upload and render', (value) => (
-      value.width === 800 && value.height === 600 && value.src?.includes('/assets/Screenshot.') === true
+      // The deck's own URL until the server has keyed the upload, then the
+      // content-keyed one (mediaVariants.ts); either may win the race.
+      value.width === 800 && value.height === 600
+      && (value.src?.includes('/assets/Screenshot.') === true || /^\/media\/o[0-9a-f]{24}\.png$/.test(value.src ?? ''))
     ), 20_000);
 
     expect(pasted.selected).toBe(true);

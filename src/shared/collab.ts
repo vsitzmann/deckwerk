@@ -140,6 +140,7 @@ export const RemoteCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('prev') }),
   z.object({ type: z.literal('toggleBlank') }),
   z.object({ type: z.literal('goTo'), slide: z.number().int().nonnegative() }),
+  z.object({ type: z.literal('resetTimer') }),
 ]);
 
 /** Where the show is, for the remote's view of it (PresentationState in ipc.ts). */
@@ -161,6 +162,8 @@ export const ClientRemoteCommandSchema = z.object({ kind: z.literal('remote-comm
 export const ClientRemoteStateSchema = z.object({ kind: z.literal('remote-state'), state: RemoteStateSchema });
 /** Either side → server: the remote is over between this peer and `to`. */
 export const ClientRemoteEndSchema = z.object({ kind: z.literal('remote-end'), to: z.string() });
+/** A person's page → server: ask whoever is presenting this deck for its remote. */
+export const ClientRemoteRequestSchema = z.object({ kind: z.literal('remote-request') });
 
 export const ClientMessageSchema = z.discriminatedUnion('kind', [
   ClientHelloSchema,
@@ -173,6 +176,7 @@ export const ClientMessageSchema = z.discriminatedUnion('kind', [
   ClientRemoteOfferSchema,
   ClientRemoteAnswerSchema,
   ClientRemoteCommandSchema,
+  ClientRemoteRequestSchema,
   ClientRemoteStateSchema,
   ClientRemoteEndSchema,
 ]);
@@ -196,6 +200,12 @@ export const ServerWelcomeSchema = z.object({
    * one <video> never sees its bytes swapped (RenditionStore.variant).
    */
   mediaVariants: z.record(z.string(), z.string()).optional(),
+  /**
+   * Deck srcs whose original is served while its streaming version is still
+   * being prepared. A client that would read the original only to show a
+   * paused frame shows the server's still instead (videoMemory.ts).
+   */
+  pendingMedia: z.array(z.string()).optional(),
   peers: z.array(PresenceStateSchema),
   /** The newest chat messages (up to CHAT_HISTORY_LIMIT), oldest first. */
   chat: z.array(ChatMessageSchema).optional(),
@@ -205,6 +215,8 @@ export const ServerWelcomeSchema = z.object({
 export const ServerMediaSchema = z.object({
   kind: z.literal('media'),
   variants: z.record(z.string(), z.string()),
+  /** The deck's clips still waiting for a streaming version, all of them (see `pendingMedia`). */
+  pending: z.array(z.string()).optional(),
 });
 
 export const ServerTxnSchema = z.object({
@@ -308,6 +320,19 @@ export const ServerRemoteEndSchema = z.object({
   from: z.string(),
 });
 
+/**
+ * To a presentation: `from` asks for its remote. `sameUser` is the server's
+ * word that both are the same signed-in person (access control on, one login)
+ * — their own phone — whom the presentation hands the remote without asking.
+ */
+export const ServerRemoteRequestSchema = z.object({
+  kind: z.literal('remote-request'),
+  from: z.string(),
+  name: z.string(),
+  device: z.literal('phone').optional(),
+  sameUser: z.boolean(),
+});
+
 export const ServerMessageSchema = z.discriminatedUnion('kind', [
   ServerWelcomeSchema,
   ServerTxnSchema,
@@ -325,6 +350,7 @@ export const ServerMessageSchema = z.discriminatedUnion('kind', [
   ServerRemoteCommandSchema,
   ServerRemoteStateSchema,
   ServerRemoteEndSchema,
+  ServerRemoteRequestSchema,
 ]);
 
 /**

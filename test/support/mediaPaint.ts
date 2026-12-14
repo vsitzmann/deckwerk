@@ -35,6 +35,20 @@ export const PAINT_READER = `((ids) => ids.map((id) => {
     ok: video.readyState >= 1 && video.videoWidth > 0,
     detail: video.videoWidth + 'x' + video.videoHeight,
   };
+  const audio = host?.querySelector('.audio-body > audio');
+  // The editor never loads a sound it is not playing; asking for its
+  // metadata is what proves the browser can decode the file at all.
+  if (audio) {
+    if (audio.readyState === 0 && audio.preload !== 'metadata') {
+      audio.preload = 'metadata';
+      audio.load();
+    }
+    return {
+      tag: 'audio',
+      ok: audio.readyState >= 1 && audio.duration > 0,
+      detail: String(audio.duration),
+    };
+  }
   const embed = host?.querySelector('embed');
   // A plugin surface exposes no decode state; that it exists, is typed as a
   // PDF and has a box is all the page can tell us.
@@ -47,5 +61,5 @@ export const PAINT_READER = `((ids) => ids.map((id) => {
 }))`;
 
 export const READ_MEDIA = `(() => window.store.get().deck.slides[0].elements
-  .filter((el) => el.type === 'image' || el.type === 'video')
+  .filter((el) => el.type === 'image' || el.type === 'video' || el.type === 'audio')
   .map((el) => ({ id: el.id, type: el.type, src: el.src, w: el.w, h: el.h })))()`;

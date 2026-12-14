@@ -1,3 +1,4 @@
+import type { Waveform } from './audio.js';
 import type { Deck } from './deck.js';
 import type { DeckHistoryDocument } from './deckHistory.js';
 import type { AgentContextDraft, AgentRequest, AgentResponse } from './agent.js';
@@ -22,6 +23,18 @@ export const IPC = {
   deckLoadTheme: 'deck:loadTheme',
   deckSaveTheme: 'deck:saveTheme',
   deckState: 'deck:state',
+  /** Open (and first install or update) the person's copy of the tutorial. */
+  tutorialOpen: 'tutorial:open',
+  /** Where the person's tutorial is, and whether this installation ships one. */
+  tutorialInfo: 'tutorial:info',
+  /** The "Question? Ask your agent!" prompt, with the tutorial installed for it. */
+  tutorialPrompt: 'tutorial:prompt',
+  /** The tutorial as it ships, for "Reset tutorial". */
+  tutorialShippedDeck: 'tutorial:shippedDeck',
+  /** Main → renderer: show this slide of the open deck (a tutorial link). */
+  deckShowSlide: 'deck:showSlide',
+  /** The slide a link asked for when it opened this deck, taken once. */
+  deckTakeShowSlide: 'deck:takeShowSlide',
   /** Synchronous, at preload time: which deck this window's assets come from. */
   deckKeyGet: 'deck:keyGet',
   deckKey: 'deck:key',
@@ -39,6 +52,9 @@ export const IPC = {
   presentCursor: 'present:cursor',
   presentCommand: 'present:command',
   presentState: 'present:state',
+  presentNotesEdit: 'present:notesEdit',
+  /** The show ended; carries the slide index it was on, for the editor to land on. */
+  presentEnded: 'present:ended',
   trimOpen: 'trim:open',
   trimRun: 'trim:run',
   /** A poster frame for a preview surface, cut by ffmpeg in the main process. */
@@ -70,7 +86,118 @@ export const IPC = {
   agentSessionStart: 'agentSession:start',
   agentSessionEnd: 'agentSession:end',
   agentSessionState: 'agentSession:state',
+  /** Deck servers this desktop knows, and the decks on them (remoteDecks.ts). */
+  remoteServers: 'remote:servers',
+  remoteServerAdd: 'remote:serverAdd',
+  remoteServerRemove: 'remote:serverRemove',
+  remoteServerInfo: 'remote:serverInfo',
+  remoteListing: 'remote:listing',
+  remoteOpen: 'remote:open',
+  /** Put the open deck on a server; its folder becomes the copy that stays in sync. */
+  remoteUpload: 'remote:upload',
+  /** The decks of one server already copied to this computer (open offline). */
+  remoteLocalCopies: 'remote:localCopies',
+  /** Is this open folder the mirror of a server deck? Then how to reach it. */
+  remoteBinding: 'remote:binding',
+  /** Persist the last server state the editor saw beside the mirror. */
+  remoteBaselineSave: 'remote:baselineSave',
+  /** Reconcile the mirror's files with the server now (on every reconnect). */
+  remoteFilesSync: 'remote:filesSync',
+  /** Fetch assets a server deck refers to that the mirror lacks. */
+  remoteAssetsFetch: 'remote:assetsFetch',
+  /** Main → editor: these deck-relative files just arrived in the mirror. */
+  remoteAssetsArrived: 'remote:assetsArrived',
+  /** The decks opened last, from this computer and from servers (recentDecks.ts). */
+  recentDecks: 'recent:list',
 } as const;
+
+/** A deck server as the desktop lists it. */
+export interface RemoteServerEntry {
+  id: string;
+  url: string;
+  name: string;
+}
+
+export interface RemoteServerInfo {
+  origin: string;
+  /** Tailnet login on an access-controlled server; null on an open one. */
+  user: string | null;
+  userName: string | null;
+}
+
+/** A server deck with a copy on this computer, openable without the server. */
+export interface RemoteLocalCopy {
+  deckId: string;
+  title: string;
+  /** When this copy last matched the server. */
+  savedAt: string;
+}
+
+export interface RemoteDeckListing {
+  decks: Array<{
+    id: string;
+    title: string;
+    slides: number;
+    editedAt: string | null;
+    editors: number;
+    folder: string;
+    owner?: string;
+    role?: string;
+  }>;
+  folders: Array<{ path: string; name: string; parent: string; decks: number }>;
+}
+
+/** A server's answer to "what is on you": its decks, or that it cannot be reached right now. */
+export type RemoteListingResult =
+  | { reachable: true; listing: RemoteDeckListing }
+  | { reachable: false; reason: string };
+
+/** Where the open deck goes on a server, and who may open it there. */
+export interface RemoteUploadRequest {
+  serverId: string;
+  /** The deck's name on the server; the server cleans it. */
+  name: string;
+  /** The server folder to file it in; '' is the top level. */
+  folder: string;
+  /** Only on an access-controlled server; absent leaves it open to the uploader alone. */
+  access?: { visibility: 'private' | 'public'; publicRole?: 'view' | 'edit' };
+}
+
+export interface RemoteUploadResult {
+  deckId: string;
+  /** How many files went up with it. */
+  uploaded: number;
+  /** What did not get through; files that are missing follow on the next sync. */
+  problem: string | null;
+}
+
+/** A deck opened lately, for Open → Recents. */
+export interface RecentDeckEntry {
+  dir: string;
+  title: string;
+  /** ISO time of the last open. */
+  openedAt: string;
+  /** Set when the folder is this computer's copy of a server deck. */
+  server: { name: string; url: string; deckId: string } | null;
+}
+
+/**
+ * What the editor needs to run an open mirror folder as a live server deck:
+ * where the relay is, and the last server state the mirror recorded, which is
+ * the base of the merge if both sides changed while apart.
+ */
+export interface RemoteDeckBinding {
+  dir: string;
+  serverId: string | null;
+  server: string;
+  serverName: string;
+  deckId: string;
+  /** Relay socket on 127.0.0.1; null when the server is no longer in the list. */
+  wsUrl: string | null;
+  /** Display name for the hello. */
+  name: string;
+  baseline: { deck: Deck; themeCss: string; seq: number };
+}
 
 export interface AgentPanelMessage {
   id: string;
@@ -127,7 +254,21 @@ export type { AgentContextDraft, AgentRequest, AgentResponse };
 
 export type PresentationCommand =
   | { type: 'next' | 'prev' | 'toggleBlank' | 'swapDisplays' | 'exit' }
-  | { type: 'goTo'; slide: number };
+  /** Restart the presentation and slide timers from now; the surface that owns the cursor owns the clocks. */
+  | { type: 'resetTimer' }
+  | { type: 'goTo'; slide: number }
+  /** The presenter's video speed for the current slide (`>` / `<` / `=`). */
+  | { type: 'videoRate'; change: 'faster' | 'slower' | 'normal' }
+  /**
+   * The presenter's laser pointer, as fractions of the slide's width and
+   * height (0–1 from its top-left corner); `null` takes it off the slide.
+   */
+  | { type: 'laser'; at: LaserPoint | null };
+
+export interface LaserPoint {
+  x: number;
+  y: number;
+}
 
 export interface PresentationState {
   cursor: { slide: number; step: number };
@@ -137,6 +278,8 @@ export interface PresentationState {
   slideStartedAt: number;
   /** Inclusive bounds when presenting a multi-slide rail selection. */
   range?: { start: number; end: number };
+  /** The audience screen is blanked (B). Carried across Switch displays. */
+  blanked?: boolean;
 }
 
 export interface DisplayInfo {
@@ -148,6 +291,7 @@ export interface DisplayInfo {
 }
 
 export interface PresentOptions {
+  mode?: 'fullscreen' | 'windowed';
   audienceDisplayId?: number;
   presenterDisplayId?: number;
   /** Open Speaker View even when audience and presenter resolve to one display. */
@@ -169,6 +313,7 @@ export type WebExportQuality = 'original' | 'balanced' | 'compact';
 
 export interface WebExportRequest {
   quality?: WebExportQuality;
+  speakerView?: boolean;
 }
 
 export interface PdfExportRequest {
@@ -210,6 +355,20 @@ export interface DeckSessionSnapshot {
   themeCss: string;
 }
 
+/** The person's tutorial on this computer. */
+export interface TutorialInfo {
+  /** False when this installation does not ship the tutorial. */
+  available: boolean;
+  /** Absolute path of the person's copy (it may not exist until first opened). */
+  dir: string;
+}
+
+/** A tutorial link landing in a window that already shows that deck. */
+export interface ShowSlideRequest {
+  dir: string;
+  slideId: string;
+}
+
 /** History is returned with its owner so an overlapping deck switch is safe. */
 export interface DeckHistorySession {
   dir: string;
@@ -233,12 +392,14 @@ export interface ImportedMeshPage {
 export interface ImportedAsset {
   /** Deck-relative path, e.g. "assets/demo.mp4". */
   src: string;
-  kind: 'image' | 'video';
+  kind: 'image' | 'video' | 'audio';
   /** Natural dimensions in px; null when they could not be determined. */
   width: number | null;
   height: number | null;
-  /** Seconds, for video only. */
+  /** Seconds, for video and audio. */
   duration: number | null;
+  /** For audio: its waveform, as `AudioEl.waveform` stores it. */
+  waveform?: Waveform | null;
 }
 
 /**
@@ -278,6 +439,8 @@ export interface VideoPosterRequest {
   src: string;
   /** Seconds into the clip. */
   time: number;
+  /** A full-resolution still for a printed page instead of a thumbnail. */
+  print?: boolean;
 }
 
 export interface VideoPosterResult {
