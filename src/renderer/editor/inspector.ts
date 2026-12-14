@@ -50,7 +50,7 @@ import {
 } from '@shared/themes.js';
 import { ARRANGE_LABELS, arrangeSelection } from './arrange.js';
 import { COLOR_LIVE_END, COLOR_LIVE_START, colorField, colorForInput } from './colorPicker.js';
-import { setCircularMask } from '@shared/mediaMask.js';
+import { restoreMediaAspect, setCircularMask } from '@shared/mediaMask.js';
 import {
   DEFAULT_WIPE,
   syncLengthOf,
@@ -767,7 +767,8 @@ export class Inspector {
       checkboxField('Keep aspect ratio', el.fit !== 'fill', (on) =>
         this.store.updateSelected((target) => {
           if (target.type === 'image' || target.type === 'video') {
-            target.fit = on ? 'contain' : 'fill';
+            if (on) restoreMediaAspect(target, editableCircularMask(target), mediaNaturalSize(target.id));
+            else target.fit = 'fill';
           }
         }),
       ),
