@@ -8,6 +8,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import { createLightControl } from './lightControl.js';
 
 const models = window.MODELS;
 // Without WebGL (a GPU-less capture, an old projector laptop) show a still instead of nothing.
@@ -43,14 +44,36 @@ controls.maxDistance = 8;
 // The first touch stops the idle turn; it does not come back until the slide is shown again.
 controls.addEventListener('start', () => { controls.autoRotate = false; });
 
+// Soft studio lighting by default. The light control (lightControl.js) swaps
+// it for one point light the presenter aims: the studio lights dim to a little
+// ambient fill so the far side does not go black.
+const STUDIO = { hemi: 1.6, key: 2.2, rim: 0.8 };
+const FILL = 0.3;
+/** How far the point light sits from the model's centre (models fit a 0.95 sphere). */
+const LIGHT_DISTANCE = 2.4;
+/** Marker radius per unit of camera distance per pixel of view height: 3 px at any distance. */
+const MARKER_SCALE = (3 * 2 * Math.tan(THREE.MathUtils.degToRad(32 / 2))) / 0.035;
+
 function lights(scene) {
-  scene.add(new THREE.HemisphereLight(0xffffff, 0xb9b4aa, 1.6));
-  const key = new THREE.DirectionalLight(0xffffff, 2.2);
+  const hemi = new THREE.HemisphereLight(0xffffff, 0xb9b4aa, STUDIO.hemi);
+  scene.add(hemi);
+  const key = new THREE.DirectionalLight(0xffffff, STUDIO.key);
   key.position.set(3, 5, 4);
   scene.add(key);
-  const rim = new THREE.DirectionalLight(0xffffff, 0.8);
+  const rim = new THREE.DirectionalLight(0xffffff, STUDIO.rim);
   rim.position.set(-4, 2, -3);
   scene.add(rim);
+  const point = new THREE.PointLight(0xfff4e0, 0, 0, 2);
+  point.visible = false;
+  scene.add(point);
+  // Where the light is, shown while the controls are.
+  const marker = new THREE.Mesh(
+    new THREE.SphereGeometry(0.035, 16, 12),
+    new THREE.MeshBasicMaterial({ color: 0xffd166, toneMapped: false }),
+  );
+  marker.visible = false;
+  scene.add(marker);
+  return { hemi, key, rim, point, marker };
 }
 
 // Each model is centred and scaled to the same bounding sphere, so different sources
@@ -70,9 +93,23 @@ function normalise(object) {
 const clay = (color) => new THREE.MeshStandardMaterial({ color, roughness: 0.6, metalness: 0, side: THREE.DoubleSide });
 const views = models.map(() => {
   const scene = new THREE.Scene();
-  lights(scene);
-  return { scene };
+  return { scene, lights: lights(scene) };
 });
+
+const light = { on: false, direction: new THREE.Vector3(-0.55, 0.75, 0.65).normalize(), intensity: 12 };
+function applyLight() {
+  for (const { lights: l } of views) {
+    l.hemi.intensity = light.on ? FILL : STUDIO.hemi;
+    l.key.visible = !light.on;
+    l.rim.visible = !light.on;
+    l.point.visible = light.on;
+    l.point.intensity = light.intensity;
+    l.point.position.copy(light.direction).multiplyScalar(LIGHT_DISTANCE);
+    l.marker.position.copy(l.point.position);
+  }
+}
+applyLight();
+const lightControl = createLightControl(light, applyLight);
 
 await Promise.all(models.map(async (model, i) => {
   let object;
@@ -108,6 +145,14 @@ resize();
 
 function frame() {
   controls.update();
+  lightControl.update(camera);
+  const showMarker = light.on && lightControl.visible();
+  for (const view of views) {
+    const { marker } = view.lights;
+    marker.visible = showMarker;
+    // A fixed size on screen (about 6 px across), however near the camera it is.
+    if (showMarker) marker.scale.setScalar(MARKER_SCALE * camera.position.distanceTo(marker.position) / window.innerHeight);
+  }
   const w = window.innerWidth, h = window.innerHeight, cell = w / views.length;
   renderer.setClearColor(0x000000, 0);
   views.forEach((view, i) => {
