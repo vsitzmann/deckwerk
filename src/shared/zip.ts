@@ -22,8 +22,9 @@ const CRC_TABLE = (() => {
   return table;
 })();
 
-export function crc32(bytes: Uint8Array): number {
-  let c = 0xffffffff;
+/** CRC-32 of `bytes`; pass the previous result to continue over the next chunk of a longer run. */
+export function crc32(bytes: Uint8Array, previous = 0): number {
+  let c = previous ^ 0xffffffff;
   for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
   return (c ^ 0xffffffff) >>> 0;
 }

@@ -9,14 +9,14 @@
  * business — an import lands private and the Share… dialog decides the rest.
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { emptyDeck, parseDeck } from '../src/shared/deck.js';
 import { saveDeck } from '../src/main/deckStore.js';
-import { readZip, writeZip, type ZipFile } from '../src/server/zip.js';
+import { openZip, readZip, writeZip, type ZipFile } from '../src/server/zip.js';
 import { startCollabServer, type RunningCollabServer } from '../src/server/collabServer.js';
 
 const ADMIN = 'admin@tailnet.example';
@@ -103,6 +103,51 @@ describe('collab server deck archive import', () => {
       expect([...await readFile(join(rootDir, 'copy', 'assets', 'photo.jpg'))]).toEqual([0xff, 0xd8, 0xff]);
       expect(await readFile(join(rootDir, 'copy', 'deck.json'), 'utf8'))
         .toBe(await readFile(join(rootDir, 'original', 'deck.json'), 'utf8'));
+    });
+
+    // A 2.4 GB deck once left the server holding 3.8 GB: the body was buffered,
+    // joined, and then copied again entry by entry.
+    it('imports a large archive without holding it in memory', async () => {
+      const clip = Buffer.alloc(8 * 1024 * 1024, 7);
+      const clips = 40;
+      const source = new PassThrough();
+      const written = writeZip(source, [
+        { name: 'deck.json', load: async () => Buffer.from(deckJson('Big')) },
+        ...Array.from({ length: clips }, (_, i) => ({ name: `assets/clip-${i}.bin`, load: async () => clip })),
+      ]).then(() => source.end());
+
+      let peak = 0;
+      const before = process.memoryUsage().arrayBuffers;
+      const sampler = setInterval(() => {
+        peak = Math.max(peak, process.memoryUsage().arrayBuffers - before);
+      }, 5);
+      try {
+        const response = await fetch(`${base}/api/import-deck?name=big`, {
+          method: 'POST', body: source, duplex: 'half',
+        } as unknown as RequestInit);
+        await written;
+        expect(response.status).toBe(200);
+      } finally {
+        clearInterval(sampler);
+      }
+
+      expect((await readFile(join(rootDir, 'big', 'assets', `clip-${clips - 1}.bin`))).equals(clip)).toBe(true);
+      expect(peak, 'peak buffer memory during the import').toBeLessThan((clips * clip.length) / 2);
+    }, 60_000);
+
+    it('keeps nothing of the upload, whether the import works or not', async () => {
+      expect(await upload('name=good', await zipOf([{ name: 'deck.json', body: deckJson('Good') }])))
+        .toMatchObject({ status: 200 });
+      const damaged = await zipOf([
+        { name: 'deck.json', body: deckJson('Bad') },
+        { name: 'assets/clip.bin', body: Buffer.alloc(1000, 1) },
+      ]);
+      damaged[damaged.indexOf(Buffer.alloc(1000, 1)) + 500] ^= 0xff;
+      expect(await upload('name=bad', damaged))
+        .toMatchObject({ status: 400, body: { error: expect.stringContaining('checksum mismatch') } });
+
+      expect(existsSync(join(rootDir, 'bad'))).toBe(false);
+      expect(await readdir(join(rootDir, '.importing'))).toEqual([]);
     });
 
     it('strips the single wrapping folder Finder and Explorer add', async () => {
@@ -209,16 +254,43 @@ describe('collab server deck archive import', () => {
   });
 });
 
-describe('zip reader', () => {
+/** Every entry of `archive` as the on-disk reader unpacks it. */
+async function unpackFromDisk(archive: Buffer): Promise<{ name: string; data: Buffer }[]> {
+  const dir = await mkdtemp(join(tmpdir(), 'zip-reader-'));
+  try {
+    await writeFile(join(dir, 'archive.zip'), archive);
+    const zip = await openZip(join(dir, 'archive.zip'));
+    try {
+      const files = [];
+      for (const entry of zip.entries) {
+        await entry.writeTo(join(dir, 'out'));
+        files.push({ name: entry.name, data: await readFile(join(dir, 'out')) });
+      }
+      return files;
+    } finally {
+      await zip.close();
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
+describe.each([
+  ['in memory', async (archive: Buffer) => readZip(archive)],
+  ['on disk', unpackFromDisk],
+])('zip reader, %s', (_where, read) => {
   it('reads back what the writer produced, bytes intact', async () => {
-    const payload = Buffer.from(Array.from({ length: 5000 }, (_, i) => i % 256));
+    const payload = Buffer.from(Array.from({ length: 700_000 }, (_, i) => i % 256));
     const archive = await zipOf([
       { name: 'deck.json', body: '{"slides":[]}' },
       { name: 'assets/big.bin', body: payload },
+      { name: 'assets/empty.bin', body: Buffer.alloc(0) },
     ]);
 
-    expect(readZip(archive).map((entry) => entry.name)).toEqual(['deck.json', 'assets/big.bin']);
-    expect(readZip(archive)[1].data.equals(payload)).toBe(true);
+    const entries = await read(archive);
+    expect(entries.map((entry) => entry.name)).toEqual(['deck.json', 'assets/big.bin', 'assets/empty.bin']);
+    expect(entries[1].data.equals(payload)).toBe(true);
+    expect(entries[2].data).toHaveLength(0);
   });
 
   it('reads a deflated archive, which is what other zip tools produce', async () => {
@@ -259,7 +331,12 @@ describe('zip reader', () => {
     eocd.writeUInt32LE(centralStart, 16);
 
     const archive = Buffer.concat([local, name, compressed, central, name, eocd]);
-    expect(readZip(archive)[0].data.equals(data)).toBe(true);
+    expect((await read(archive))[0].data.equals(data)).toBe(true);
+
+    // An entry that unpacks to more than it declares is refused.
+    const understated = Buffer.from(archive);
+    understated.writeUInt32LE(10, centralStart + 24);
+    await expect(read(understated)).rejects.toThrow(/wrong size/);
   });
 
   it('rejects an archive whose contents do not match their checksum', async () => {
@@ -267,6 +344,13 @@ describe('zip reader', () => {
     const corrupted = Buffer.from(archive);
     corrupted[40] ^= 0xff;
 
-    expect(() => readZip(corrupted)).toThrow(/checksum mismatch|damaged zip/);
+    await expect(read(corrupted)).rejects.toThrow(/checksum mismatch/);
+  });
+
+  it('rejects an archive that was cut short, and a file that is no archive', async () => {
+    const archive = await zipOf([{ name: 'deck.json', body: 'contents' }]);
+    await expect(read(archive.subarray(0, archive.length - 30))).rejects.toThrow(/not a zip archive/);
+    await expect(read(Buffer.from('hello'))).rejects.toThrow(/not a zip archive/);
+    await expect(read(archive.subarray(20))).rejects.toThrow(/damaged zip/);
   });
 });

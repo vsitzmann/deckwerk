@@ -51,7 +51,7 @@ import {
 } from '../shared/chat.js';
 import { CollabSession } from './collabSession.js';
 import { HISTORY_FILES, type EditAuthor } from '../shared/editHistory.js';
-import { readZip, writeZip, type ZipEntry, type ZipFile } from './zip.js';
+import { openZip, writeZip, type ZipFile, type ZipFileEntry } from './zip.js';
 import {
   compileHtmlToSlides,
   headlessBrowserProblem,
@@ -1198,6 +1198,42 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
     }
   }
   void pruneUploads();
+
+  /**
+   * Deck archives being imported, each deleted as its import ends. Whatever is
+   * here at startup belongs to an import the last shutdown interrupted.
+   */
+  const IMPORTS_DIR = join(rootDir, '.importing');
+  await rm(IMPORTS_DIR, { recursive: true, force: true });
+
+  /**
+   * Unpack an uploaded deck archive into `dir`; returns how many files it held.
+   * Streamed to disk and unpacked from there, never buffered: a deck with its
+   * videos is routinely gigabytes. The upload waits beside the decks rather
+   * than in the OS temp directory, which is often a RAM disk.
+   */
+  async function unpackDeckArchive(upload: IncomingMessage, dir: string): Promise<number> {
+    await mkdir(IMPORTS_DIR, { recursive: true });
+    const archiveFile = join(IMPORTS_DIR, `${randomUUID()}.zip`);
+    try {
+      await pipeline(upload, createWriteStream(archiveFile));
+      const archive = await openZip(archiveFile);
+      try {
+        const files = deckArchiveEntries(archive.entries);
+        await mkdir(dir, { recursive: true });
+        for (const file of files) {
+          const target = join(dir, ...file.name.split('/'));
+          await mkdir(dirname(target), { recursive: true });
+          await file.writeTo(target);
+        }
+        return files.length;
+      } finally {
+        await archive.close();
+      }
+    } finally {
+      await rm(archiveFile, { force: true });
+    }
+  }
 
   const TRASH_DIR = join(rootDir, '.trash');
   const TRASH_ENTRY_ID = /^[0-9A-Za-z-]{8,80}$/;
@@ -2995,16 +3031,10 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       }
       if (existsSync(dir)) return respondJson(response, 409, { error: `deck "${id}" already exists` });
       try {
-        const files = deckArchiveEntries(readZip(await readBody(request)));
-        await mkdir(dir, { recursive: true });
-        for (const file of files) {
-          const target = join(dir, ...file.name.split('/'));
-          await mkdir(dirname(target), { recursive: true });
-          await writeFile(target, file.data);
-        }
+        const files = await unpackDeckArchive(request, dir);
         await writeImportedDeckAccess(dir);
         await prepareDeckArrival(dir);
-        respondJson(response, 200, { id, report: { files: files.length } });
+        respondJson(response, 200, { id, report: { files } });
       } catch (error) {
         await rm(dir, { recursive: true, force: true });
         respondJson(response, 400, { error: String(error instanceof Error ? error.message : error) });
@@ -5625,7 +5655,7 @@ function mirrorPath(raw: string | null): string | null {
  * the download, and honouring an uploaded one would let anybody hand
  * themselves ownership of a deck by editing a file in a zip.
  */
-function deckArchiveEntries(entries: ZipEntry[]): ZipEntry[] {
+function deckArchiveEntries(entries: ZipFileEntry[]): ZipFileEntry[] {
   if (entries.length === 0) throw new Error('the archive is empty');
   const prefix = commonArchivePrefix(entries);
   const files = entries.map((entry) => ({ ...entry, name: entry.name.slice(prefix.length) }));
@@ -5659,7 +5689,7 @@ function deckArchiveEntries(entries: ZipEntry[]): ZipEntry[] {
 }
 
 /** The single top-level directory every entry shares, or '' if there is none. */
-function commonArchivePrefix(entries: ZipEntry[]): string {
+function commonArchivePrefix(entries: ZipFileEntry[]): string {
   const first = entries[0].name;
   if (!first.includes('/')) return '';
   const candidate = `${first.slice(0, first.indexOf('/'))}/`;
