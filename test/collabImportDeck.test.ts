@@ -11,9 +11,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
+import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { emptyDeck, parseDeck } from '../src/shared/deck.js';
 import { saveDeck } from '../src/main/deckStore.js';
 import { openZip, readZip, writeZip, type ZipFile } from '../src/server/zip.js';
@@ -110,29 +113,41 @@ describe('collab server deck archive import', () => {
     it('imports a large archive without holding it in memory', async () => {
       const clip = Buffer.alloc(8 * 1024 * 1024, 7);
       const clips = 40;
-      const source = new PassThrough();
-      const written = writeZip(source, [
+      const files: ZipFile[] = [
         { name: 'deck.json', load: async () => Buffer.from(deckJson('Big')) },
         ...Array.from({ length: clips }, (_, i) => ({ name: `assets/clip-${i}.bin`, load: async () => clip })),
-      ]).then(() => source.end());
+      ];
 
+      // Collect garbage before every sample: how long finished chunks linger
+      // is up to the Node version and the machine, what is still held is not.
+      setFlagsFromString('--expose-gc');
+      const collectGarbage = runInNewContext('gc') as () => void;
+      const held = (): number => {
+        collectGarbage();
+        return process.memoryUsage().arrayBuffers;
+      };
       let peak = 0;
-      const before = process.memoryUsage().arrayBuffers;
+      const before = held();
       const sampler = setInterval(() => {
-        peak = Math.max(peak, process.memoryUsage().arrayBuffers - before);
-      }, 5);
+        peak = Math.max(peak, held() - before);
+      }, 25);
       try {
-        const response = await fetch(`${base}/api/import-deck?name=big`, {
-          method: 'POST', body: source, duplex: 'half',
-        } as unknown as RequestInit);
-        await written;
-        expect(response.status).toBe(200);
+        // Not fetch: on Node 24 it holds on to the whole body it is sending.
+        const status = await new Promise<number | undefined>((resolve, reject) => {
+          const outgoing = request(`${base}/api/import-deck?name=big`, { method: 'POST' }, (response) => {
+            response.resume();
+            resolve(response.statusCode);
+          });
+          outgoing.on('error', reject);
+          writeZip(outgoing, files).then(() => outgoing.end(), reject);
+        });
+        expect(status).toBe(200);
       } finally {
         clearInterval(sampler);
       }
 
       expect((await readFile(join(rootDir, 'big', 'assets', `clip-${clips - 1}.bin`))).equals(clip)).toBe(true);
-      expect(peak, 'peak buffer memory during the import').toBeLessThan((clips * clip.length) / 2);
+      expect(peak, 'most buffer memory held during the import').toBeLessThan((clips * clip.length) / 2);
     }, 60_000);
 
     it('keeps nothing of the upload, whether the import works or not', async () => {
