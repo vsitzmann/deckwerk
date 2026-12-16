@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { emptyDeck } from '../src/shared/deck.js';
 import { NO_APPLY, THEMES, applyThemeToSlide, themeCss } from '../src/shared/themes.js';
@@ -71,7 +72,7 @@ describe('role-based theme workflow', () => {
     const style = document.createElement('style');
     style.textContent = themeCss(theme);
     document.head.appendChild(style);
-    document.body.appendChild(renderSlide(store.slide!, { resolveSrc: (src) => src }));
+    document.body.appendChild(renderSlide(store.slide!, { math: PLAIN_MATH, resolveSrc: (src) => src }));
     expect(getComputedStyle(document.querySelector<HTMLElement>('[data-element-id="title"]')!).fontSize)
       .toBe(`${theme.fonts.title.size}px`);
     expect(getComputedStyle(document.querySelector<HTMLElement>('[data-element-id="body"]')!).fontSize)

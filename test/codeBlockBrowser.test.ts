@@ -214,7 +214,7 @@ ${escaped}
     // The slide exported and compiled again comes back the same.
     const exportPath = join(deckDir, 'export.html');
     const withSlide = { ...deck, slides: [slide] };
-    await writeFile(exportPath, slidesToHtml([slide], deck.canvas), 'utf8');
+    await writeFile(exportPath, slidesToHtml([slide], deck.canvas, { mathPreamble: '' }), 'utf8');
     const again = await compileHtmlToSlides({ deckDir, deck: withSlide, htmlPath: exportPath });
     const back = again.slides[0].elements.filter((el): el is CodeEl => el.type === 'code');
     expect(back.map((el) => [el.code, el.language, el.scheme, el.fontSize, el.lineNumbers, el.style]))

@@ -98,7 +98,7 @@ const PAGES: Array<{ name: string; page: (canvas: Deck['canvas']) => string }> =
   { name: 'a hand-written fragment', page: () => SLIDES },
   {
     name: 'the page slide-agent new writes',
-    page: (canvas) => slidesToHtml([], canvas, { typeCss: PLAYER_TYPE_CSS, base: './', blank: 1 })
+    page: (canvas) => slidesToHtml([], canvas, { mathPreamble: '', typeCss: PLAYER_TYPE_CSS, base: './', blank: 1 })
       .replace(/<section class="slide" data-placeholder="true">[\s\S]*?<\/section>/, () => SLIDES),
   },
 ];

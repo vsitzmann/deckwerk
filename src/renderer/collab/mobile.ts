@@ -1,3 +1,4 @@
+import { deckMath } from '@shared/mathPreamble.js';
 import { slideNumberLabel, slideProgressLabel } from '@shared/slideNumbering.js';
 import '../player/player.css';
 import '../player/type.css';
@@ -115,7 +116,8 @@ class SlideView {
   }
 
   show(deck: Deck, slide: Slide | undefined): void {
-    if (this.drawn && this.drawn.slide === slide && this.drawn.deck.canvas === deck.canvas) return;
+    if (this.drawn && this.drawn.slide === slide && this.drawn.deck.canvas === deck.canvas
+      && this.drawn.deck.mathPreamble === deck.mathPreamble) return;
     releasePreviewVideos(this.host);
     this.host.replaceChildren();
     this.stage = null;
@@ -123,7 +125,7 @@ class SlideView {
     if (!slide) return;
     const stage = document.createElement('div');
     stage.className = 'stage';
-    stage.append(renderSlide(slide, { resolveSrc, mediaPreload: 'metadata', deferVideoSrc: true }));
+    stage.append(renderSlide(slide, { math: deckMath(deck), resolveSrc, mediaPreload: 'metadata', deferVideoSrc: true }));
     this.host.append(stage);
     applyStaticSlideState(stage, slide, resolveState(slide, stepCount(slide) - 1));
     for (const video of stage.querySelectorAll('video')) video.pause();

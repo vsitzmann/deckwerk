@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { describe, expect, it } from 'vitest';
 import { classifyMedia } from '../src/main/deckStore.js';
 import { emptyDeck, type SlideElement } from '../src/shared/deck.js';
@@ -21,7 +22,7 @@ describe('media assets and borders', () => {
     const node = renderElement({
       ...base, id: 'pdf', type: 'image', src: 'assets/paper.pdf', fit: 'contain',
       alt: '', sourceBox: null,
-    }, { resolveSrc: (src) => `deck://${src}` });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => `deck://${src}` });
     // pdf.js draws the first page into this picture (player pdfPages.ts); the
     // deck keeps the PDF itself.
     expect(node.querySelector('embed')).toBeNull();
@@ -35,7 +36,7 @@ describe('media assets and borders', () => {
       ...base, id: 'image', type: 'image', src: 'assets/image.png', fit: 'contain',
       alt: '', sourceBox: null, borderColor: '#ff3366', borderWidth: 8,
       borderRadius: 14,
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
     const image = node.querySelector<HTMLImageElement>('img')!;
     const border = node.querySelector<HTMLElement>(':scope > .media-border-overlay')!;
 
@@ -62,7 +63,7 @@ describe('media assets and borders', () => {
     const node = renderElement({
       ...base, id: 'image', type: 'image', src: 'assets/image.png', fit: 'cover',
       alt: '', sourceBox: null, borderColor: '#ff3366', borderWidth: 8,
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
     const border = node.querySelector<HTMLElement>(':scope > .media-border-overlay')!;
     // The overlay still sits above its own media...
     expect(border.style.zIndex).toBe('1');
@@ -75,7 +76,7 @@ describe('media assets and borders', () => {
       ...base, id: 'video', type: 'video', src: 'assets/video.mp4', fit: 'cover',
       autoplay: false, loop: false, muted: true, controls: false, start: 0, end: null,
       poster: null, sourceBox: null, style: { border: '5px solid #ffffff' },
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
     const border = node.querySelector<HTMLElement>(':scope > .media-border-overlay')!;
 
     expect(node.style.border).toBe('');
@@ -89,7 +90,7 @@ describe('media assets and borders', () => {
       alt: '', sourceBox: null, style: { border: '7px solid #f3b61f' },
       borderColor: '#f3b61f', borderWidth: 7,
     };
-    const node = renderElement(element, { resolveSrc: (src) => src });
+    const node = renderElement(element, { math: PLAIN_MATH, resolveSrc: (src) => src });
     const border = node.querySelector<HTMLElement>(':scope > .media-border-overlay')!;
     expect(border.style.border).toContain('7px solid');
 
@@ -103,7 +104,7 @@ describe('media assets and borders', () => {
       autoplay: false, loop: false, muted: true, controls: false, start: 0, end: null,
       poster: null, sourceBox: null, style: { 'border-radius': '24px' },
     };
-    const node = renderElement(element, { resolveSrc: (src) => src });
+    const node = renderElement(element, { math: PLAIN_MATH, resolveSrc: (src) => src });
     expect(node.style.borderRadius).toBe('24px');
 
     syncMediaFrame(node, { ...element, borderRadius: 0 });
@@ -116,7 +117,7 @@ describe('media assets and borders', () => {
       ...base, id: 'image', type: 'image' as const, src: 'assets/image.png', fit: 'cover' as const,
       alt: '', sourceBox: null, style: { 'border-radius': '50%' },
     };
-    const node = renderElement(element, { resolveSrc: (src) => src });
+    const node = renderElement(element, { math: PLAIN_MATH, resolveSrc: (src) => src });
     expect(node.style.borderRadius).toBe('50%');
 
     syncMediaFrame(node, { ...element, maskShape: 'rect' });
@@ -128,7 +129,7 @@ describe('media assets and borders', () => {
     const node = renderElement({
       ...base, id: 'image', type: 'image', src: 'assets/image.png', fit: 'cover',
       alt: '', sourceBox: null, style: { filter: 'blur(18px)' }, effects: [],
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
 
     expect(node.style.filter).toBe('');
     expect(node.querySelector<HTMLImageElement>('img')!.style.filter).toBe('');
@@ -179,7 +180,7 @@ describe('media assets and borders', () => {
       sandboxed: true,
       css: '.portrait { background-image:url("assets/texture.png") }',
       fallbackReason: 'Clipped media frame with a CSS pseudo-element overlay',
-    }, { resolveSrc: (src) => `/decks/test/${src}` });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => `/decks/test/${src}` });
 
     const shadow = node.querySelector('div')!.shadowRoot!;
     expect(shadow.querySelector('img')!.getAttribute('src'))
@@ -206,8 +207,8 @@ describe('shape effect contours', () => {
   };
 
   it('makes imported ellipse and rounded-rectangle shadows follow their SVG contour', () => {
-    const ellipse = renderElement({ ...shape, shape: 'ellipse', radius: 0 }, { resolveSrc: (src) => src });
-    const card = renderElement({ ...shape, shape: 'rect', radius: 31 }, { resolveSrc: (src) => src });
+    const ellipse = renderElement({ ...shape, shape: 'ellipse', radius: 0 }, { math: PLAIN_MATH, resolveSrc: (src) => src });
+    const card = renderElement({ ...shape, shape: 'rect', radius: 31 }, { math: PLAIN_MATH, resolveSrc: (src) => src });
 
     expect(ellipse.style.borderRadius).toBe('50%');
     expect(card.style.borderRadius).toBe('31px');
@@ -216,7 +217,7 @@ describe('shape effect contours', () => {
   it('clears the contour when a rounded shape becomes square', () => {
     const rounded = { ...shape, shape: 'rect' as const, radius: 31 };
     const square = { ...rounded, radius: 0 };
-    const node = renderElement(rounded, { resolveSrc: (src) => src });
+    const node = renderElement(rounded, { math: PLAIN_MATH, resolveSrc: (src) => src });
 
     applyElementBoxStyles(node, square, rounded);
 

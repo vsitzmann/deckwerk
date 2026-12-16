@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -36,7 +37,7 @@ function videoDeck(overrides: Record<string, unknown> = {}): Deck {
 }
 
 function renderVideoEl(deck: Deck, mediaPreload?: 'auto' | 'metadata'): HTMLVideoElement {
-  const root = renderSlide(deck.slides[0], { resolveSrc: (s) => `/x/${s}`, mediaPreload });
+  const root = renderSlide(deck.slides[0], { math: PLAIN_MATH, resolveSrc: (s) => `/x/${s}`, mediaPreload });
   const video = root.querySelector('video');
   expect(video).not.toBeNull();
   return video!;
@@ -51,7 +52,7 @@ describe('preview frames must be readable', () => {
    */
   it('asks for CORS on cross-origin preview media, and not on same-origin', () => {
     const deck = videoDeck();
-    const remote = renderSlide(deck.slides[0], {
+    const remote = renderSlide(deck.slides[0], { math: PLAIN_MATH,
       resolveSrc: (src) => `deck://asset/${src}`,
       mediaPreload: 'metadata',
     }).querySelector('video')!;

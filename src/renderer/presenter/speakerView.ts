@@ -1,3 +1,4 @@
+import { deckMath } from '@shared/mathPreamble.js';
 import { slideNumberLabel } from '@shared/slideNumbering.js';
 import type { Deck } from '@shared/deck.js';
 import type { LaserPoint, PresentationCommand, PresentationState } from '@shared/ipc.js';
@@ -336,7 +337,7 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
     if (!slide) return;
     const stage = document.createElement('div');
     stage.className = 'stage';
-    stage.appendChild(renderSlide(slide, { resolveSrc, mediaPreload: 'metadata', deferVideoSrc: true }));
+    stage.appendChild(renderSlide(slide, { math: deckMath(deck!), resolveSrc, mediaPreload: 'metadata', deferVideoSrc: true }));
     target.appendChild(stage);
     applyStaticSlideState(stage, slide, resolveState(slide, step));
     const bounds = target.getBoundingClientRect();

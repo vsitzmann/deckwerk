@@ -23,7 +23,7 @@ import { authoredHtmlSync, authoredHtmlTransaction, compileAuthoredHtml } from '
  */
 
 function pageHtml(body: string): string {
-  return authoringPageHtml({
+  return authoringPageHtml({ mathPreamble: '',
     authored: body,
     typeCss: '.role-title { font-size: 92px; }',
     theme: '.slide { background: #ffffff; }',
@@ -74,7 +74,7 @@ describe('the authoring page', () => {
   });
 
   it('does not inject the deck theme into an independent complete document', () => {
-    const html = authoringPageHtml({
+    const html = authoringPageHtml({ mathPreamble: '',
       authored: '<!doctype html><html><head><style>h1{color:gold}</style></head><body><section class="slide"><h1>Hello</h1></section></body></html>',
       typeCss: '.role-title { font-size: 92px; }',
       theme: 'h1 { color: red; font-size: 200px; }',
@@ -94,7 +94,7 @@ describe('the authoring page', () => {
  * one that actually opens the file.
  */
 describe('the exported document', () => {
-  const exported = (): string => slidesToHtml(emptyDeck().slides, emptyDeck().canvas, {
+  const exported = (): string => slidesToHtml(emptyDeck().slides, emptyDeck().canvas, { mathPreamble: '',
     typeCss: '.role-title { font-size: 92px; }',
     base: '../',
     theme: 'theme.css',
@@ -118,7 +118,7 @@ describe('the exported document', () => {
   });
 
   it('is measured as itself, with only the base retargeted', () => {
-    const page = authoringPageHtml({
+    const page = authoringPageHtml({ mathPreamble: '',
       authored: exported(),
       typeCss: 'ignored',
       theme: '.slide { color: red; }',
@@ -320,7 +320,7 @@ describe('compiling a saved authoring file in the editor', () => {
 
   /** An export of `exportedWith`, with the author's own slides in its body. */
   const edited = (exportedWith: Parameters<typeof slidesToHtml>[0], body: string): string =>
-    slidesToHtml(exportedWith, emptyDeck().canvas)
+    slidesToHtml(exportedWith, emptyDeck().canvas, { mathPreamble: '' })
       .replace(/<body>[\s\S]*<\/body>/, `<body>${body}</body>`);
 
   it('reads the slides out of the markup with no compiler process', async () => {
@@ -483,7 +483,7 @@ describe('compiling a saved authoring file in the editor', () => {
   it('leaves the deck\'s shape alone when the file still holds the same slides', async () => {
     const deck = emptyDeck();
     deck.slides.push({ ...structuredClone(deck.slides[0]), id: 'closing' });
-    const contents = slidesToHtml(deck.slides, deck.canvas);
+    const contents = slidesToHtml(deck.slides, deck.canvas, { mathPreamble: '' });
     // Saved untouched, the page compiles to what the deck holds: there is
     // nothing to replace, and a replacement would be History noise.
     expect((await authoredHtmlTransaction(deck, { path: 'edit/slide-1-closing.html', contents }, theme)).transaction)

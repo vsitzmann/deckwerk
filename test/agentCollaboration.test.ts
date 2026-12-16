@@ -735,6 +735,48 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
       .toEqual({ replaced: [], inserted: [], deleted: [], moved: 0 });
   });
 
+  it('measures maths with the deck\'s own macros, carries them on the page, and re-saves it as no change', async () => {
+    const workspace = await open(kind);
+    // A macro much taller than its name: measured without the preamble, the
+    // paragraph holding it would bake one line of red `\tall` instead.
+    const preamble = String.raw`\newcommand{\tall}{\displaystyle\sum_{i=1}^{n}\frac{a_i}{b_i}}`;
+    // Set by a person, in the Design panel's dialog or (with no editor) as a
+    // transaction; either way it is a deck setting the page does not carry.
+    if (workspace.human) {
+      await workspace.human.edit('Edit maths macros', (deck) => {
+        deck.mathPreamble = preamble;
+      });
+    } else {
+      const file = join(workspace.dir, `macros-${Date.now()}.json`);
+      await writeFile(file, JSON.stringify({
+        version: 1, label: 'Edit maths macros', operations: [{ op: 'updateDeck', mathPreamble: preamble }],
+      }), 'utf8');
+      const set = await workspace.run('transaction', 'apply', '.', file);
+      expect(set.code, `${set.stdout}\n${set.stderr}`).toBe(0);
+    }
+
+    await workspace.write('macros.html', await newPage(workspace, [
+      '<div style="position:absolute; left:160px; top:200px; width:800px; display:flex; flex-direction:column; gap:40px;">',
+      String.raw`<p class="role-body" data-morph="macro">Loss $\tall$</p>`,
+      String.raw`<p class="role-body" data-morph="spelled">Loss $\displaystyle\sum_{i=1}^{n}\frac{a_i}{b_i}$</p>`,
+      '</div>',
+    ].join('')));
+    const result = landed(await apply(workspace, 'macros.html'), workspace);
+    const slide = slideById(await workspace.deck(), result.changes.inserted[0]);
+    const byMorph = (id: string) => slide.elements.find((element) => element.morphId === id)!;
+    // Stored as the macro the agent wrote, measured as the maths it draws.
+    const macro = byMorph('macro');
+    expect(macro.type === 'text' && macro.html).toContain(String.raw`\tall`);
+    expect(byMorph('macro').h).toBeCloseTo(byMorph('spelled').h, 0);
+    expect(byMorph('macro').h).toBeGreaterThan(80);
+
+    const exported = await exportPage(workspace, slide.id);
+    expect(exported).toContain('data-deckwerk-math-preamble>');
+    await workspace.write('again.html', exported);
+    expect(landed(await apply(workspace, 'again.html'), workspace).changes)
+      .toEqual({ replaced: [], inserted: [], deleted: [], moved: 0 });
+  });
+
   // Bugs #23 and #24: a group-header first row (`colspan`) threw the authored
   // `<col>` widths away for equal ones, and a `<` inside maths cut the text
   // off at what the parser took for a tag — both landing as success.

@@ -542,6 +542,7 @@ async function newCommand(argv: string[], io: CliIo): Promise<number> {
     typeCss: PLAYER_TYPE_CSS,
     base: '../',
     blank: count,
+    mathPreamble: deck.mathPreamble,
   }));
   return EXIT_OK;
 }
@@ -582,6 +583,7 @@ async function inspectCommand(argv: string[], io: CliIo): Promise<number> {
       return EXIT_OK;
     }
     const page = slidesToHtml(chosen, deck.canvas, {
+      mathPreamble: deck.mathPreamble,
       typeCss: PLAYER_TYPE_CSS,
       base: '../',
       theme: deck.theme,

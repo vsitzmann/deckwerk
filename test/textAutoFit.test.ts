@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { emptyDeck } from '../src/shared/deck.js';
 import { Inspector } from '../src/renderer/editor/inspector.js';
@@ -13,7 +14,7 @@ describe('text auto-fit', () => {
       id: 'fit', type: 'text', x: 0, y: 0, w: 100, h: 50, rot: 0, z: 1,
       opacity: 1, class: [], style: { 'font-size': '40px' },
       html: 'Long text', autoFit: true, align: 'left', valign: 'top',
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
     document.body.appendChild(node);
     const body = node.querySelector<HTMLElement>('.text-body')!;
     const content = node.querySelector<HTMLElement>('.text-content')!;
@@ -50,7 +51,7 @@ describe('text auto-fit', () => {
       id: 'nowrap', type: 'text', x: 0, y: 0, w: 100, h: 50, rot: 0, z: 1,
       opacity: 1, class: [], style: { 'font-size': '40px' },
       html: 'One long line', noWrap: true, align: 'left', valign: 'top',
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
     expect(node.dataset.noWrap).toBe('true');
     expect(node.dataset.autoFit).toBe('true');
     expect(node.dataset.fitMode).toBeUndefined();
@@ -61,7 +62,7 @@ describe('text auto-fit', () => {
       id: 'wrap', type: 'text', x: 0, y: 0, w: 100, h: 50, rot: 0, z: 1,
       opacity: 1, class: [], style: { 'white-space': 'nowrap' },
       html: 'Text can wrap', noWrap: false, align: 'left', valign: 'top',
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
 
     expect(node.style.whiteSpace).toBe('');
     expect(node.dataset.noWrap).toBeUndefined();
@@ -78,7 +79,7 @@ describe('text auto-fit', () => {
         '-webkit-text-fill-color': 'transparent',
       },
       html: 'Gradient title', align: 'left', valign: 'top',
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
     const content = node.querySelector<HTMLElement>('.text-content')!;
 
     expect(node.style.backgroundImage).toBe('');
@@ -93,7 +94,7 @@ describe('text auto-fit', () => {
       opacity: 1, class: [], style: { 'font-size': '40px' },
       html: 'One long line', noWrap: true, noWrapMode: 'condense',
       align: 'left', valign: 'top',
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
     document.body.appendChild(node);
     expect(node.dataset.fitMode).toBe('condense');
     const body = node.querySelector<HTMLElement>('.text-body')!;

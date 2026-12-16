@@ -749,6 +749,12 @@ export const DeckSchema = z.object({
   }).nullable().default(null),
   /** Deck-wide motion curve for Morph transitions. */
   morphEasing: z.enum(['ease-in-out', 'ease-out', 'linear']).default('ease-in-out'),
+  /**
+   * TeX definitions every equation in the deck can use — `\newcommand`,
+   * `\renewcommand`, `\def`, `\DeclareMathOperator` — stored exactly as the
+   * author wrote them, comments included (shared/mathPreamble.ts).
+   */
+  mathPreamble: z.string().default(''),
   slides: z.array(SlideSchema).default([]),
 });
 

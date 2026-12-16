@@ -263,7 +263,7 @@ function miniature(deck: Deck, slide: Slide, changed?: Set<string>): HTMLElement
   frame.className = 'merge-thumb';
   frame.style.width = `${THUMB_WIDTH}px`;
   frame.style.height = `${(THUMB_WIDTH * deck.canvas.h) / deck.canvas.w}px`;
-  const surface = previewSurface(slide, deck.canvas);
+  const surface = previewSurface(slide, deck);
   surface.style.transform = `scale(${THUMB_WIDTH / deck.canvas.w})`;
   for (const node of surface.querySelectorAll<HTMLElement>('[data-element-id]')) {
     if (changed?.has(node.dataset.elementId ?? '')) node.classList.add('merge-changed');

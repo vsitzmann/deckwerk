@@ -1,3 +1,4 @@
+import { deckMath } from '@shared/mathPreamble.js';
 import { emptyDeck, type Deck, type Slide, type SlideElement } from '@shared/deck.js';
 import { defaultLayoutMasters, syncDeckWithLayoutMasters, type FixedLayout } from '@shared/layoutMasters.js';
 import { ROLE_TYPE_SCALE_PROPERTIES, deckTheme, themeCss, type ThemePreset } from '@shared/themes.js';
@@ -121,6 +122,7 @@ export class DesignWorkspace {
     const active = theme ?? deckTheme(this.deps.store.get().deck);
     if (active) applyThemeInline(slide, active);
     frame.appendChild(renderSlide(slide, {
+      math: deckMath(this.deps.store.get().deck),
       resolveSrc: (src) => window.api.assetUrl(src),
       mediaPreload: 'metadata',
     }));
@@ -154,6 +156,7 @@ export class DesignWorkspace {
       frame.className = 'design-preview-frame';
       const slide = previewSlide(layout, masters[layout]);
       frame.appendChild(renderSlide(slide, {
+        math: deckMath(this.deps.store.get().deck),
         resolveSrc: (src) => window.api.assetUrl(src),
         mediaPreload: 'metadata',
       }));
@@ -196,6 +199,7 @@ export class DesignWorkspace {
     layer.className = 'design-slide-preview';
     const clone = structuredClone(slide);
     layer.appendChild(renderSlide(clone, {
+      math: deckMath(this.deps.store.get().deck),
       resolveSrc: (src) => window.api.assetUrl(src),
       mediaPreload: 'metadata',
     }));
@@ -286,6 +290,7 @@ export class DesignWorkspace {
         const railSlide = structuredClone(state.deck.slides[index]);
         revealPlaceholders(railSlide.elements);
         thumb.appendChild(renderSlide(railSlide, {
+          math: deckMath(this.deps.store.get().deck),
           resolveSrc: (src) => window.api.assetUrl(src),
           mediaPreload: 'metadata',
         }));

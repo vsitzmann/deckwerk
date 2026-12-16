@@ -1,3 +1,4 @@
+import { PLAIN_MATH } from '@shared/mathPreamble.js';
 import type { Deck, Slide, SlideElement } from '@shared/deck.js';
 import { releasePreviewVideos } from '../player/previewPoster.js';
 import { renderSlide } from '../player/render.js';
@@ -326,7 +327,7 @@ function elementThumb(deck: Deck, slide: Slide, element: SlideElement): HTMLElem
   frame.className = 'object-list-thumb';
   frame.setAttribute('aria-hidden', 'true');
   const crop = thumbCrop(element);
-  const surface = previewSurface({ ...slide, elements: [element], timeline: [] }, deck.canvas);
+  const surface = previewSurface({ ...slide, elements: [element], timeline: [] }, deck);
   surface.style.width = `${crop.w}px`;
   surface.style.height = `${crop.h}px`;
   surface.style.transform = `scale(${THUMB_W / crop.w})`;
@@ -343,6 +344,8 @@ function elementThumb(deck: Deck, slide: Slide, element: SlideElement): HTMLElem
     root.style.background = 'none';
     // The ground fills the whole window, past the canvas edge too.
     const ground = renderSlide({ ...slide, elements: [], timeline: [] }, {
+      // The slide's ground alone: no objects, so no maths.
+      math: PLAIN_MATH,
       resolveSrc: (src) => window.api.assetUrl(src),
       mediaPreload: 'metadata',
     });

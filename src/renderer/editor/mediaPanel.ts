@@ -1,3 +1,4 @@
+import { PLAIN_MATH } from '@shared/mathPreamble.js';
 import { slideNumberLabel } from '@shared/slideNumbering.js';
 import './mediaPanel.css';
 import type { Deck, SlideElement } from '@shared/deck.js';
@@ -439,6 +440,8 @@ export class MediaPanel {
         borderRadius: 0,
       };
       const node = renderElement(preview, {
+        // A media tile: a picture, never text.
+        math: PLAIN_MATH,
         resolveSrc: (src) => api().assetUrl(src),
         mediaPreload: 'metadata',
         deferVideoSrc: true,

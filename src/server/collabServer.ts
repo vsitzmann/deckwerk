@@ -1982,8 +1982,10 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
         themeHref: room.session.deck.theme,
         canvas: room.session.deck.canvas,
         base: `/decks/${encodeURIComponent(deckParam)}/`,
+        mathPreamble: room.session.deck.mathPreamble,
       });
       const importedHtml = slidesToHtml(compiled.slides, room.session.deck.canvas, {
+        mathPreamble: room.session.deck.mathPreamble,
         typeCss: PLAYER_TYPE_CSS,
         base: `/decks/${encodeURIComponent(deckParam)}/`,
         theme: `/api/theme?deck=${encodeURIComponent(deckParam)}`,
@@ -2003,11 +2005,12 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
           themeHref: room.session.deck.theme,
           canvas: room.session.deck.canvas,
           base: '../../',
+          mathPreamble: room.session.deck.mathPreamble,
         }), 'utf8'),
         writeFile(join(scratchpadDir, 'imported.html'), slidesToHtml(
           compiled.slides,
           room.session.deck.canvas,
-          { typeCss: PLAYER_TYPE_CSS, base: '../../', theme: room.session.deck.theme },
+          { typeCss: PLAYER_TYPE_CSS, base: '../../', theme: room.session.deck.theme, mathPreamble: room.session.deck.mathPreamble },
         ), 'utf8'),
       ]);
       htmlDrafts.set(id, draft);
@@ -3365,6 +3368,7 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       if (chosen.slides.length === 0) return respondJson(response, 400, { error: 'name at least one slide' });
       const html = slidesToHtml(chosen.slides, room.session.deck.canvas, {
         typeCss: PLAYER_TYPE_CSS, base: '../', theme: room.session.deck.theme,
+        mathPreamble: room.session.deck.mathPreamble,
       });
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       response.end(html);
@@ -3379,7 +3383,9 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       if (!Number.isInteger(count) || count < 1 || count > 50) {
         return respondJson(response, 400, { error: 'count takes a whole number of slides from 1 to 50' });
       }
-      const html = slidesToHtml([], room.session.deck.canvas, { typeCss: PLAYER_TYPE_CSS, base: '../', blank: count });
+      const html = slidesToHtml([], room.session.deck.canvas, {
+        typeCss: PLAYER_TYPE_CSS, base: '../', blank: count, mathPreamble: room.session.deck.mathPreamble,
+      });
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       response.end(html);
       return;
@@ -3927,6 +3933,7 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       if (requestedSlide && slides.length === 0) return respondJson(response, 404, { error: `no affected slide ${requestedSlide}` });
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
       const html = slidesToHtml(slides, deck.canvas, {
+        mathPreamble: deck.mathPreamble,
         typeCss: PLAYER_TYPE_CSS,
         base: `/decks/${encodeURIComponent(deckParam)}/`,
         theme: `/api/theme?deck=${encodeURIComponent(deckParam)}`,
@@ -4315,6 +4322,7 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
       if (!slide) return respondJson(response, 404, { error: `no slide ${slideId}` });
       publishAgentPresence(room, slideId, identity);
       const html = slidesToHtml([slide], room.session.deck.canvas, {
+        mathPreamble: room.session.deck.mathPreamble,
         typeCss: PLAYER_TYPE_CSS,
         base: `/decks/${encodeURIComponent(deckParam)}/`,
         theme: `/api/theme?deck=${encodeURIComponent(deckParam)}`,

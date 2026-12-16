@@ -136,7 +136,7 @@ export class LightTable {
     frame.className = 'light-table-thumb';
     frame.style.width = `${CARD_W}px`;
     frame.style.height = `${Math.round(deck.canvas.h * scale)}px`;
-    const surface = previewSurface(slide, deck.canvas);
+    const surface = previewSurface(slide, deck);
     surface.style.transform = `scale(${scale})`;
     surface.style.transformOrigin = '0 0';
     frame.appendChild(surface);

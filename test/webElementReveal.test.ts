@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SlideElement } from '../src/shared/deck.js';
 import { renderElement, whenWebElementReady } from '../src/renderer/player/render.js';
@@ -26,7 +27,7 @@ function web(overrides: Partial<Web> = {}): Web {
   };
 }
 
-const live = { resolveSrc: (src: string) => `/deck/${src}` };
+const live = { math: PLAIN_MATH, resolveSrc: (src: string) => `/deck/${src}` };
 
 function mount(element: Web, options: Parameters<typeof renderElement>[1] = live) {
   const node = renderElement(element, options);
