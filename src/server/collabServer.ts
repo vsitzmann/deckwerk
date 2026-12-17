@@ -104,6 +104,7 @@ import type { LocalAgentLink, LocalAgentRegistry } from './localAgents.js';
 import { planHtmlReplacement } from './htmlReplacement.js';
 import { trackAssetResponse } from './assetRequestLog.js';
 import { MirrorThemeRequestSchema, mirrorThemeAction, type MirrorThemeRequest } from './mirrorTheme.js';
+import { MirrorRelinkRequestSchema, mirrorRelinkAction } from './mirrorRelink.js';
 import { htmlDraftWorkflow, type HtmlDraftWorkflow } from './htmlDraftWorkflow.js';
 import { injectWebBridgeRuntime } from '../shared/webBridge.js';
 import { deckAssetListing, restoreTrashedAssets, trashDeckAssets } from './assetTrash.js';
@@ -3417,6 +3418,49 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
 
     // `./deck theme …` for a mirror: the gallery, and choosing or applying a
     // built-in theme, against the room's deck and stylesheet (mirrorTheme.ts).
+    if (path === '/api/agent-mirror/relink' && request.method === 'POST') {
+      if (!localAgents) return respondJson(response, 404, { error: 'local agents are not enabled' });
+      if (!deckParam) return respondJson(response, 400, { error: 'missing deck' });
+      let parsed;
+      try {
+        parsed = MirrorRelinkRequestSchema.parse(JSON.parse((await readBody(request)).toString('utf8') || '{}'));
+      } catch (error) {
+        return respondJson(response, 400, { error: `bad relink request: ${String(error instanceof Error ? error.message : error)}` });
+      }
+      const room = await getRoom(deckParam);
+      const result = mirrorRelinkAction(room.session.deck, deckDirOf(deckParam), parsed);
+      if ('error' in result) return respondJson(response, result.status, { error: result.error });
+      // No revision in the reply: hashing it serialises the whole deck, and
+      // nothing on this loop may grow with the deck (collabStalls.test.ts).
+      let seq: number | null = null;
+      if (result.operations.length > 0 && result.label) {
+        const label = result.label;
+        const bridge = agentSessionParam ? localAgents.linked(room.session.dir, agentSessionParam) : null;
+        const txnId = `agent-relink-${randomUUID()}`;
+        let applied;
+        try {
+          applied = room.session.applyOps(result.operations, {
+            label, txnId, author: httpAuthor(identity, agentAuthor(bridge, agentSessionParam)),
+          });
+        } catch (error) {
+          return respondJson(response, 400, { error: String(error instanceof Error ? error.message : error) });
+        }
+        seq = applied.seq;
+        broadcast(room, {
+          kind: 'txn', seq: applied.seq, txnId,
+          byClientId: bridge && bridge.clientId !== 'http' ? bridge.clientId : 'agent-http',
+          label, ops: result.operations,
+          agentChatId: agentChatId(deckParam, agentSessionParam) ?? undefined,
+        });
+      }
+      respondJson(response, 200, {
+        status: result.operations.length > 0 ? 'applied' : 'unchanged',
+        applied: result.operations.length > 0,
+        ...(seq !== null ? { seq } : {}),
+        ...result.body,
+      });
+      return;
+    }
     if (path === '/api/agent-mirror/theme' && request.method === 'POST') {
       if (!localAgents) return respondJson(response, 404, { error: 'local agents are not enabled' });
       if (!deckParam) return respondJson(response, 400, { error: 'missing deck' });
