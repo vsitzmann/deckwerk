@@ -69,7 +69,7 @@ describe('theme panel', () => {
     expect(panel.element.querySelectorAll('.theme-chooser .theme-card')).toHaveLength(THEMES.length);
   });
 
-  it('keeps the theme first, its Apply second, then layouts and their Apply', () => {
+  it('keeps the theme first, its Apply second, then the slide size, then layouts and their Apply', () => {
     const store = new EditorStore(emptyDeck('Theme panel'), '/tmp/theme-panel');
     const cssEditor = {
       getValue: () => '',
@@ -92,10 +92,11 @@ describe('theme panel', () => {
       'theme-browser-intro',
       'insp-option-section theme-current-section',
       'insp-option-section theme-apply-section',
+      'insp-option-section slide-size-section',
       'insp-option-section layouts-section',
     ]);
     expect([...panel.element.querySelectorAll('.insp-subtitle')].map((h) => h.textContent))
-      .toEqual(['Current theme', 'Apply theme', 'Layouts']);
+      .toEqual(['Current theme', 'Apply theme', 'Slide size', 'Layouts']);
     expect(panel.element.querySelectorAll('.theme-active-host .theme-card')).toHaveLength(1);
     expect(panel.element.querySelector('.theme-chooser')?.hasAttribute('hidden')).toBe(true);
     expect(onThemePreview).not.toHaveBeenCalled();

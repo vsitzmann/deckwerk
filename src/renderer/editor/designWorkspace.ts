@@ -6,6 +6,7 @@ import {
   FIXED_LAYOUTS as LAYOUTS,
   LAYOUT_LABELS_BY_ID as LABELS,
   applyThemeInline,
+  fitPreviewToCanvas,
   previewSlide,
   revealPlaceholders,
 } from './layoutPreview.js';
@@ -115,8 +116,9 @@ export class DesignWorkspace {
     button.setAttribute('aria-label', 'Edit Title + Body layout');
     const frame = document.createElement('span');
     frame.className = 'design-preview-frame';
+    const { canvas } = this.deps.store.get().deck;
     const master = this.deps.store.get().deck.layoutMasters?.standard ?? defaultLayoutMasters().standard;
-    const slide = previewSlide('standard', master);
+    const slide = previewSlide('standard', master, canvas);
     slide.elements = slide.elements.filter((element) => element.id !== 'preview-standard-caption');
     const active = theme ?? deckTheme(this.deps.store.get().deck);
     if (active) applyThemeInline(slide, active);
@@ -129,11 +131,7 @@ export class DesignWorkspace {
     label.innerHTML = '<strong>Title + Body</strong><small>Edit layout…</small>';
     button.append(frame, label);
     button.addEventListener('click', onActivate);
-    const observer = new ResizeObserver(([entry]) => {
-      frame.style.setProperty('--design-preview-scale', String(entry.contentRect.width / 1920));
-    });
-    observer.observe(frame);
-    this.layoutSummaryObserver = observer;
+    this.layoutSummaryObserver = fitPreviewToCanvas(frame, canvas);
     return button;
   }
 
@@ -145,6 +143,7 @@ export class DesignWorkspace {
     this.previewObservers = [];
     this.previewGrid.replaceChildren();
     const masters = this.deps.store.get().deck.layoutMasters ?? defaultLayoutMasters();
+    const { canvas } = this.deps.store.get().deck;
     for (const layout of LAYOUTS) {
       const item = document.createElement('button');
       item.type = 'button';
@@ -152,16 +151,13 @@ export class DesignWorkspace {
       item.setAttribute('aria-label', `Edit ${LABELS[layout]} layout`);
       const frame = document.createElement('span');
       frame.className = 'design-preview-frame';
-      const slide = previewSlide(layout, masters[layout]);
+      const slide = previewSlide(layout, masters[layout], canvas);
       frame.appendChild(renderSlide(slide, {
         resolveSrc: (src) => window.api.assetUrl(src),
         mediaPreload: 'metadata',
       }));
-      const observer = new ResizeObserver(([entry]) => {
-        frame.style.setProperty('--design-preview-scale', String(entry.contentRect.width / 1920));
-      });
-      observer.observe(frame);
-      this.previewObservers.push(observer);
+      const observer = fitPreviewToCanvas(frame, canvas);
+      if (observer) this.previewObservers.push(observer);
       const label = document.createElement('span');
       label.className = 'design-preview-label';
       const placeholders = masters[layout].elements.filter((element) => (
@@ -283,6 +279,9 @@ export class DesignWorkspace {
         button.className = `layout-editor-rail-item${state.slideIndex === index ? ' active' : ''}`;
         const thumb = document.createElement('span');
         thumb.className = 'layout-editor-rail-thumb';
+        thumb.style.setProperty('--design-canvas-w', String(state.deck.canvas.w));
+        thumb.style.setProperty('--design-canvas-h', String(state.deck.canvas.h));
+        thumb.style.setProperty('--design-preview-aspect', `${state.deck.canvas.w} / ${state.deck.canvas.h}`);
         const railSlide = structuredClone(state.deck.slides[index]);
         revealPlaceholders(railSlide.elements);
         thumb.appendChild(renderSlide(railSlide, {
