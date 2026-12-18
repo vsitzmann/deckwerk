@@ -541,6 +541,35 @@ export interface WebImageEncode {
   height?: number;
 }
 
+export interface PdfImageEncode {
+  /** Shrink so the long edge is at most this; omit to keep the size. */
+  longEdge?: number;
+  /** PNG keeps transparency; otherwise a JPEG at `qscale`. */
+  png: boolean;
+  /** ffmpeg's JPEG `-q:v`, 2 (finest) to 31. */
+  qscale: number;
+}
+
+/**
+ * A still re-encoded for a PDF page (pdfImages.ts). ffmpeg applies a JPEG's
+ * EXIF orientation as it decodes, so the frame may already be turned when the
+ * scale runs: the long edge is chosen inside the filter, from the frame
+ * itself, rather than as a width and height measured from the file.
+ */
+export async function encodePdfImage(input: string, output: string, encode: PdfImageEncode): Promise<void> {
+  const filters: string[] = [];
+  if (encode.longEdge) {
+    const edge = Math.max(1, Math.round(encode.longEdge));
+    filters.push(`scale='if(gte(iw,ih),min(iw,${edge}),-2)':'if(gte(iw,ih),-2,min(ih,${edge}))'`);
+  }
+  if (!encode.png) filters.push('format=yuvj420p');
+  const args = ['-hide_banner', '-loglevel', 'error', '-y', '-i', input, '-frames:v', '1', '-update', '1'];
+  if (filters.length > 0) args.push('-vf', filters.join(','));
+  if (encode.png) args.push('-c:v', 'png', '-f', 'image2', output);
+  else args.push('-c:v', 'mjpeg', '-q:v', String(encode.qscale), '-f', 'image2', output);
+  await run(getFfmpegPath(), args);
+}
+
 /**
  * Re-encode a still image as lossy WebP, keeping any alpha channel, optionally
  * downscaled. WebP is the one format that is both smaller than JPEG for photos

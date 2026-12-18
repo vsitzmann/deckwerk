@@ -756,7 +756,7 @@ async function exportWeb(): Promise<void> {
 }
 
 async function exportPdf(): Promise<void> {
-  const choice = await showPdfExportDialog();
+  const choice = await showPdfExportDialog({ imageQuality: true });
   if (!choice) return;
   try {
     const result = await runOperation('Preparing PDF export…', async (operation) => {
@@ -766,6 +766,7 @@ async function exportPdf(): Promise<void> {
       operation.update('Waiting for a PDF destination');
       return window.api.exportPdf({
         mode: choice.includeEachBuildStage ? 'every' : 'final',
+        imageQuality: choice.imageQuality,
       }, operation.id);
     });
     if (result) setStatusMessage(`PDF saved to ${result}`);

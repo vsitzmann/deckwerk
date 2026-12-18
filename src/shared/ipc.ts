@@ -3,6 +3,7 @@ import type { Deck } from './deck.js';
 import type { DeckHistoryDocument } from './deckHistory.js';
 import type { AgentContextDraft, AgentRequest, AgentResponse } from './agent.js';
 import type { EditorViewSnapshot } from './editorView.js';
+import type { PdfImageQuality } from './pdfImageQuality.js';
 
 /**
  * The contract between the renderer and the main process. Both sides import
@@ -68,6 +69,7 @@ export const IPC = {
   exportBundle: 'export:bundle',
   exportPdf: 'export:pdf',
   exportPdfReady: 'export:pdfReady',
+  pdfImages: 'export:pdfImages',
   operationProgress: 'operation:progress',
   htmlExport: 'html:export',
   htmlEdit: 'html:edit',
@@ -318,6 +320,21 @@ export interface WebExportRequest {
 export interface PdfExportRequest {
   mode?: PdfBuildMode;
   includeHidden?: boolean;
+  /** How large the pictures go in (shared/pdfImageQuality.ts); `original` by default. */
+  imageQuality?: PdfImageQuality;
+}
+
+/** The print window asking for pictures fit for its pages (main/pdfImages.ts). */
+export interface PdfImagesRequest {
+  jobId: string;
+  quality: Exclude<PdfImageQuality, 'original'>;
+  /** Each deck-relative picture once, with the largest long edge any page shows it at, in CSS px. */
+  images: Array<{ src: string; paintedEdge: number; naturalEdge: number }>;
+}
+
+export interface PdfImagesResult {
+  /** A URL for each requested src, or null where the original goes in as it is. */
+  urls: Record<string, string | null>;
 }
 
 /**
