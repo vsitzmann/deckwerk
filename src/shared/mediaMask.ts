@@ -80,8 +80,12 @@ export function circularMaskLayout(
   natural: Size | null,
 ): { x: number; y: number; w: number; h: number; sourceBox: MaskRect } {
   const side = Math.max(8, Math.round(Math.min(el.w, el.h)));
-  const dx = (el.w - side) / 2;
-  const dy = (el.h - side) / 2;
+  return centeredMaskLayout(el, natural, { w: side, h: side });
+}
+
+function centeredMaskLayout(el: MediaElement, natural: Size | null, frame: Size) {
+  const dx = (el.w - frame.w) / 2;
+  const dy = (el.h - frame.h) / 2;
   const painted = paintedMediaBox(el, natural);
   const aspect = natural && natural.w > 0 && natural.h > 0
     ? natural.w / natural.h
@@ -91,7 +95,7 @@ export function circularMaskLayout(
   // of the two dimensions as the honest scale rather than averaging them.
   let w = Math.max(painted.w, painted.h * aspect);
   let h = w / aspect;
-  const grow = Math.max(side / w, side / h, 1);
+  const grow = Math.max(frame.w / w, frame.h / h, 1);
   w *= grow;
   h *= grow;
 
@@ -101,8 +105,7 @@ export function circularMaskLayout(
   return {
     x: Math.round(el.x + dx),
     y: Math.round(el.y + dy),
-    w: side,
-    h: side,
+    ...frame,
     sourceBox: {
       x: Math.round(cx - w / 2),
       y: Math.round(cy - h / 2),
@@ -110,6 +113,22 @@ export function circularMaskLayout(
       h: Math.max(1, Math.round(h)),
     },
   };
+}
+
+/** Restore the mask proportions around its current centre when the lock is enabled. */
+export function restoreMediaAspect(el: MediaElement, circular: boolean, natural: Size | null): void {
+  if (circular) {
+    Object.assign(el, circularMaskLayout(el, natural));
+  } else {
+    const size = natural ?? el.sourceBox;
+    if (size && size.w > 0 && size.h > 0) {
+      const scale = Math.min(el.w / size.w, el.h / size.h);
+      const frame = { w: size.w * scale, h: size.h * scale };
+      const layout = centeredMaskLayout(el, size, frame);
+      Object.assign(el, layout, { sourceBox: el.sourceBox ? layout.sourceBox : null });
+    }
+  }
+  el.fit = 'contain';
 }
 
 /**

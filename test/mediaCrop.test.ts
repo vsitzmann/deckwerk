@@ -199,14 +199,17 @@ describe('cropping media in mask mode', () => {
       expect(ratio(t.drag('se', -100, -80, true))).toBeCloseTo(440 / 300, 1);
     });
 
-    it(`${type}: ticking or unticking the box mid-session changes nothing about the crop`, () => {
+    it(`${type}: relocking a rectangular crop restores the source proportions around its centre`, () => {
       const t = setup(media(type, 'contain'));
       t.toggleMask();
       expect(t.drag('se', -200, -60)).toMatchObject({ w: 440, h: 300 });
       t.setKeepAspect(false);
       expect(t.drag('se', -40, -100)).toMatchObject({ w: 400, h: 200 });
+      const before = picture(t.current());
       t.setKeepAspect(true);
-      expect(t.drag('e', -100, 0)).toMatchObject({ w: 300, h: 200 });
+      expect(ratio(t.current())).toBeCloseTo(16 / 9);
+      expect(t.current().x + t.current().w / 2).toBeCloseTo(600, 0);
+      expect(picture(t.current())).toEqual(before);
     });
 
     it(`${type}: an existing crop keeps cropping freely, and its picture never moves`, () => {
@@ -219,16 +222,21 @@ describe('cropping media in mask mode', () => {
       expect(t.current().sourceBox).toEqual({ x: -140, y: -140, w: 800, h: 450 });
     });
 
-    it(`${type}: a circular mask stays round whatever the box and Shift say`, () => {
+    it(`${type}: unlocks a round mask for an oval crop and restores the circle when relocked`, () => {
       const t = setup(media(type, 'contain'));
       t.checkbox('Circular mask').click();
-      expect(t.current().maskShape).toBe('circle');
-      t.setKeepAspect(false);
       t.toggleMask();
-      for (const shift of [false, true]) {
-        const after = t.drag('se', -120, -20, shift);
-        expect(after.w, `shift ${shift}`).toBe(after.h);
-      }
+      const before = picture(t.current());
+      const circle = t.drag('e', -40, 0);
+      expect(circle.w).toBe(circle.h);
+      t.setKeepAspect(false);
+      const oval = t.drag('e', -100, 0);
+      expect(oval).toMatchObject({ w: circle.w - 100, h: circle.h, maskShape: 'circle' });
+      expect(picture(oval)).toEqual(before);
+      t.setKeepAspect(true);
+      expect(t.current().w).toBe(t.current().h);
+      expect(picture(t.current())).toEqual(before);
+      expect(ratio(t.drag('se', -35, -10))).toBeCloseTo(1, 2);
     });
 
     it(`${type}: one undo step puts the uncropped media back`, () => {
@@ -260,6 +268,18 @@ describe('cropping media in mask mode', () => {
 
 describe('resizing media outside mask mode', () => {
   for (const type of ['video', 'image'] as const) {
+    it(`${type}: relocking a stretched rectangle uses the file's intrinsic dimensions`, () => {
+      const t = setup(media(type, 'fill', { w: 600, h: 400 }));
+      const node = document.querySelector(`.stage [data-element-id="media"] ${type === 'image' ? 'img' : 'video'}`)!;
+      const prefix = type === 'image' ? 'natural' : 'video';
+      Object.defineProperty(node, prefix + 'Width', { value: 300 });
+      Object.defineProperty(node, prefix + 'Height', { value: 400 });
+      t.setKeepAspect(true);
+      expect(t.current()).toMatchObject({ x: 550, y: 200, w: 300, h: 400, sourceBox: null, fit: 'contain' });
+      t.store.undo();
+      expect(t.current()).toMatchObject({ x: 400, w: 600, fit: 'fill' });
+    });
+
     it(`${type}, box unticked: stretches freely and stays unticked; Shift keeps proportions`, () => {
       const t = setup(media(type, 'contain'));
       t.setKeepAspect(false);

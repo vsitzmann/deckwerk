@@ -3618,14 +3618,14 @@ export class EditorCanvas {
         // free and Shift locks it. A resize of media follows its "Keep aspect
         // ratio" box (any fit but 'fill'), and Shift inverts it; everything
         // else resizes freely, Shift locking. The fit is read from the drag's
-        // origin, since a Shift-freed resize writes 'fill' mid-drag. A
-        // circular mask is square by construction, so it never frees: a free
-        // drag would stretch it back into an ellipse.
+        // origin, since a Shift-freed resize writes 'fill' mid-drag.
+        // Round masks keep their current proportions while the box is
+        // checked. Uncheck it to drag a circle into an ellipse.
         const media = resizing?.type === 'image' || resizing?.type === 'video';
         const cropping = this.maskingId === drag.elementId;
         const keepsAspect = drag.origins.get(drag.elementId)?.fit !== 'fill';
         const constrained = media
-          ? resizing.maskShape === 'circle' || (cropping ? ev.shiftKey : keepsAspect !== ev.shiftKey)
+          ? (resizing.maskShape === 'circle' && keepsAspect) || (cropping ? ev.shiftKey : keepsAspect !== ev.shiftKey)
           : ev.shiftKey;
         // Where the pointer is: the box a free resize would make.
         const pointerRect = rect;
