@@ -2199,7 +2199,7 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
         absolute = resolveAsset(deckDir, assetMatch[2]);
         // Stricter than resolveAsset's deck-folder guard: over HTTP, only the
         // assets/ subtree is servable — never deck.json or edit/ files.
-        if (!absolute.startsWith(join(deckDir, 'assets') + '/')) throw new Error('outside assets');
+        if (!absolute.startsWith(join(deckDir, 'assets') + sep)) throw new Error('outside assets');
       } catch {
         response.writeHead(403, { 'content-type': 'text/plain' });
         response.end('forbidden');
@@ -3116,7 +3116,7 @@ export async function startCollabServer(options: CollabServerOptions): Promise<R
         try {
           const sourceDir = deckDirOf(local[1]);
           const absolute = resolveAsset(sourceDir, local[2]);
-          if (!absolute.startsWith(join(sourceDir, 'assets') + '/')) throw new Error('outside assets');
+          if (!absolute.startsWith(join(sourceDir, 'assets') + sep)) throw new Error('outside assets');
           // A `web` element pasted from another deck brings its page along.
           // It is a document, not media: importAsset refuses it, and it
           // belongs under assets/web/ with the bridge runtime it already has.

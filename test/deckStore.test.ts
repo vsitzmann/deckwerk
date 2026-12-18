@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { access, mkdir, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { emptyDeck } from '../src/shared/deck.js';
 import {
@@ -379,10 +379,11 @@ describe('resolving a deck-relative asset path', () => {
   const deckDir = '/decks/Talk';
 
   it('accepts paths inside the deck folder', () => {
-    expect(resolveAsset(deckDir, 'assets/clip.mp4')).toBe('/decks/Talk/assets/clip.mp4');
-    expect(resolveAsset(deckDir, 'assets/sub/frame.png')).toBe('/decks/Talk/assets/sub/frame.png');
+    // Spelled with `resolve` so Windows expects C:\decks\Talk\… rather than a POSIX path.
+    expect(resolveAsset(deckDir, 'assets/clip.mp4')).toBe(resolve('/decks/Talk/assets/clip.mp4'));
+    expect(resolveAsset(deckDir, 'assets/sub/frame.png')).toBe(resolve('/decks/Talk/assets/sub/frame.png'));
     // A path that walks out and back in still lands inside the deck.
-    expect(resolveAsset(deckDir, 'assets/../assets/clip.mp4')).toBe('/decks/Talk/assets/clip.mp4');
+    expect(resolveAsset(deckDir, 'assets/../assets/clip.mp4')).toBe(resolve('/decks/Talk/assets/clip.mp4'));
   });
 
   it('refuses every path that leaves the deck folder', () => {
