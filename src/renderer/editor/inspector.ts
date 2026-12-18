@@ -90,6 +90,9 @@ import {
   type ShapeShadow,
 } from '@shared/shapeShadow.js';
 import { mediaNaturalSize } from './mediaNatural.js';
+import { openLocalPdf } from '../player/pdfPages.js';
+import { openPdfForPicker, showPdfPagePicker } from './pdfPagePicker.js';
+import type { OperationHandle } from './operationProgress.js';
 import { LINE_SPACING_MAX, LINE_SPACING_MIN, lineSpacingValue } from '@shared/lineHeight.js';
 import { angleDial, setDialAngle } from './angleDial.js';
 import {
@@ -176,6 +179,9 @@ export class Inspector {
   onTrimRequest?: (el: Extract<SlideElement, { type: 'video' }>) => void;
   /** Open the desktop-only raster paint window for an image. */
   onRasterRequest?: (el: Extract<SlideElement, { type: 'image' }>) => void;
+  /** The shell's delayed status-bar activity, for "Change page…" on a large
+   *  PDF. Absent in bare harnesses. */
+  beginOperation?: (message: string) => OperationHandle;
   /** Play/pause the video on the editing canvas; returns the new playing state. */
   onTogglePlay?: (elementId: string) => boolean;
   /** Run or stop a web element's page on the canvas; returns whether it is live now. */
@@ -689,6 +695,74 @@ export class Inspector {
         mixed: backgrounds.mixed,
       },
     ));
+    return section.section;
+  }
+
+  /**
+   * Which page of a PDF the picture shows, and "Change page…", which opens
+   * the same picker a drop does. The box keeps its place and size; the new
+   * page fits inside it as the old one did.
+   */
+  private pdfPageControls(el: Extract<SlideElement, { type: 'image' }>): HTMLElement {
+    const section = optionSection('PDF', 'pdf-page-options');
+    const current = el.pdfPage ?? 1;
+    const row = document.createElement('div');
+    row.className = 'pdf-page-row';
+    const label = document.createElement('span');
+    label.className = 'pdf-page-label';
+    label.textContent = `Page ${current}`;
+    const change = button('Change page…', () => void choose(), 'panel-action');
+    row.append(label, change);
+    section.content.appendChild(row);
+
+    // Harnesses without the app bridge show the page alone.
+    const url = window.api?.assetUrl?.(el.src) ?? null;
+    const showCount = (count: number | null): void => {
+      if (count === null) return;
+      // A page past the end shows the last one (pdfPages.ts); say so.
+      label.textContent = `Page ${Math.min(current, count)} of ${count}`;
+      // One page: nothing to choose.
+      section.section.hidden = count <= 1;
+    };
+    const known = url === null ? undefined : pdfPageCounts.get(url);
+    if (typeof known === 'number') showCount(known);
+    else if (url !== null) void pdfPageCount(url).then((count) => { if (label.isConnected) showCount(count); });
+    change.disabled = url === null;
+
+    const elementId = el.id;
+    const fileName = el.alt || el.src.split('/').pop() || 'this PDF';
+    const choose = async (): Promise<void> => {
+      if (url === null) return;
+      change.disabled = true;
+      const pdf = await openPdfForPicker(url, fileName, this.beginOperation);
+      change.disabled = false;
+      if (!pdf) {
+        label.textContent = "Can't read this PDF's pages";
+        return;
+      }
+      let page: number | null;
+      try {
+        pdfPageCounts.set(url, pdf.pageCount);
+        page = await showPdfPagePicker(pdf, fileName, {
+          initialPage: Math.min(current, pdf.pageCount),
+          purpose: 'change',
+          returnFocus: change,
+        });
+      } finally {
+        pdf.close();
+      }
+      if (page === null || page === current) return;
+      const chosen = page;
+      this.store.commit((deck) => {
+        for (const slide of deck.slides) {
+          for (const target of slide.elements) {
+            if (target.id !== elementId || target.type !== 'image') continue;
+            if (chosen > 1) target.pdfPage = chosen;
+            else delete target.pdfPage;
+          }
+        }
+      }, { label: `Show PDF page ${chosen}` });
+    };
     return section.section;
   }
 
@@ -2253,6 +2327,7 @@ export class Inspector {
 
       case 'image': {
         const wrap = typeSections();
+        if (/\.pdf(?:$|[?#])/i.test(el.src) && !isPendingSrc(el.src)) wrap.appendChild(this.pdfPageControls(el));
         const imageWipe = this.wipeControls(el);
         if (imageWipe) wrap.appendChild(imageWipe);
         wrap.appendChild(this.mediaMaskControls(el.id));
@@ -3826,6 +3901,26 @@ function checkboxField(
  * words; anything that needs explaining goes in `caption`, a short muted note
  * on the heading line, so a sentence never sits in a label slot.
  */
+/** Page counts of PDFs shown in the inspector, by URL, so re-rendering the
+ *  panel does not open the file again. A failed read is forgotten. */
+const pdfPageCounts = new Map<string, number | Promise<number | null>>();
+
+function pdfPageCount(url: string): Promise<number | null> {
+  const known = pdfPageCounts.get(url);
+  if (known !== undefined) return Promise.resolve(known);
+  const counting = openLocalPdf(url).then((pdf) => {
+    if (!pdf) {
+      pdfPageCounts.delete(url);
+      return null;
+    }
+    pdf.close();
+    pdfPageCounts.set(url, pdf.pageCount);
+    return pdf.pageCount;
+  });
+  pdfPageCounts.set(url, counting);
+  return counting;
+}
+
 function optionSection(
   title: string,
   contentClass: string,

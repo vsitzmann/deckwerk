@@ -797,7 +797,7 @@ function renderBody(el: SlideElement, opts: RenderOptions): HTMLElement | SVGEle
         const pdf = document.createElement('embed');
         // view=Fit: the whole page in the box. The viewer's default fits the
         // width, which cut a page taller than its box off at the bottom.
-        pdf.src = `${opts.resolveSrc(el.src)}#page=1&toolbar=0&navpanes=0&view=Fit`;
+        pdf.src = `${opts.resolveSrc(el.src)}#page=${el.pdfPage ?? 1}&toolbar=0&navpanes=0&view=Fit`;
         pdf.type = 'application/pdf';
         pdf.style.width = '100%';
         pdf.style.height = '100%';
@@ -806,9 +806,10 @@ function renderBody(el: SlideElement, opts: RenderOptions): HTMLElement | SVGEle
       }
       const img = document.createElement('img');
       if (opts.decodeImagesAsync) img.decoding = 'async';
-      // A PDF's first page is drawn into the picture (pdfPages.ts), at a size
-      // fit for the box: the crop window's source box when cropped.
-      if (isPdf) drawPdfPage(img, opts.resolveSrc(el.src), Math.max(el.sourceBox?.w ?? el.w, el.sourceBox?.h ?? el.h));
+      // A PDF's chosen page (the first unless `pdfPage` says) is drawn into
+      // the picture (pdfPages.ts), at a size fit for the box: the crop
+      // window's source box when cropped.
+      if (isPdf) drawPdfPage(img, opts.resolveSrc(el.src), Math.max(el.sourceBox?.w ?? el.w, el.sourceBox?.h ?? el.h), el.pdfPage ?? 1);
       else assignImageSrc(img, opts.resolveSrc(el.src), opts);
       img.alt = el.alt;
       img.draggable = false;

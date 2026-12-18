@@ -194,6 +194,10 @@ const historyHost = popoverPanelHost('history');
 new HistoryPanel(historyHost, store);
 // The deck's media library opens from Media on the Insert bar: reusing a file
 // is inserting it, so it sits with Text, Shape and Table rather than in a tab.
+// Reading a large PDF's pages for the page picker, on drop or from
+// "Change page…", shows in the status bar like any other slow operation.
+canvas.beginOperation = (message) => operationProgress.begin(message);
+inspector.beginOperation = (message) => operationProgress.begin(message);
 const mediaHost = popoverPanelHost('media');
 const mediaPanel = new MediaPanel(mediaHost, store, {
   setStatusMessage,

@@ -26,6 +26,7 @@ import { codeLines } from '@shared/codeBlocks.js';
 import { pastedTableData } from '@shared/paragraphs.js';
 import { classifyMediaName } from '@shared/media.js';
 import { addAudioClip } from '@shared/audio.js';
+import { choosePdfPlacement, pdfDisplayName } from './pdfPagePicker.js';
 import type {
   DeckHistoryDocument,
 } from '@shared/deckHistory.js';
@@ -1519,7 +1520,7 @@ async function pasteFragment(
   options: PasteOptions,
 ): Promise<PasteResult | null> {
   if (payload.kind === 'external-image') {
-    return insertClipboardMedia(store, payload.asset);
+    return await insertClipboardMedia(store, payload.asset);
   }
 
   if (payload.kind === 'external-html') {
@@ -1690,10 +1691,23 @@ export function clipboardImageName(file: { name: string; type: string }): string
   return classifyMediaName(name) === 'image' ? name : null;
 }
 
-function insertClipboardMedia(
+async function insertClipboardMedia(
   store: EditorStore,
   asset: Extract<ClipboardReadResult, { kind: 'external-image' }>['asset'],
-): { kind: 'elements'; count: number } {
+): Promise<{ kind: 'elements'; count: number } | null> {
+  // A pasted PDF (a file copied in Finder) asks which page, as a dropped
+  // one does, and the box takes that page's shape. Cancelling pastes
+  // nothing; the imported file stays among the deck's unused media.
+  const isPdf = asset.kind === 'image' && /\.pdf$/i.test(asset.src);
+  let pdfPage = 1;
+  if (isPdf && window.api.assetUrl) {
+    const placement = await choosePdfPlacement(window.api.assetUrl(asset.src), pdfDisplayName(asset.src));
+    if (placement === 'cancelled') return null;
+    if (placement) {
+      pdfPage = placement.page;
+      if (placement.size) asset = { ...asset, width: placement.size.width, height: placement.size.height };
+    }
+  }
   const id = makeId(asset.kind);
   if (asset.kind === 'audio') {
     store.commit((deck) => {
@@ -1743,8 +1757,13 @@ function insertClipboardMedia(
           end: null,
           poster: null,
         }
-      : { ...base, type: 'image', alt: 'Pasted screenshot' });
-  }, { label: asset.kind === 'video' ? 'Paste video' : 'Paste screenshot' });
+      : {
+          ...base,
+          type: 'image',
+          alt: isPdf ? pdfDisplayName(asset.src) : 'Pasted screenshot',
+          ...(pdfPage > 1 ? { pdfPage } : {}),
+        });
+  }, { label: asset.kind === 'video' ? 'Paste video' : isPdf ? 'Paste PDF' : 'Paste screenshot' });
   store.select([id]);
   return { kind: 'elements', count: 1 };
 }

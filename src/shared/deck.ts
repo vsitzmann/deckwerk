@@ -226,6 +226,11 @@ const ImageElement = BaseElement.extend({
   fit: z.enum(['contain', 'cover', 'fill']).default('contain'),
   alt: z.string().default(''),
   /**
+   * For a PDF source, which page the picture shows, counted from 1. Absent
+   * means the first page. A number past the file's last page shows the last.
+   */
+  pdfPage: z.number().int().min(1).optional(),
+  /**
    * Shape of the element box's mask. 'circle' clips the visible window to the
    * box's inscribed ellipse, so the editor squares the box when it turns the
    * mask on and hands the picture to `sourceBox` at its own aspect ratio --

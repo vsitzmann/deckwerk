@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { saveDeck } from '../src/main/deckStore.js';
+import { loadDeck, saveDeck } from '../src/main/deckStore.js';
 import { emptyDeck, parseDeck } from '../src/shared/deck.js';
 import {
   Cdp,
@@ -13,7 +13,7 @@ import {
   stopBrowser,
 } from './support/browserSession.js';
 import { isEditorTarget, launchDesktopApp, materializeDesktopApp } from './support/desktopApp.js';
-import { minimalPdf, writeMediaFixtures } from './support/mediaFixtures.js';
+import { minimalPdf, multiPagePdf, writeMediaFixtures } from './support/mediaFixtures.js';
 
 /**
  * A PDF on a slide, in the desktop app.
@@ -126,5 +126,127 @@ describe.skipIf(!electronBinary)('a PDF on a slide in the desktop app', () => {
       .map(([dictionary]) => Number(/\/Width\s+(\d+)/.exec(dictionary)?.[1]) / Number(/\/Height\s+(\d+)/.exec(dictionary)?.[1]));
     // One of them is the drawn page, in its 140x105 pt shape.
     expect(images.some((aspect) => Math.abs(aspect - 140 / 105) < 0.01), `image aspects: ${images}`).toBe(true);
+  }, 120_000);
+
+  /**
+   * The page picker, in the desktop app, from a real drag of a file. The
+   * editor's CSP allows no fetch of blob: URLs, so a picker that read the
+   * dropped file through one opened nothing there and placed page 1 without
+   * asking; the browser client, with no such rule, never showed it.
+   */
+  it('asks which page of a dropped multi-page PDF to place, and draws that page', async () => {
+    workDir = await mkdtemp(join(tmpdir(), 'deckwerk-pdf-picker-'));
+    const deckDir = join(workDir, 'deck');
+    const profileDir = join(workDir, 'electron-profile');
+    await mkdir(profileDir, { recursive: true });
+    await saveDeck(deckDir, parseDeck(emptyDeck('PDF page picker')));
+    const dropped = join(workDir, 'paper.pdf');
+    await writeFile(dropped, multiPagePdf([
+      { w: 400, h: 300, rgb: [1, 0, 0] },
+      { w: 300, h: 500, rgb: [0, 0, 1] },
+      { w: 300, h: 300, rgb: [0, 1, 0] },
+    ]));
+
+    const appDir = join(workDir, 'app');
+    await materializeDesktopApp(appDir, 'deckwerk-pdf-picker-test');
+    const app = await launchDesktopApp(appDir, [deckDir], { profileDir });
+    appProcess = app.process;
+    const target = await findTarget(app.debugPort, isEditorTarget, app.log);
+    editor = await Cdp.connect(target.webSocketDebuggerUrl!);
+    // Where to drop: the slide's centre, once the window has laid out. Measured
+    // straight after the slide appears, the slide was still moving into place
+    // and the point fell on the toolbar, which takes no drop.
+    const box = (await eventually(async () => editor!.evaluate<{ x: number; y: number } | null>(`(() => {
+      const slide = document.querySelector('#canvas .slide');
+      if (!slide) return null;
+      const b = slide.getBoundingClientRect();
+      const point = { x: Math.round(b.left + b.width / 2), y: Math.round(b.top + b.height / 2) };
+      return document.getElementById('canvas').contains(document.elementFromPoint(point.x, point.y)) ? point : null;
+    })()`), 'the slide never settled on the canvas', (point) => point !== null))!;
+    const data = { items: [], files: [dropped], dragOperationsMask: 1 };
+    // Drop only once the editor has taken the drag (its dragover marks the
+    // canvas), so the drop is not discarded.
+    await editor.call('Input.dispatchDragEvent', { type: 'dragEnter', ...box, data });
+    await eventually(async () => {
+      await editor!.call('Input.dispatchDragEvent', { type: 'dragOver', ...box, data });
+      return editor!.evaluate<boolean>(`document.getElementById('canvas').classList.contains('drop-active')`);
+    }, 'the editor never took the drag', (active) => active);
+    await editor.call('Input.dispatchDragEvent', { type: 'drop', ...box, data });
+
+    await eventually(async () => editor!.evaluate<{ thumbs: number; picker: boolean; failed: number; elements: number }>(`({
+      thumbs: document.querySelectorAll('.pdf-page-picker .pdf-page-thumb img').length,
+      picker: Boolean(document.querySelector('.pdf-page-picker')),
+      failed: document.querySelectorAll('.pdf-page-picker .pdf-page-thumb.failed').length,
+      elements: document.querySelectorAll('#canvas [data-element-id]').length,
+    })`), 'the page picker did not show the pages', (state) => state.thumbs === 3, 20_000);
+    await editor.evaluate(`(() => {
+      document.querySelector('.pdf-page-picker .pdf-page-tile[data-page="2"]').click();
+      document.querySelector('.pdf-page-picker .workflow-actions button.primary').click();
+    })()`);
+
+    // The desktop editor keeps no store on window: read what it saved.
+    const [placed] = (await eventually(
+      async () => (await loadDeck(deckDir)).slides[0].elements.flatMap((el) => (el.type === 'image'
+        ? [{ id: el.id, src: el.src, w: el.w, h: el.h, pdfPage: el.pdfPage }] : [])),
+      'the chosen page never landed as an imported asset',
+      (els) => els.length === 1 && els[0].src.startsWith('assets/'),
+      30_000,
+    ))!;
+    expect(placed.pdfPage).toBe(2);
+    expect(placed.h / placed.w).toBeCloseTo(500 / 300, 1);
+
+    const centre = await eventually(async () => editor!.evaluate<number[] | null>(`(() => {
+      const img = document.querySelector('#canvas [data-element-id="${placed.id}"] img[data-pdf-page="2"]');
+      if (!img || !img.src.startsWith('blob:') || !img.complete || !img.naturalWidth) return null;
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const context = canvas.getContext('2d');
+      context.drawImage(img, 0, 0);
+      return [...context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data];
+    })()`), 'page 2 was not drawn on the canvas', (pixel) => pixel !== null, 20_000);
+    expect(centre!.slice(0, 3)).toEqual([0, 0, 255]);
+
+    // Later: the inspector says which page, and "Change page…" picks another.
+    // The dropped picture is still selected.
+    const label = await eventually(async () => editor!.evaluate<string | null>(
+      `document.querySelector('.pdf-page-options .pdf-page-label')?.textContent ?? null`),
+    'the inspector did not show the PDF page', (text) => text === 'Page 2 of 3', 20_000);
+    expect(label).toBe('Page 2 of 3');
+    await editor.evaluate(`[...document.querySelectorAll('.pdf-page-options button')]
+      .find((b) => b.textContent === 'Change page…').click()`);
+    await eventually(async () => editor!.evaluate<string | null>(`
+      document.querySelector('.pdf-page-picker .pdf-page-tile.selected')?.dataset.page ?? null`),
+    'the picker did not open on the current page', (page) => page === '2', 20_000);
+    expect(await editor.evaluate<string>(
+      `document.querySelector('.pdf-page-picker .workflow-actions button.primary').textContent`)).toBe('Show page 2');
+    await editor.evaluate(`(() => {
+      document.querySelector('.pdf-page-picker .pdf-page-tile[data-page="3"]').click();
+      document.querySelector('.pdf-page-picker .workflow-actions button.primary').click();
+    })()`);
+
+    const [changed] = (await eventually(
+      async () => (await loadDeck(deckDir)).slides[0].elements.flatMap((el) => (el.type === 'image'
+        ? [{ id: el.id, x: el.x, y: el.y, w: el.w, h: el.h, pdfPage: el.pdfPage }] : [])),
+      'the new page was not saved',
+      (els) => els.length === 1 && els[0].pdfPage === 3,
+      20_000,
+    ))!;
+    // Same box: the PDF stays where it was, at the same size.
+    expect({ w: changed.w, h: changed.h }).toEqual({ w: placed.w, h: placed.h });
+    const green = await eventually(async () => editor!.evaluate<number[] | null>(`(() => {
+      const img = document.querySelector('#canvas [data-element-id="${placed.id}"] img[data-pdf-page="3"]');
+      if (!img || !img.src.startsWith('blob:') || !img.complete || !img.naturalWidth) return null;
+      const canvas = document.createElement('canvas');
+      canvas.width = img.naturalWidth;
+      canvas.height = img.naturalHeight;
+      const context = canvas.getContext('2d');
+      context.drawImage(img, 0, 0);
+      return [...context.getImageData(canvas.width >> 1, canvas.height >> 1, 1, 1).data];
+    })()`), 'page 3 was not drawn on the canvas', (pixel) => pixel !== null, 20_000);
+    expect(green!.slice(0, 3)).toEqual([0, 255, 0]);
+    await eventually(async () => editor!.evaluate<string | null>(
+      `document.querySelector('.pdf-page-options .pdf-page-label')?.textContent ?? null`),
+    'the inspector did not follow the new page', (text) => text === 'Page 3 of 3');
   }, 120_000);
 });

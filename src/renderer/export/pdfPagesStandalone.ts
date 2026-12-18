@@ -15,3 +15,7 @@ export function drawPdfPage(): void {
 export function whenPdfPageDrawn(): Promise<void> {
   return Promise.resolve();
 }
+
+export function openLocalPdf(): Promise<null> {
+  return Promise.resolve(null);
+}

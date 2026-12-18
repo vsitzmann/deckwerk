@@ -112,6 +112,7 @@ const ELEMENT_PROPERTIES: Record<SlideElement['type'], PropertyDoc[]> = {
     { path: 'src', type: 'deck-relative asset path', description: 'Image asset path. Import assets before setting it.', example: 'assets/figure.png' },
     { path: 'fit', type: 'enum', values: ['contain', 'cover', 'fill'], description: 'How media fits its box.', example: 'cover' },
     { path: 'alt', type: 'string', description: 'Accessible image description.', example: 'Robot reaching for an object' },
+    { path: 'pdfPage', type: 'integer >= 1', description: 'For a PDF source, the page the picture shows.', example: 3, unset: 'Unset to show the first page.' },
     { path: 'maskShape', type: 'enum', values: ['rect', 'circle'], description: 'Rectangular or circular visible mask.', example: 'circle', unset: 'Unset for the default rectangular mask.' },
     { path: 'sourceBox', type: '{x,y,w,h}|null', description: 'Position and size of the full image behind the visible box.', example: { x: -40, y: 0, w: 900, h: 600 } },
     { path: 'effects', type: 'effect[]', description: 'Ordered blur, posterize, grayscale, or Gaussian noise effects.', example: [{ type: 'grayscale', amount: 1 }] },
