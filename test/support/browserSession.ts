@@ -925,7 +925,6 @@ export async function launchBrowser(
 ): Promise<RunningBrowser> {
   const child = spawn(electronBinary, [
     join(process.cwd(), 'scripts/eval-browser.cjs'),
-    url,
     // Chromium picks the port; see `reportedPorts`.
     '0',
     profileDir,
@@ -933,7 +932,9 @@ export async function launchBrowser(
   ], {
     cwd: process.cwd(),
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: electronChildEnv(),
+    // Not an argument: on Windows Electron refuses to start when anything
+    // follows a URL on its command line (see scripts/eval-browser.cjs).
+    env: { ...electronChildEnv(), DECKWERK_EVAL_URL: url },
   });
   const log = collectProcessOutput(child);
   return { process: child, log, ...await reportedPorts(child, electronArgs, log) };
