@@ -162,7 +162,8 @@ type OpName =
   | 'rail hop' | 'slide section round-trip' | 'undo' | 'redo' | 'undo round-trip' | 'delete selection'
   | 'cmd+a' | 'click with stray hover' | 'rail multi-delete' | 'stack key' | 'spelling fix'
   | 'size from sidebar' | 'flip from sidebar' | 'viewport gesture' | 'pen abandoned' | 'pen line undone'
-  | 'present in editor' | 'present in window' | 'present shortcut' | 'video badge preference' | 'style round-trip' | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'sound shown as icon and undone';
+  | 'present in editor' | 'present in window' | 'present shortcut' | 'video badge preference' | 'style round-trip' | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'sound shown as icon and undone'
+  | 'slide size round-trip';
 
 /** A real mp3, pasted as a file copied in the file manager would be. */
 const TONE_BASE64 = readFileSync(join(process.cwd(), 'test', 'fixtures', 'media', 'tone.mp3')).toString('base64');
@@ -188,6 +189,9 @@ describe.skipIf(!electronBinary)('cross-context fuzz over three elements and two
     await performOp('present shortcut', random(902026), await session.state(), () => {});
     await performOp('video badge preference', random(902026), await session.state(), () => {});
     await performOp('style round-trip', random(902026), await session.state(), () => {});
+    await performOp('slide size round-trip', random(902026), await session.state(), (oracle, detail) => {
+      throw new Error(`[${oracle}] ${detail}`);
+    });
     expect(await session.problems()).toEqual([]);
   });
 
@@ -473,6 +477,7 @@ function chooseOp(next: () => number, pre: CrossState): OpName {
     add('line bent and undone', 1);
     if (targets.length >= 2) add('build multi-delete', 1);
     add('sound shown as icon and undone', 1);
+    add('slide size round-trip', 1);
   }
   return pick(next, ops);
 }
@@ -499,6 +504,52 @@ async function performOp(
       await session.chord('√', 'KeyV', 86, MOD | 1);
       if (await session.deckSnapshot() !== before) await session.chord('z', 'KeyZ', 90, MOD);
       expect(await session.deckSnapshot()).toBe(before);
+      return 'same';
+    }
+    case 'slide size round-trip': {
+      // Design → Slide size, picked by keyboard type-ahead: the canvas takes
+      // the new shape and no object on any slide moves; undoing every change
+      // the walk made returns the deck exactly. Then back to Props, where the
+      // other sidebar ops expect to find their fields.
+      const menu = '#themePanel [data-control="slide-size"]';
+      const slides = () => session.cdp.evaluate<string>('JSON.stringify(window.store.get().deck.slides)');
+      const sized = () => session.cdp.evaluate<string>(`(() => {
+        const { canvas, layoutMasters, slides } = window.store.get().deck;
+        return JSON.stringify({ canvas, layoutMasters, slides });
+      })()`);
+      const canvasOf = () => session.cdp.evaluate<string>('JSON.stringify(window.store.get().deck.canvas)');
+      const before = await sized();
+      const canvasBefore = await canvasOf();
+      const slidesBefore = await slides();
+      await session.cdp.click('#side-tabs button[data-panel="themePanel"]', 'Design tab');
+      const start = await eventually(
+        () => session.cdp.evaluate<string>(`document.querySelector(${JSON.stringify(menu)})?.value ?? ''`),
+        'the Design tab did not show the slide size',
+        (value) => value !== '',
+      );
+      const walk = await session.cdp.chooseByKeys(menu, pick(next, ['standard-4-3', 'wide-16-10', 'a4-portrait']), 'Slide size menu');
+      const changes = walk.filter((value, index) => value !== (index === 0 ? start : walk[index - 1])).length;
+      const canvas = await canvasOf();
+      if (changes > 0 && canvas === canvasBefore) {
+        flag('routing', `choosing ${walk.join(' → ')} in the Slide size menu left the canvas at ${canvas}`);
+      }
+      if (await slides() !== slidesBefore) {
+        flag('census', `changing the slide size to ${canvas} changed a slide; diff: ${firstDiff(slidesBefore, await slides())}`);
+      }
+      await session.cdp.click('#side-tabs button[data-panel="inspector"]', 'Props tab');
+      for (let undo = 0; undo < changes; undo++) {
+        await session.chord('z', 'KeyZ', 90, MOD);
+        await wait(150);
+      }
+      let after = await sized();
+      for (let poll = 0; poll < 10 && after !== before; poll++) {
+        await wait(200);
+        after = await sized();
+      }
+      if (after !== before) {
+        flag('undoRoundTrip', `undoing ${changes} slide size change(s) did not restore the deck;`
+          + ` diff: ${firstDiff(before, after)}`);
+      }
       return 'same';
     }
     case 'video badge preference': {
@@ -964,6 +1015,10 @@ async function performOp(
       // build that plays it; Props → Audio → Show → Icon (a real click)
       // reshapes it; two undos take back the look and then the paste.
       const before = await session.deckSnapshot();
+      // Redo earlier in the walk can have put a sound back already: look for
+      // the one this paste makes, not the first sound on the slide.
+      const soundsBefore = await session.cdp.evaluate<string[]>(
+        'window.store.slide.elements.filter((e) => e.type === "audio").map((e) => e.id)');
       await session.clickEmpty();
       await session.cdp.evaluate(`(() => {
         const bytes = Uint8Array.from(atob(${JSON.stringify(TONE_BASE64)}), (c) => c.charCodeAt(0));
@@ -974,7 +1029,8 @@ async function performOp(
       })()`);
       const soundOf = () => session.cdp.evaluate<{ id: string; display: string; w: number; build: boolean } | null>(`(() => {
         const slide = window.store.slide;
-        const el = slide.elements.find((e) => e.type === 'audio' && !e.src.startsWith('pending:'));
+        const earlier = ${JSON.stringify(soundsBefore)};
+        const el = slide.elements.find((e) => e.type === 'audio' && !e.src.startsWith('pending:') && !earlier.includes(e.id));
         return el ? {
           id: el.id, display: el.display, w: el.w,
           build: slide.timeline.some((t) => t.action.target === el.id && t.action.type === 'play' && t.trigger.on === 'click'),
@@ -989,10 +1045,29 @@ async function performOp(
         flag('census', 'pasting a sound file put no sound on the slide');
         return 'resync';
       }
+      // Redo can bring the pasted sound back later in the walk: it is known.
+      // Census ids are "slide:element".
+      for (const id of await session.allElementIds()) producedIds.add(id);
       if (!sound.build) flag('census', 'a pasted sound came without the click build that plays it');
       const selected = (await session.state()).selection;
       if (selected.join('|') !== sound.id) flag('routing', `a pasted sound left the selection [${selected.join(', ')}]`);
       await session.cdp.click('#side-tabs button[data-panel="inspector"]', 'Props tab');
+      // The paste finishes in steps (the file lands, then the sound is
+      // measured), each one redrawing Props. A click whose press and release
+      // straddle a redraw is lost, so wait for the deck to go quiet first.
+      await session.cdp.evaluate(`new Promise((resolve) => {
+        let last = window.store.get().deck;
+        let quiet = 0;
+        const started = Date.now();
+        const tick = () => {
+          const now = window.store.get().deck;
+          quiet = now === last ? quiet + 1 : 0;
+          last = now;
+          if (quiet >= 4 || Date.now() - started > 3000) resolve(true);
+          else setTimeout(tick, 75);
+        };
+        tick();
+      })`);
       await session.cdp.click('.audio-display-options .segment-button[data-value="icon"]', 'Show: Icon');
       await wait(150);
       const icon = await soundOf();
