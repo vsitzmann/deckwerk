@@ -51,6 +51,8 @@ export const IPC = {
   presentCursor: 'present:cursor',
   presentCommand: 'present:command',
   presentState: 'present:state',
+  /** Audience → Speaker View: where the current slide's videos are (PresentationVideos). */
+  presentVideos: 'present:videos',
   presentNotesEdit: 'present:notesEdit',
   /** The show ended; carries the slide index it was on, for the editor to land on. */
   presentEnded: 'present:ended',
@@ -258,6 +260,8 @@ export type PresentationCommand =
   | { type: 'goTo'; slide: number }
   /** The presenter's video speed for the current slide (`>` / `<` / `=`). */
   | { type: 'videoRate'; change: 'faster' | 'slower' | 'normal' }
+  /** Play or pause a video on the current slide, with its sync group (a click on it in Speaker View). */
+  | { type: 'toggleVideo'; element: string }
   /**
    * The presenter's laser pointer, as fractions of the slide's width and
    * height (0–1 from its top-left corner); `null` takes it off the slide.
@@ -279,6 +283,29 @@ export interface PresentationState {
   range?: { start: number; end: number };
   /** The audience screen is blanked (B). Carried across Switch displays. */
   blanked?: boolean;
+}
+
+/**
+ * The videos on the audience's current slide, so Speaker View can play the
+ * same clips in step. Sent when one starts, stops, seeks or changes speed,
+ * and once a second besides, which is what keeps the copy from drifting.
+ * Separate from PresentationState: that one rebuilds Speaker View's previews.
+ */
+export interface PresentationVideos {
+  /** The slide index the report is for; Speaker View ignores one for another slide. */
+  slide: number;
+  /** `Date.now()` when it was taken: a playing clip has moved on by the time it lands. */
+  at: number;
+  videos: PresentationVideo[];
+}
+
+export interface PresentationVideo {
+  /** The video element's id. */
+  id: string;
+  /** Seconds into the file. */
+  time: number;
+  paused: boolean;
+  rate: number;
 }
 
 export interface DisplayInfo {

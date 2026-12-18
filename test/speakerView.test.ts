@@ -685,6 +685,173 @@ describe('speaker view', () => {
     view.destroy();
   });
 
+  describe('live video', () => {
+    // jsdom has no media stack: a clip is paused until played, and says so with its events.
+    const paused = new WeakMap<HTMLMediaElement, boolean>();
+    const originals = {
+      play: HTMLMediaElement.prototype.play,
+      pause: HTMLMediaElement.prototype.pause,
+      paused: Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'paused'),
+    };
+    beforeEach(() => {
+      Object.defineProperty(HTMLMediaElement.prototype, 'paused', {
+        configurable: true,
+        get(this: HTMLMediaElement) { return paused.get(this) ?? true; },
+      });
+      HTMLMediaElement.prototype.play = function (this: HTMLMediaElement) {
+        paused.set(this, false);
+        this.dispatchEvent(new Event('play'));
+        return Promise.resolve();
+      };
+      HTMLMediaElement.prototype.pause = function (this: HTMLMediaElement) {
+        paused.set(this, true);
+        this.dispatchEvent(new Event('pause'));
+      };
+    });
+    afterEach(() => {
+      HTMLMediaElement.prototype.play = originals.play;
+      HTMLMediaElement.prototype.pause = originals.pause;
+      if (originals.paused) Object.defineProperty(HTMLMediaElement.prototype, 'paused', originals.paused);
+    });
+
+    function clip(id: string, extra: Record<string, unknown> = {}): Deck['slides'][number]['elements'][number] {
+      return {
+        id, type: 'video', src: `assets/${id}.mp4`, fit: 'contain',
+        x: 0, y: 0, w: 640, h: 360, rot: 0, z: 2, opacity: 1, class: [], style: {},
+        autoplay: true, loop: true, muted: false, controls: true,
+        start: 2, end: 12, poster: null, sourceBox: null,
+        ...extra,
+      } as Deck['slides'][number]['elements'][number];
+    }
+
+    /** A clip on the first two slides, and a build on the first. */
+    function clipDeck(): Deck {
+      const deck = deckOf(['Clip', 'Next clip', 'Plain']);
+      deck.slides[0].elements.push(clip('clip'));
+      deck.slides[0].timeline = [{
+        id: 'build', trigger: { on: 'click', ref: null, delay: 0 },
+        action: { type: 'appear', target: 't1', value: null },
+      }] as Deck['slides'][number]['timeline'];
+      deck.slides[1].elements.push(clip('later'));
+      return deck;
+    }
+
+    const currentClip = () => host.querySelector<HTMLVideoElement>('.speaker-current video')!;
+    const ready = (video: HTMLVideoElement): void => {
+      Object.defineProperty(video, 'readyState', { value: HTMLMediaElement.HAVE_ENOUGH_DATA, configurable: true });
+    };
+
+    it('plays the current slide\'s clips, silent and without their own controls; the next slide\'s stay stills', () => {
+      const view = open();
+      view.setDeck(clipDeck());
+      view.setState(state({ cursor: { slide: 0, step: 0 }, steps: 2 }));
+
+      const video = currentClip();
+      expect(video.dataset.speakerLive).toBe('true');
+      expect(video.getAttribute('src')).toBe('assets/clip.mp4');
+      expect(video.muted).toBe(true);
+      expect(video.controls).toBe(false);
+      expect(host.querySelector<HTMLVideoElement>('.speaker-next video')!.dataset.speakerLive).toBeUndefined();
+      // How far along it is, over the trim window: 2 s to 12 s.
+      expect(host.querySelector('.speaker-current .speaker-video-time')!.textContent).toBe('0:00 / 0:10');
+      view.destroy();
+    });
+
+    it('follows the audience\'s clip: where it is, how fast, and whether it plays', () => {
+      let clock = 10_000;
+      const view = open({ now: () => clock });
+      view.setDeck(clipDeck());
+      view.setState(state({ cursor: { slide: 0, step: 0 }, steps: 2 }));
+      const video = currentClip();
+      ready(video);
+
+      // Reported a second ago at 5 s, playing at double speed: it is at 7 s by now.
+      view.setVideos({ slide: 0, at: 9_000, videos: [{ id: 'clip', time: 5, paused: false, rate: 2 }] });
+      expect(video.paused).toBe(false);
+      expect(video.playbackRate).toBe(2);
+      expect(video.currentTime).toBeCloseTo(7);
+
+      // Within the drift allowed a playing copy, it is left to run.
+      clock = 10_500;
+      view.setVideos({ slide: 0, at: 10_500, videos: [{ id: 'clip', time: 7.1, paused: false, rate: 2 }] });
+      expect(video.currentTime).toBeCloseTo(7);
+
+      view.setVideos({ slide: 0, at: 10_500, videos: [{ id: 'clip', time: 8, paused: true, rate: 2 }] });
+      expect(video.paused).toBe(true);
+      expect(video.currentTime).toBeCloseTo(8);
+      expect(host.querySelector('.speaker-current [data-speaker-clip]')!.hasAttribute('data-speaker-paused')).toBe(true);
+
+      // A report for another slide does not steer this one's clips.
+      video.play();
+      view.setVideos({ slide: 1, at: 10_500, videos: [{ id: 'clip', time: 1, paused: false, rate: 1 }] });
+      expect(video.paused).toBe(true);
+      expect(video.currentTime).toBeCloseTo(8);
+      view.destroy();
+    });
+
+    it('a click on a clip, or on a caption over it, plays or pauses it for the audience', () => {
+      const view = open();
+      view.setDeck(clipDeck());
+      view.setState(state({ cursor: { slide: 0, step: 1 }, steps: 2 }));
+      const node = currentClip().closest<HTMLElement>('[data-element-id]')!;
+      node.getBoundingClientRect = () => ({ left: 100, top: 100, right: 400, bottom: 300 }) as DOMRect;
+      const title = host.querySelector<HTMLElement>('.speaker-current [data-element-id="t1"]')!;
+      const clickTitle = (x: number, y: number) => title.dispatchEvent(new MouseEvent('click', {
+        bubbles: true, clientX: x, clientY: y,
+      }));
+
+      currentClip().click();
+      clickTitle(200, 200);
+      expect(commands).toEqual([
+        { type: 'toggleVideo', element: 'clip' },
+        { type: 'toggleVideo', element: 'clip' },
+      ]);
+      // Off the clip, a click on the slide is no command at all.
+      clickTitle(50, 50);
+      expect(commands).toHaveLength(2);
+      view.destroy();
+    });
+
+    it('a build on the slide shown keeps its clip playing rather than loading it again', () => {
+      const view = open();
+      view.setDeck(clipDeck());
+      view.setState(state({ cursor: { slide: 0, step: 0 }, steps: 2 }));
+      const video = currentClip();
+      const title = () => host.querySelector<HTMLElement>('.speaker-current [data-element-id="t1"]')!;
+      expect(title().style.visibility).toBe('hidden');
+
+      view.setState(state({ cursor: { slide: 0, step: 1 }, steps: 2 }));
+      expect(currentClip()).toBe(video);
+      expect(title().style.visibility).toBe('visible');
+
+      // Leaving the slide lets the clip go, decoder and all.
+      view.setState(state({ cursor: { slide: 2, step: 0 } }));
+      expect(video.isConnected).toBe(false);
+      expect(video.getAttribute('src')).toBeNull();
+      view.destroy();
+    });
+
+    it('lets go of its live clips when it is destroyed', () => {
+      const view = open();
+      view.setDeck(clipDeck());
+      view.setState(state({ cursor: { slide: 0, step: 0 }, steps: 2 }));
+      const video = currentClip();
+      view.destroy();
+      expect(video.getAttribute('src')).toBeNull();
+    });
+
+    it('a view that must not load clips keeps every preview a still and offers no click', () => {
+      const view = open({ liveVideo: false });
+      view.setDeck(clipDeck());
+      view.setState(state({ cursor: { slide: 0, step: 0 }, steps: 2 }));
+      expect(currentClip().dataset.speakerLive).toBeUndefined();
+      expect(host.querySelector('.speaker-video-transport')).toBeNull();
+      currentClip().click();
+      expect(commands).toEqual([]);
+      view.destroy();
+    });
+  });
+
   it('stops its clock and clears the host when destroyed', () => {
     vi.useFakeTimers();
     try {
@@ -758,6 +925,7 @@ describe('desktop Speaker View window', () => {
       getDeck: async () => ({ deck }),
       onDeckState: (fn: (session: { deck: Deck }) => void) => { deckListener = fn; },
       onPresentState: (fn: (state: PresentationState) => void) => { stateListener = fn; },
+      onPresentVideos: vi.fn(),
       sendPresentCommand: (command: PresentationCommand) => sent.push(command),
       editPresentNotes: vi.fn(),
     });

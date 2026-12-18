@@ -36,6 +36,7 @@ import type {
   OperationProgress,
   PresentationCommand,
   PresentationState,
+  PresentationVideos,
   PdfExportRequest,
   WebExportRequest,
   PresentOptions,
@@ -1389,6 +1390,12 @@ function registerHandlers(): void {
     if (!state) return;
     state.presentationState = presentation;
     state.presenter?.webContents.send(IPC.presentState, presentation);
+  });
+  ipcMain.on(IPC.presentVideos, (event, videos: PresentationVideos) => {
+    const state = ownerOf(event.sender);
+    // Only the audience plays the show; a report from anywhere else is stale.
+    if (!state || event.sender !== state.present?.webContents) return;
+    state.presenter?.webContents.send(IPC.presentVideos, videos);
   });
   ipcMain.on(IPC.presentNotesEdit, (event, edit: { slideId: string; notes: string }) => {
     const state = ownerOf(event.sender);
