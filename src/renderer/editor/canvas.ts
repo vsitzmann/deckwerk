@@ -7,6 +7,8 @@ import { lineSpacingValue } from '@shared/lineHeight.js';
 import { canHoldText, shapeToTextBox } from '@shared/shapeText.js';
 import { flipped, moveCorner, polygonPoints } from '@shared/polygonShape.js';
 import { flipsOf } from '@shared/flip.js';
+import { paintedMediaBox } from '@shared/mediaMask.js';
+import { mediaNaturalSize } from './mediaNatural.js';
 import {
   bendSegment,
   constrainAngle,
@@ -3248,7 +3250,7 @@ export class EditorCanvas {
           this.maskOrigin = el.sourceBox
             ? { ...el.sourceBox }
             : this.maskingId === el.id
-              ? { x: 0, y: 0, w: el.w, h: el.h }
+              ? cropStart(el)
               : null;
         }
         const origins = new Map<string, ResizeOrigin>();
@@ -3295,11 +3297,11 @@ export class EditorCanvas {
         masked && (masked.type === 'image' || masked.type === 'video') &&
         mediaMaskContainsPoint(masked, point)
       ) {
-        // Uncropped media pans from the implicit full-box crop, so the whole
+        // Uncropped media pans from where it is painted now, so the whole
         // gesture is one undoable step that restores `sourceBox: null`.
         this.maskOrigin = masked.sourceBox
           ? { ...masked.sourceBox }
-          : { x: 0, y: 0, w: masked.w, h: masked.h };
+          : cropStart(masked);
         this.store.beginTransaction(`Move ${masked.type} in mask`);
         this.drag = {
           kind: 'mask-pan',
@@ -8822,6 +8824,27 @@ export class EditorCanvas {
       }
     });
   }
+}
+
+/**
+ * The crop an uncropped picture starts from: the rect it is painted in now.
+ *
+ * Once cropped, a picture is drawn stretched to its `sourceBox` (`fill`), so
+ * starting from the whole element box only works when the picture fills that
+ * box exactly. A `contain` picture in a box of another shape (a portrait photo
+ * in a landscape box, as EXIF-rotated phone photos used to get), or a `cover`
+ * one, would be squashed the moment cropping began. `paintedMediaBox` places
+ * it as `object-fit` and `object-position` do, from the size the browser
+ * decoded it at; with that size unknown it falls back to the element box.
+ */
+function cropStart(el: Extract<SlideElement, { type: 'image' | 'video' }>): Rect {
+  const painted = paintedMediaBox(el, mediaNaturalSize(el.id));
+  return {
+    x: Math.round(painted.x),
+    y: Math.round(painted.y),
+    w: Math.max(1, Math.round(painted.w)),
+    h: Math.max(1, Math.round(painted.h)),
+  };
 }
 
 /**
