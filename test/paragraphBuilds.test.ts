@@ -55,10 +55,23 @@ describe('paragraph segmentation', () => {
     expect(countParagraphs('just inline text')).toBe(1);
   });
 
-  it('skips empty lines and counts nested lists inside their item', () => {
+  it('skips empty lines', () => {
     expect(countParagraphs('<p>a</p><div><br></div><p>b</p>')).toBe(2);
-    expect(countParagraphs('<ul><li>a<ul><li>a1</li></ul></li><li>b</li></ul>')).toBe(2);
     expect(countParagraphs('')).toBe(1);
+  });
+
+  it('counts sub-bullets as paragraphs of their own, at every level', () => {
+    expect(paragraphTexts(
+      '<ul><li>a<ul><li>a1<ol><li>a1i</li></ol></li><li>a2</li></ul></li><li>b</li></ul><p>c</p>',
+    )).toEqual(['a', 'a1', 'a1i', 'a2', 'b', 'c']);
+    // The sibling shape Chromium's indent writes while editing.
+    expect(paragraphTexts('<ul><li>a</li><ul><li>b</li></ul><li>c</li></ul>')).toEqual(['a', 'b', 'c']);
+  });
+
+  it('does not count an item that only holds an indented list, or an empty sub-bullet', () => {
+    expect(paragraphTexts(
+      '<ul><li data-list-holder=""><ul><li>a</li><li><br></li></ul></li><li>b</li></ul>',
+    )).toEqual(['a', 'b']);
   });
 
   it('extracts snippets in document order', () => {
@@ -225,6 +238,39 @@ describe('by-paragraph state', () => {
   });
 });
 
+describe('by-paragraph reveal of sub-bullets', () => {
+  const shownAt = (html: string, step: number): string[] => {
+    const stage = document.createElement('div');
+    stage.innerHTML =
+      `<div data-element-id="txt"><div class="text-body"><div class="text-content">${html}</div></div></div>`;
+    document.body.replaceChildren(stage);
+    const slide = slideWith(html, [byParagraph()]);
+    // Forwards then back, as a presenter would: nothing may be left over.
+    applyParagraphVisibility(stage, resolveState(slide, 99));
+    applyParagraphVisibility(stage, resolveState(slide, step));
+    return [...stage.querySelectorAll<HTMLElement>('li')]
+      .filter((li) => getComputedStyle(li).visibility !== 'hidden')
+      .map((li) => li.id);
+  };
+
+  it('takes one click per item, the parent before its sub-bullets', () => {
+    const html = '<ul><li id="a">a<ul><li id="a1">a1</li><li id="a2">a2</li></ul></li><li id="b">b</li></ul>';
+    expect(stepCount(slideWith(html, [byParagraph()]))).toBe(5);
+    expect(shownAt(html, 0)).toEqual([]);
+    expect(shownAt(html, 1)).toEqual(['a']);
+    expect(shownAt(html, 2)).toEqual(['a', 'a1']);
+    expect(shownAt(html, 3)).toEqual(['a', 'a1', 'a2']);
+    expect(shownAt(html, 4)).toEqual(['a', 'a1', 'a2', 'b']);
+  });
+
+  it('shows an item without a line of its own together with its first sub-bullet', () => {
+    const html = '<ul><li id="a">a</li><li id="h"><ul><li id="h1">h1</li><li id="h2">h2</li></ul></li></ul>';
+    expect(shownAt(html, 1)).toEqual(['a']);
+    expect(shownAt(html, 2)).toEqual(['a', 'h', 'h1']);
+    expect(shownAt(html, 3)).toEqual(['a', 'h', 'h1', 'h2']);
+  });
+});
+
 describe('Build panel by-paragraph card', () => {
   beforeEach(() => document.body.replaceChildren());
 
@@ -304,6 +350,11 @@ describe('bullet list conversion', () => {
 
   it('bare single-line text becomes a single bullet', () => {
     expect(paragraphsToList('Summary')).toBe('<ul><li>Summary</li></ul>');
+  });
+
+  it('keeps the sub-list of a list among the paragraphs in its item, once', () => {
+    expect(paragraphsToList('<p>x</p><ul><li>a<ul><li>a1</li></ul></li></ul>'))
+      .toBe('<ul><li>x</li><li>a<ul><li>a1</li></ul></li></ul>');
   });
 
   it('drops the newline a code block ends with, keeping the breaks between its lines', () => {
