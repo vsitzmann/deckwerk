@@ -569,6 +569,7 @@ function buildToolbar(): void {
   const importEntries = [
     { label: 'Keynote…', action: () => void importKeynotePresentation() },
     { label: 'PowerPoint…', action: () => void importPowerPointPresentation() },
+    { label: 'DeckWerk Web Export…', action: () => void importWebExportPresentation() },
   ];
   // A server deck is already where an upload would put it.
   const uploadEntry = {
@@ -1421,6 +1422,10 @@ function importKeynotePresentation(): Promise<void> {
 
 function importPowerPointPresentation(): Promise<void> {
   return importPresentation('PowerPoint', (operationId) => window.api.importPowerPoint(operationId));
+}
+
+function importWebExportPresentation(): Promise<void> {
+  return importPresentation('web export', (operationId) => window.api.importWebExport(operationId));
 }
 
 async function importPresentation(

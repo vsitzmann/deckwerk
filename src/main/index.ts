@@ -73,6 +73,7 @@ import { POSTER_HOST, posterFor, printStillFor } from './posterCache.js';
 import { showOpenDialog, showSaveDialog } from './dialogs.js';
 import { importKeynote } from './keynoteImport.js';
 import { importPowerPoint } from './pptxImport.js';
+import { deckNameForWebExport, importWebExport, isWebExportFolder } from './webExportImport.js';
 import { loadDeckHistory, saveDeckHistory } from './deckHistoryStore.js';
 import { serializeSpeakerNotes, SPEAKER_NOTES_FILE } from '@shared/speakerNotes.js';
 import { originalDownloadName } from '@shared/media.js';
@@ -892,6 +893,17 @@ function registerHandlers(): void {
     });
     if (res.canceled || res.filePaths.length === 0) return null;
     const dir = res.filePaths[0];
+    // A web export has no deck.json, but carries its whole deck in index.html:
+    // ask where to save it as an editable presentation rather than failing.
+    if (isWebExportFolder(dir)) {
+      const imported = await convertAndOpen(event, operationId, dir, {
+        title: 'This folder is a web export: save it as an editable presentation',
+        // Beside the export, named after it: `~/Downloads/talk-web` → `~/Downloads/talk`.
+        defaultPath: join(dirname(dir), deckNameForWebExport(dir)),
+        run: importWebExport,
+      });
+      return imported && !imported.openedInNewWindow ? { dir: imported.dir, deck: imported.deck } : null;
+    }
     reportOperation(event, operationId, `Reading ${basename(dir)}/deck.json`);
     const deck = await loadDeck(dir);
     reportOperation(event, operationId, 'Preparing deck files', 0.4);
@@ -1428,9 +1440,10 @@ function registerHandlers(): void {
   });
 
   /**
-   * Pick a presentation file, pick where the converted deck goes, run the
-   * matching importer sidecar, then open the result. Keynote and PowerPoint
-   * differ only in the file filter, the dialog wording and the sidecar.
+   * Pick a presentation file (or, for a web export, its folder), pick where
+   * the converted deck goes, run the matching importer, then open the result.
+   * Keynote, PowerPoint and web exports differ only in what is picked, the
+   * dialog wording and the importer.
    */
   async function importPresentation(
     event: IpcMainInvokeEvent,
@@ -1439,20 +1452,39 @@ function registerHandlers(): void {
       name: string;
       extensions: string[];
       run: typeof importKeynote;
+      /** Pick a folder rather than a file; `extensions` is then unused. */
+      pickFolder?: boolean;
+      /** The suggested deck folder for the picked path; its own name by default. */
+      defaultName?: (sourcePath: string) => string;
     },
   ): Promise<PresentationImportResult | null> {
-    const picked = await showOpenDialog({
-      title: `Import a ${source.name} presentation`,
-      properties: ['openFile'],
-      filters: [{ extensions: source.extensions, name: source.name }],
-    });
+    const picked = await showOpenDialog(source.pickFolder
+      ? { title: `Choose a ${source.name} folder`, properties: ['openDirectory'] }
+      : {
+        title: `Import a ${source.name} presentation`,
+        properties: ['openFile'],
+        filters: [{ extensions: source.extensions, name: source.name }],
+      });
     if (picked.canceled || picked.filePaths.length === 0) return null;
     const sourcePath = picked.filePaths[0];
-
-    const target = await showSaveDialog({
+    return convertAndOpen(event, operationId, sourcePath, {
       title: 'Save the imported deck as',
+      defaultPath: source.defaultName?.(sourcePath) ?? basename(sourcePath, extname(sourcePath)),
+      run: source.run,
+    });
+  }
+
+  /** Ask where the converted deck goes, convert `sourcePath` there, open it. */
+  async function convertAndOpen(
+    event: IpcMainInvokeEvent,
+    operationId: string | undefined,
+    sourcePath: string,
+    options: { title: string; defaultPath: string; run: typeof importKeynote },
+  ): Promise<PresentationImportResult | null> {
+    const target = await showSaveDialog({
+      title: options.title,
       buttonLabel: 'Import',
-      defaultPath: basename(sourcePath, extname(sourcePath)),
+      defaultPath: options.defaultPath,
       properties: ['createDirectory'],
     });
     if (target.canceled || !target.filePath) return null;
@@ -1461,7 +1493,7 @@ function registerHandlers(): void {
     // `adopt` then reports the rest of the way. Compress the conversion into
     // the first half so the operation's completion only ever moves forward.
     const conversionShare = 0.5;
-    const result = await source.run(sourcePath, deckFolderPath(target.filePath), (message, ratio) => {
+    const result = await options.run(sourcePath, deckFolderPath(target.filePath), (message, ratio) => {
       reportOperation(event, operationId, message, ratio === null ? null : ratio * conversionShare);
     });
     reportOperation(event, operationId, 'Opening the imported presentation', conversionShare);
@@ -1484,6 +1516,18 @@ function registerHandlers(): void {
         name: 'PowerPoint',
         extensions: ['pptx', 'ppsx', 'potx'],
         run: importPowerPoint,
+      }),
+  );
+
+  ipcMain.handle(
+    IPC.webExportImport,
+    (event, operationId?: string) =>
+      importPresentation(event, operationId, {
+        name: 'DeckWerk web export',
+        extensions: [],
+        pickFolder: true,
+        run: importWebExport,
+        defaultName: (dir) => join(dirname(dir), deckNameForWebExport(dir)),
       }),
   );
 

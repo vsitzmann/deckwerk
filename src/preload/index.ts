@@ -188,6 +188,8 @@ const api = {
     ipcRenderer.invoke(IPC.keynoteImport, operationId),
   importPowerPoint: (operationId?: string): Promise<PresentationImportResult | null> =>
     ipcRenderer.invoke(IPC.pptxImport, operationId),
+  importWebExport: (operationId?: string): Promise<PresentationImportResult | null> =>
+    ipcRenderer.invoke(IPC.webExportImport, operationId),
   exportBundle: (request: WebExportRequest = {}, operationId?: string): Promise<string | null> =>
     ipcRenderer.invoke(IPC.exportBundle, request, operationId),
   exportPdf: (request: PdfExportRequest = {}, operationId?: string): Promise<string | null> =>
