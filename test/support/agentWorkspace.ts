@@ -179,13 +179,13 @@ export function agentFixtureDeck(): Deck {
         elements: [
           text('build-first', 'Appears second', { x: 120, y: 120, w: 800, h: 120 }, { z: 1 }),
           text('build-second', 'Appears first', { x: 120, y: 300, w: 800, h: 120 }, { z: 2 }),
-          text('build-list', '<ul><li>One point</li><li>Another point</li></ul>', { x: 120, y: 480, w: 800, h: 260 }, { z: 3 }),
+          text('build-list', '<ul><li>One point<ul><li>Detail</li></ul></li><li>Another point</li></ul>', { x: 120, y: 480, w: 800, h: 260 }, { z: 3 }),
           { id: 'build-video', type: 'video', x: 1000, y: 120, w: 800, h: 450, z: 4, src: 'assets/clip.mp4', autoplay: false },
         ],
         timeline: [
           { id: 't-second', trigger: { on: 'click', ref: null, delay: 0 }, action: { type: 'appear', target: 'build-second', value: null } },
           { id: 't-first', trigger: { on: 'afterPrev', ref: null, delay: 300 }, action: { type: 'appear', target: 'build-first', value: null } },
-          { id: 't-list', trigger: { on: 'click', ref: null, delay: 0 }, action: { type: 'appear', target: 'build-list', value: 'byParagraph' } },
+          { id: 't-list', trigger: { on: 'click', ref: null, delay: 0 }, action: { type: 'appear', target: 'build-list', value: 'byParagraph', revealSubBullets: true } },
           { id: 't-play', trigger: { on: 'click', ref: null, delay: 0 }, action: { type: 'play', target: 'build-video', value: null } },
           { id: 't-hide', trigger: { on: 'mediaEnd', ref: 'build-video', delay: 0 }, action: { type: 'disappear', target: 'build-first', value: null } },
         ],

@@ -40,11 +40,12 @@ function slideWith(html: string, timeline: unknown[]): Slide {
   return deck.slides[0];
 }
 
-const byParagraph = (on = 'click', delay = 0) => ({
+const byParagraph = (on = 'click', delay = 0, revealSubBullets = false) => ({
   id: 't-para',
   trigger: { on, delay },
-  action: { type: 'appear', target: 'txt', value: 'byParagraph' },
+  action: { type: 'appear', target: 'txt', value: 'byParagraph', ...(revealSubBullets && { revealSubBullets }) },
 });
+const splitBuild = () => byParagraph('click', 0, true);
 
 describe('paragraph segmentation', () => {
   it('counts return-created blocks, treating list items individually', () => {
@@ -55,10 +56,24 @@ describe('paragraph segmentation', () => {
     expect(countParagraphs('just inline text')).toBe(1);
   });
 
-  it('skips empty lines and counts nested lists inside their item', () => {
-    expect(countParagraphs('<p>a</p><div><br></div><p>b</p>')).toBe(2);
+  it('skips empty lines and keeps nested lists inside their item by default', () => {
     expect(countParagraphs('<ul><li>a<ul><li>a1</li></ul></li><li>b</li></ul>')).toBe(2);
+    expect(countParagraphs('<p>a</p><div><br></div><p>b</p>')).toBe(2);
     expect(countParagraphs('')).toBe(1);
+  });
+
+  it('counts sub-bullets as paragraphs of their own, at every level', () => {
+    expect(paragraphTexts(
+      '<ul><li>a<ul><li>a1<ol><li>a1i</li></ol></li><li>a2</li></ul></li><li>b</li></ul><p>c</p>', true,
+    )).toEqual(['a', 'a1', 'a1i', 'a2', 'b', 'c']);
+    // The sibling shape Chromium's indent writes while editing.
+    expect(paragraphTexts('<ul><li>a</li><ul><li>b</li></ul><li>c</li></ul>', true)).toEqual(['a', 'b', 'c']);
+  });
+
+  it('does not count an item that only holds an indented list, or an empty sub-bullet', () => {
+    expect(paragraphTexts(
+      '<ul><li data-list-holder=""><ul><li>a</li><li><br></li></ul></li><li>b</li></ul>', true,
+    )).toEqual(['a', 'b']);
   });
 
   it('extracts snippets in document order', () => {
@@ -197,11 +212,11 @@ describe('by-paragraph state', () => {
   it('reveals leading paragraphs step by step and clamps at the end', () => {
     const slide = slideWith(THREE_PARAS, [byParagraph()]);
     expect(resolveState(slide, 0).visible.has('txt')).toBe(false);
-    expect(resolveState(slide, 0).parts.get('txt')).toBe(0);
+    expect(resolveState(slide, 0).parts.get('txt')?.revealed).toBe(0);
     const two = resolveState(slide, 2);
     expect(two.visible.has('txt')).toBe(true);
-    expect(two.parts.get('txt')).toBe(2);
-    expect(resolveState(slide, 99).parts.get('txt')).toBe(3);
+    expect(two.parts.get('txt')?.revealed).toBe(2);
+    expect(resolveState(slide, 99).parts.get('txt')?.revealed).toBe(3);
   });
 
   it('resets the paragraph count when the element disappears', () => {
@@ -211,7 +226,7 @@ describe('by-paragraph state', () => {
     ]);
     const state = resolveState(slide, 99);
     expect(state.visible.has('txt')).toBe(false);
-    expect(state.parts.get('txt')).toBe(0);
+    expect(state.parts.get('txt')?.revealed).toBe(0);
   });
 
   it('applies per-paragraph visibility to a rendered stage', () => {
@@ -225,14 +240,76 @@ describe('by-paragraph state', () => {
   });
 });
 
+describe('by-paragraph reveal of sub-bullets', () => {
+  const shownAt = (html: string, step: number, split = true): string[] => {
+    const stage = document.createElement('div');
+    stage.innerHTML =
+      `<div data-element-id="txt"><div class="text-body"><div class="text-content">${html}</div></div></div>`;
+    document.body.replaceChildren(stage);
+    const slide = slideWith(html, [split ? splitBuild() : byParagraph()]);
+    // Forwards then back, as a presenter would: nothing may be left over.
+    applyParagraphVisibility(stage, resolveState(slide, 99));
+    applyParagraphVisibility(stage, resolveState(slide, step));
+    return [...stage.querySelectorAll<HTMLElement>('li')]
+      .filter((li) => getComputedStyle(li).visibility !== 'hidden')
+      .map((li) => li.id);
+  };
+
+  it('takes one click per item, the parent before its sub-bullets', () => {
+    const html = '<ul><li id="a">a<ul><li id="a1">a1</li><li id="a2">a2</li></ul></li><li id="b">b</li></ul>';
+    expect(stepCount(slideWith(html, [byParagraph()]))).toBe(3);
+    expect(shownAt(html, 1, false)).toEqual(['a', 'a1', 'a2']);
+    expect(stepCount(slideWith(html, [splitBuild()]))).toBe(5);
+    expect(shownAt(html, 0)).toEqual([]);
+    expect(shownAt(html, 1)).toEqual(['a']);
+    expect(shownAt(html, 2)).toEqual(['a', 'a1']);
+    expect(shownAt(html, 3)).toEqual(['a', 'a1', 'a2']);
+    expect(shownAt(html, 4)).toEqual(['a', 'a1', 'a2', 'b']);
+  });
+
+  it('preserves the trigger and delay and only extends an automatic cascade on opt-in', () => {
+    const html = '<ul><li>A<ul><li>One</li><li>Two</li></ul></li><li>B</li></ul>';
+    for (const split of [false, true]) {
+      const slide = slideWith(html, [byParagraph('withPrev', 250, split)]);
+      const triggers = expandTimeline(slide).map((e) => [e.trigger.on, e.trigger.delay]);
+      expect(triggers).toEqual([['withPrev', 250], ...Array(split ? 3 : 1).fill(['afterPrev', 250])]);
+    }
+  });
+
+  it('can revisit a grouped reveal after a split one on the same box', () => {
+    const html = '<ul><li>A<ul><li>One</li><li>Two</li></ul></li><li>B</li></ul>';
+    const slide = slideWith(html, [
+      byParagraph(),
+      { id: 'hide', trigger: { on: 'click' }, action: { type: 'disappear', target: 'txt' } },
+      { ...splitBuild(), id: 'split' },
+    ]);
+    const stage = document.createElement('div');
+    stage.innerHTML = `<div data-element-id="txt"><div class="text-content">${html}</div></div>`;
+    const shown = (step: number) => {
+      applyParagraphVisibility(stage, resolveState(slide, step));
+      return [...stage.querySelectorAll('li')].map((li) => li.style.visibility !== 'hidden');
+    };
+    expect(shown(1)).toEqual([true, true, true, false]);
+    expect(shown(4)).toEqual([true, false, false, false]);
+    expect(shown(1)).toEqual([true, true, true, false]);
+  });
+
+  it('shows an item without a line of its own together with its first sub-bullet', () => {
+    const html = '<ul><li id="a">a</li><li id="h"><ul><li id="h1">h1</li><li id="h2">h2</li></ul></li></ul>';
+    expect(shownAt(html, 1)).toEqual(['a']);
+    expect(shownAt(html, 2)).toEqual(['a', 'h', 'h1']);
+    expect(shownAt(html, 3)).toEqual(['a', 'h', 'h1', 'h2']);
+  });
+});
+
 describe('Build panel by-paragraph card', () => {
   beforeEach(() => document.body.replaceChildren());
 
-  function panelWith(timeline: Slide['timeline']): { host: HTMLElement; store: EditorStore } {
+  function panelWith(timeline: Slide['timeline'], html = THREE_PARAS): { host: HTMLElement; store: EditorStore } {
     const deck = emptyDeck('Paras');
     deck.slides[0].elements.push(
       { id: 'txt', type: 'text', x: 0, y: 0, w: 400, h: 300, rot: 0, z: 1,
-        opacity: 1, class: [], style: {}, html: THREE_PARAS, align: 'left', valign: 'top' },
+        opacity: 1, class: [], style: {}, html, align: 'left', valign: 'top' },
     );
     deck.slides[0].timeline.push(...timeline);
     const store = new EditorStore(deck, '/tmp/paras');
@@ -255,6 +332,33 @@ describe('Build panel by-paragraph card', () => {
     expect(timeline[0].action).toEqual({ type: 'appear', target: 'txt', value: 'byParagraph' });
   });
 
+  it('offers the checkbox even for one parent, saves the opt-in and undoes it', () => {
+    const html = '<ul><li>Parent<ul><li>First</li><li>Second</li></ul></li></ul>';
+    const { host, store } = panelWith([], html);
+    store.select(['txt']);
+    host.querySelector<HTMLButtonElement>('.build-add-paragraph')!.click();
+    const check = () => host.querySelector<HTMLInputElement>('.build-sub-bullets input')!;
+    const rows = () => [...host.querySelectorAll('.build-paragraph-text')].map((p) => p.textContent);
+    expect(check().checked).toBe(false);
+    expect(rows()).toHaveLength(1);
+    check().click();
+    expect(check().checked).toBe(true);
+    expect(rows()).toEqual(['Parent', 'First', 'Second']);
+    const saved = parseDeck(JSON.parse(JSON.stringify(store.get().deck)));
+    expect(unitClicks(saved.slides[0])).toEqual([1, 2, 3]);
+    check().click();
+    expect(store.slide!.timeline[0].action).not.toHaveProperty('revealSubBullets');
+    expect(unitClicks(store.slide!)).toEqual([1]);
+    store.undo();
+    expect(check().checked).toBe(true);
+    expect(rows()).toHaveLength(3);
+    const effect = host.querySelector<HTMLSelectElement>('select.build-action')!;
+    effect.value = 'appear';
+    effect.dispatchEvent(new Event('change'));
+    expect(store.slide!.timeline[0].action).not.toHaveProperty('revealSubBullets');
+    expect(check()).toBeNull();
+  });
+
   it('renders one card with a numbered read-only row per paragraph', () => {
     const { host } = panelWith([
       { id: 't-para', trigger: { on: 'click', ref: null, delay: 0 },
@@ -262,6 +366,7 @@ describe('Build panel by-paragraph card', () => {
     ]);
     const rows = host.querySelectorAll('.timeline-row');
     expect(rows).toHaveLength(1);
+    expect(host.querySelector('.build-sub-bullets')).toBeNull();
     const paras = [...rows[0].querySelectorAll('.build-paragraph-row')];
     expect(paras.map((p) => p.querySelector('.build-num')?.textContent)).toEqual(['1', '2', '3']);
     expect(paras.map((p) => p.querySelector('.build-paragraph-text')?.textContent))
@@ -304,6 +409,11 @@ describe('bullet list conversion', () => {
 
   it('bare single-line text becomes a single bullet', () => {
     expect(paragraphsToList('Summary')).toBe('<ul><li>Summary</li></ul>');
+  });
+
+  it('keeps the sub-list of a list among the paragraphs in its item, once', () => {
+    expect(paragraphsToList('<p>x</p><ul><li>a<ul><li>a1</li></ul></li></ul>'))
+      .toBe('<ul><li>x</li><li>a<ul><li>a1</li></ul></li></ul>');
   });
 
   it('drops the newline a code block ends with, keeping the breaks between its lines', () => {

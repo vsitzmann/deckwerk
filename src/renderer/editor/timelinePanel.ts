@@ -262,7 +262,7 @@ export class TimelinePanel {
     const selected = slide.elements.filter((el) => selection.has(el.id));
     const paraTarget =
       selected.length === 1 && selected[0].type === 'text' ? selected[0] : null;
-    if (paraTarget && countParagraphs(paraTarget.html) > 1) {
+    if (paraTarget && (countParagraphs(paraTarget.html) > 1 || countParagraphs(paraTarget.html, true) > 1)) {
       const addPara = document.createElement('button');
       addPara.className = 'ghost build-add-paragraph';
       addPara.textContent = 'Add animation by paragraph';
@@ -933,6 +933,7 @@ export class TimelinePanel {
       this.mutate(entry.id, (e) => {
         const [type, variant] = action.value.split(':') as ['appear', string | undefined];
         e.action.type = type;
+        if (variant !== 'paragraph') delete e.action.revealSubBullets;
         if (variant === 'paragraph') e.action.value = 'byParagraph';
         else if (variant === 'draw' || variant === 'dissolve' || variant === 'blur' || variant === 'pop') e.action.value = variant;
         else if (['byParagraph', 'draw', 'dissolve', 'blur', 'pop'].includes(String(e.action.value))) {
@@ -1134,6 +1135,26 @@ export class TimelinePanel {
     };
     const what = field('Effect', action);
     const fields: HTMLElement[] = [what];
+    if (byParagraph && targetEl?.type === 'text' && (entry.action.revealSubBullets ||
+        countParagraphs(targetEl.html, true) > countParagraphs(targetEl.html))) {
+      const option = document.createElement('label');
+      option.className = 'field field-check build-sub-bullets';
+      const check = document.createElement('input');
+      check.type = 'checkbox';
+      check.checked = !!entry.action.revealSubBullets;
+      check.addEventListener('change', () => {
+        const focused = document.activeElement === check;
+        this.mutate(entry.id, (e) => {
+          if (check.checked) e.action.revealSubBullets = true;
+          else delete e.action.revealSubBullets;
+        });
+        if (focused) this.host.querySelector<HTMLInputElement>('.build-sub-bullets input')?.focus({ preventScroll: true });
+      });
+      const label = document.createElement('span');
+      label.textContent = 'Reveal sub-bullets individually';
+      option.append(check, label);
+      what.appendChild(option);
+    }
     if (effect) fields.push(field('Duration', durationWrap));
     if (effect === 'pop') fields.push(field('Starts at', popFrom), field('Overshoot', popPeak));
     fields.push(field('Starts', trigger, triggerStrip));
@@ -1159,7 +1180,7 @@ export class TimelinePanel {
     if (byParagraph && targetEl?.type === 'text') {
       const list = document.createElement('div');
       list.className = 'build-paragraph-list';
-      paragraphTexts(targetEl.html).forEach((text, i) => {
+      paragraphTexts(targetEl.html, entry.action.revealSubBullets).forEach((text, i) => {
         const para = document.createElement('div');
         para.className = 'build-paragraph-row';
         const chip = document.createElement('span');
@@ -1180,9 +1201,11 @@ export class TimelinePanel {
 
   /** One stored entry that reveals the text a paragraph per click. */
   private addParagraphAnimation(target: string): void {
+    const id = makeId('t');
+    this.selectedEntryId = id;
     this.store.commit((deck) => {
       deck.slides[this.store.get().slideIndex].timeline.push({
-        id: makeId('t'),
+        id,
         trigger: { on: 'click', ref: null, delay: 0 },
         action: { type: 'appear', target, value: 'byParagraph' },
       });
