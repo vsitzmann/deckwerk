@@ -608,6 +608,7 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     const inserted = landed(await apply(workspace, 'copy.html'), workspace).changes.inserted;
     const copied = slideById(await workspace.deck(), inserted[0]);
     expect(copied.timeline).toHaveLength(5);
+    expect(copied.timeline.find(e => e.action.value === 'byParagraph')?.action.revealSubBullets).toBe(true);
     expect(shape(copied)).toEqual(shape(original));
     expect(validateDeckIntegrity(await workspace.deck())).toEqual([]);
 

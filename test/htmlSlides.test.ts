@@ -859,6 +859,7 @@ describe('what a section carries besides its objects', () => {
 
   it('compiles a timeline block with the ids its objects were given, the attributes winning', () => {
     const deck = parseDeck({ version: 1, slides: [{ id: 'taken', elements: [{ id: 'a', type: 'text', x: 0, y: 0, w: 10, h: 10, html: 'x' }] }] });
+    const reveal = step('t2', 'appear', 'a', 'byParagraph');
     const [slide] = slidesFromMeasured(deck, [{
       id: null, name: '', notes: '\n      First line\n        indented\n    ', skipped: true, indentLevel: 1,
       background: { color: null, image: null }, morphFromPrevious: false,
@@ -868,11 +869,12 @@ describe('what a section carries besides its objects', () => {
         node({ elementId: 'c', dataset: { build: 'click', buildOrder: '1' }, html: 'C' }),
       ],
       timeline: JSON.stringify([
-        step('t1', 'appear', 'b'), step('t2', 'appear', 'a', 'byParagraph'),
+        step('t1', 'appear', 'b'), { ...reveal, action: { ...reveal.action, revealSubBullets: true } },
         step('t3', 'disappear', 'a', null, 'mediaEnd', 'b'),
       ]),
     }]);
     const a = slide.elements[0].id;
+    expect(slide.timeline[1].action.revealSubBullets).toBe(true);
     // `a` is taken in this deck: renamed, and every step follows it.
     expect(a).not.toBe('a');
     expect(slide.notes).toBe('First line\n  indented');

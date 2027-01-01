@@ -4,10 +4,8 @@ import type { SlideState } from './timeline.js';
  * Paragraph segmentation for by-paragraph builds.
  *
  * A "paragraph" is what pressing return creates while editing text: a
- * top-level block of the text content, with each list item counted on its
- * own, however deeply it is indented. (`paragraphSpacing` differs on that
- * last point: it spaces sub-bullets as a group under their item; see
- * type.css.)
+ * top-level block or list item. Sub-bullets stay with their parent unless
+ * the build explicitly gives them separate steps.
  *
  * DOM-backed on purpose: the one segmentation is used for counting steps,
  * for the Build panel's sub-list and for the player's reveals, so the three
@@ -98,8 +96,9 @@ function subLists(item: Element): Element[] {
   );
 }
 
-/** What an item says itself: a copy of it without the lists under it. */
+/** Read an item's own content without changing the live list. */
 function withoutSubLists(item: Element): Element {
+  if (!item.querySelector('ul, ol')) return item;
   const own = item.cloneNode(true) as Element;
   for (const list of subLists(own)) list.remove();
   return own;
@@ -115,24 +114,21 @@ const allItems: ListUnits = (list) =>
     // Chromium's indent nests a list beside the items, not inside one.
     if (LIST_TAGS.has(child.tagName)) return allItems(child);
     if (child.tagName !== 'LI') return [];
-    const nested = subLists(child).flatMap(allItems);
-    return hasContent([withoutSubLists(child)]) ? [child as HTMLElement, ...nested] : nested;
+    const lists = subLists(child);
+    const own = lists.length ? withoutSubLists(child) : child;
+    const nested = lists.flatMap(allItems);
+    return hasContent([own]) ? [child as HTMLElement, ...nested] : nested;
   });
 
 /**
  * The styleable element for each paragraph of a rendered `.text-content`,
- * in document order. A sub-bullet is a paragraph of its own, and its element
- * sits inside its parent item's. Top-level inline runs (bare text before the
- * first block, KaTeX spans, ...) are wrapped in a plain inline span so they
- * can be toggled like any block; the wrap is idempotent across calls. Empty
+ * in document order. Top-level inline runs (bare text before the first
+ * block, KaTeX spans, ...) are wrapped in a plain inline span so they can
+ * be toggled like any block; the wrap is idempotent across calls. Empty
  * lines are skipped — revealing nothing is not a build step.
  */
-export function paragraphUnits(content: ParentNode & Node): HTMLElement[] {
-  return segment(content, allItems);
-}
-
-/** The segmentation behind `paragraphUnits`; `listUnits` splits up a list. */
-function segment(content: ParentNode & Node, listUnits: ListUnits): HTMLElement[] {
+export function paragraphUnits(content: ParentNode & Node, revealSubBullets = false): HTMLElement[] {
+  const listUnits = revealSubBullets ? allItems : topLevelItems;
   const doc = content.ownerDocument;
   const units: HTMLElement[] = [];
   let run: Node[] = [];
@@ -174,25 +170,27 @@ function segment(content: ParentNode & Node, listUnits: ListUnits): HTMLElement[
   return units;
 }
 
-function unitsFromHtml(html: string): HTMLElement[] {
+function unitsFromHtml(html: string, revealSubBullets: boolean): HTMLElement[] {
   const template = document.createElement('template');
   template.innerHTML = html;
-  return paragraphUnits(template.content);
+  return paragraphUnits(template.content, revealSubBullets);
 }
 
 /** How many build steps a by-paragraph reveal of this text expands to. */
-export function countParagraphs(html: string): number {
-  return Math.max(1, unitsFromHtml(html).length);
+export function countParagraphs(html: string, revealSubBullets = false): number {
+  return Math.max(1, unitsFromHtml(html, revealSubBullets).length);
 }
 
 /** One collapsed-whitespace text snippet per paragraph, for lists and labels. */
-export function paragraphTexts(html: string): string[] {
-  return unitsFromHtml(html).map((unit) => {
+export function paragraphTexts(html: string, revealSubBullets = false): string[] {
+  return unitsFromHtml(html, revealSubBullets).map((unit) => {
     // A sub-bullet has a snippet of its own, so its parent's leaves it out.
-    const own = unit.tagName === 'LI' ? withoutSubLists(unit) : unit;
+    const own = revealSubBullets && unit.tagName === 'LI' ? withoutSubLists(unit) : unit;
     return (own.textContent ?? '').replace(/[\s\u00a0]+/g, ' ').trim();
   });
 }
+
+const hiddenItems = new WeakMap<HTMLElement, HTMLElement[]>();
 
 /**
  * Reconcile per-paragraph visibility with a resolved slide state: for every
@@ -203,7 +201,7 @@ export function paragraphTexts(html: string): string[] {
  * hidden around a revealed one.
  */
 export function applyParagraphVisibility(stage: ParentNode, state: SlideState): void {
-  for (const [id, revealed] of state.parts) {
+  for (const [id, { revealed, revealSubBullets }] of state.parts) {
     // jsdom builds may lack the CSS global; ids are quoted, so escaping only
     // has to worry about quotes and backslashes.
     const escaped = typeof CSS !== 'undefined' && CSS.escape
@@ -213,17 +211,28 @@ export function applyParagraphVisibility(stage: ParentNode, state: SlideState): 
       `[data-element-id="${escaped}"] .text-content`,
     );
     if (!content) continue;
-    const units = paragraphUnits(content);
+    // Going back to a grouped build on this same box must also show any
+    // descendants that an individual reveal hid on a later click.
+    if (!revealSubBullets) {
+      for (const item of hiddenItems.get(content) ?? []) item.style.visibility = '';
+      hiddenItems.delete(content);
+    }
+    const units = paragraphUnits(content, revealSubBullets);
     units.forEach((unit, i) => {
       unit.style.visibility = i < revealed ? '' : 'hidden';
     });
+    if (!revealSubBullets) continue;
+    const hidden = units.slice(revealed);
+    hiddenItems.set(content, hidden);
     // An item with no line of its own is no step, but it can still draw a
     // marker: that comes with the first item under it.
     const isUnit = new Set(units);
     for (const item of content.querySelectorAll<HTMLElement>('li')) {
       if (isUnit.has(item)) continue;
       const first = units.findIndex((unit) => item.contains(unit));
-      if (first >= 0) item.style.visibility = first < revealed ? '' : 'hidden';
+      if (first < 0) continue;
+      item.style.visibility = first < revealed ? '' : 'hidden';
+      if (first >= revealed) hidden.push(item);
     }
   }
 }
@@ -280,7 +289,7 @@ export function paragraphsToList(html: string, ordered = false): string {
     return out.innerHTML;
   }
   // A sub-list stays inside its item here: the item's markup carries it.
-  const items = segment(template.content, topLevelItems)
+  const items = paragraphUnits(template.content)
     .map((unit) => {
       trimEdgeNewlines(unit);
       return `<li>${unit.innerHTML}</li>`;

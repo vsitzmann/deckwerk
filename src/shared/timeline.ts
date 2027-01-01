@@ -175,7 +175,7 @@ export function expandTimeline(slide: Slide): ExpandedEntry[] {
       continue;
     }
     const el = findElement(slide, entry.action.target) as Extract<SlideElement, { type: 'text' }>;
-    const count = countParagraphs(el.html);
+    const count = countParagraphs(el.html, entry.action.revealSubBullets);
     for (let part = 0; part < count; part++) {
       out.push({
         id: part === 0 ? entry.id : `${entry.id}#p${part}`,
@@ -251,8 +251,8 @@ export interface SlideState {
   classes: Map<string, Set<string>>;
   /** Seek positions in seconds requested by `seek` actions. */
   seeks: Map<string, number>;
-  /** For by-paragraph targets: how many leading paragraphs are revealed. */
-  parts: Map<string, number>;
+  /** A count is meaningful only in the grouping of the active paragraph build. */
+  parts: Map<string, { revealed: number; revealSubBullets?: boolean }>;
   /** For equations with term builds: which terms are still hidden, and term colours. */
   terms: Map<string, TermState>;
   /**
@@ -289,7 +289,7 @@ export function resolveState(slide: Slide, step: number): SlideState {
     parts: new Map(
       slide.timeline
         .filter((entry) => isParagraphBuild(entry, slide))
-        .map((entry) => [entry.action.target, 0]),
+        .map((entry) => [entry.action.target, { revealed: 0 }]),
     ),
     terms: initialTermStates(slide),
     lines: initialCodeLineStates(slide),
@@ -314,7 +314,10 @@ export function applyAction(
     case 'appear': {
       const part = (entry as Partial<ExpandedEntry>).part;
       if (typeof part === 'number') {
-        state.parts.set(target, Math.max(state.parts.get(target) ?? 0, part + 1));
+        const previous = state.parts.get(target);
+        const revealSubBullets = !!entry.action.revealSubBullets;
+        const alreadyShown = previous && !!previous.revealSubBullets === revealSubBullets ? previous.revealed : 0;
+        state.parts.set(target, { revealed: Math.max(alreadyShown, part + 1), revealSubBullets });
       }
       state.visible.add(target);
       // Revealing a video that wants to autoplay also starts it, so the common
@@ -326,7 +329,7 @@ export function applyAction(
     case 'disappear':
       state.visible.delete(target);
       state.playing.delete(target);
-      if (state.parts.has(target)) state.parts.set(target, 0);
+      if (state.parts.has(target)) state.parts.set(target, { revealed: 0 });
       break;
     case 'play':
       state.playing.add(target);

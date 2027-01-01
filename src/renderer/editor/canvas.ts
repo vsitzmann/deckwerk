@@ -2576,7 +2576,7 @@ export class EditorCanvas {
       const numbersByElement = new Map<string, number[]>();
       // By-paragraph reveals get one badge per paragraph, pinned to the
       // paragraph's own line so each number matches its row in the panel.
-      const paragraphNumbers = new Map<string, Array<{ part: number; num: number }>>();
+      const paragraphNumbers = new Map<string, Array<{ part: number; num: number; split: boolean }>>();
       // A code block's line builds get theirs beside the first line they act on.
       const lineNumbers = new Map<string, Array<{ line: number; num: number }>>();
       (slide ? expandTimeline(slide) : []).forEach((unit, i) => {
@@ -2586,7 +2586,7 @@ export class EditorCanvas {
           lineNumbers.set(unit.action.target, list);
         } else if (unit.part !== null) {
           const list = paragraphNumbers.get(unit.action.target) ?? [];
-          list.push({ part: unit.part, num: clicks[i] });
+          list.push({ part: unit.part, num: clicks[i], split: !!unit.action.revealSubBullets });
           paragraphNumbers.set(unit.action.target, list);
         } else {
           const list = numbersByElement.get(unit.action.target) ?? [];
@@ -2624,13 +2624,26 @@ export class EditorCanvas {
         const content = this.stage.querySelector<HTMLElement>(
           `[data-element-id="${CSS.escape(el.id)}"] .text-content`,
         );
-        const units = content ? paragraphUnits(content) : [];
-        for (const { part, num } of parts) {
+        // Two builds on one box can group its list differently. Number the
+        // actual lines, combining clicks that would otherwise overlap.
+        const byMode = new Map<boolean, HTMLElement[]>();
+        const byLine = new Map<number, Set<number>>();
+        for (const { part, num, split } of parts) {
+          let units = byMode.get(split);
+          if (!units) {
+            units = content ? paragraphUnits(content, split) : [];
+            byMode.set(split, units);
+          }
           const rect = units[part]?.getBoundingClientRect();
           const y = rect && rect.height > 0
             ? (rect.top - stageRect.top) / this.scale
             : el.y + part * 24;
-          makeBadge(el.id, String(num), el.x + el.w, y + 9);
+          const numbers = byLine.get(y) ?? new Set<number>();
+          numbers.add(num);
+          byLine.set(y, numbers);
+        }
+        for (const [y, numbers] of byLine) {
+          makeBadge(el.id, [...numbers].join(','), el.x + el.w, y + 9);
         }
       }
     }

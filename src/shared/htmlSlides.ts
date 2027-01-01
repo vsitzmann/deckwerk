@@ -1192,6 +1192,7 @@ function mergedTimeline(previous: Slide, compiled: Slide, theirs = new Set<strin
 function pageEffect(previous: TimelineEntry['action'], page: TimelineEntry['action']): TimelineEntry['action'] {
   const { duration: _previousDuration, popFrom: _from, popPeak: _peak, ...rest } = structuredClone(previous);
   if (isEffectName(page.value)) {
+    delete rest.revealSubBullets;
     return {
       ...rest,
       value: page.value,

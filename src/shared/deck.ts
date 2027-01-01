@@ -631,6 +631,8 @@ export const ActionSchema = z.object({
    * until the block's next one replaces it, or a reveal ends it.
    */
   value: z.union([z.number(), z.string()]).nullable().default(null),
+  /** On a byParagraph appearance, give each nested list item its own step. */
+  revealSubBullets: z.boolean().optional(),
   /** Milliseconds an animated build takes (`"draw"`, `"dissolve"`, `"blur"`, `"pop"`). */
   duration: z.number().min(0).optional(),
   /** On a `"pop"`: the size it grows from, as a fraction of its own (default 0.6). */

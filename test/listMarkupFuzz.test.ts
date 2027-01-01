@@ -1,5 +1,9 @@
 // @vitest-environment jsdom
 import { describe, expect, it } from 'vitest';
+import { EditorStore } from '../src/renderer/editor/store.js';
+import { TimelinePanel } from '../src/renderer/editor/timelinePanel.js';
+import { parseDeck } from '../src/shared/deck.js';
+import { unitClicks } from '../src/shared/timeline.js';
 import { normalizeParagraphHtml } from '../src/shared/paragraphs.js';
 import { sanitizePastedTextHtml } from '../src/shared/htmlSafety.js';
 import { MARKUP_INVARIANTS } from './support/pasteMarkupCorpus.js';
@@ -148,6 +152,33 @@ function letters(html: string): string {
 
 describe('list and paragraph markup repair under fuzzed cut-and-paste shapes', () => {
   for (const seed of SEEDS) {
+    it(`toggles individual reveals on nested pasted lists and undoes them (seed ${seed})`, () => {
+      const g: Generator = { next: random(seed), depth: 1 };
+      for (let i = 0; i < 12; i++) {
+        const html = repaired(`<ul><li>Start<ol><li>Child${list(g)}</li></ol></li><li>End</li></ul>`);
+        const deck = parseDeck({ version: 1, slides: [{ id: 's', elements: [
+          { id: 'list', type: 'text', x: 0, y: 0, w: 400, h: 300, html },
+        ] }] });
+        const store = new EditorStore(deck, '/tmp/list-fuzz');
+        const panel = document.createElement('div');
+        document.body.appendChild(panel);
+        new TimelinePanel(panel, store);
+        store.select(['list']);
+        panel.querySelector<HTMLButtonElement>('.build-add-paragraph')!.click();
+        const grouped = structuredClone(store.slide!.timeline);
+        const toggle = () => panel.querySelector<HTMLInputElement>('.build-sub-bullets input')!.click();
+        toggle();
+        expect(store.slide!.timeline[0].action.revealSubBullets, html).toBe(true);
+        const rows = [...panel.querySelectorAll('.build-paragraph-text')];
+        expect(rows.map(row => row.textContent).join('').replace(/\s+/g, ''), html).toBe(letters(html));
+        expect(unitClicks(store.slide!), html).toEqual(rows.map((_, index) => index + 1));
+        if (g.next() < 0.5) store.undo();
+        else toggle();
+        expect(store.slide!.timeline, html).toEqual(grouped);
+        panel.remove();
+      }
+    });
+
     it(`repairs ${CASES} generated shapes from seed ${seed} into sound markup`, () => {
       const g: Generator = { next: random(seed), depth: 0 };
       for (let index = 0; index < CASES; index++) {

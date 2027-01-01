@@ -40,6 +40,9 @@ function fixture() {
       radius: 0, path: null, pathSize: null, arrowStart: false, arrowEnd: false },
     { id: LABEL, type: 'text', x: 160, y: 120, w: 1600, h: 140, rot: 0, z: 2,
       opacity: 1, class: [], style: {}, html: 'Revealed', align: 'left', valign: 'top' },
+    { id: 'list', type: 'text', x: 160, y: 300, w: 360, h: 500, rot: 0, z: 3,
+      opacity: 1, class: [], style: {}, align: 'left', valign: 'top',
+      html: '<ul><li>A<ul><li>One</li><li>Two</li></ul></li><li>B</li></ul>' },
   );
   deck.slides[0].timeline.push(
     { id: 't-box', trigger: { on: 'click', ref: null, delay: 0 },
@@ -138,6 +141,34 @@ async function exercise(cdp: Cdp): Promise<void> {
 
   await cdp.evaluate(`document.querySelector('.bar-history-button')?.click()`);
   expect(await cdp.evaluate<boolean>(`Boolean(document.querySelector('#history .history-empty'))`)).toBe(true);
+  await cdp.click('.bar-history-button', 'close History');
+  await exerciseSubBullets(cdp);
+}
+
+async function exerciseSubBullets(cdp: Cdp): Promise<void> {
+  await cdp.click('.build-element-row[data-element-id="list"]', 'the nested list');
+  await cdp.click('.build-add-paragraph', 'Add animation by paragraph');
+  const check = '.build-sub-bullets input';
+  const rows = () => cdp.evaluate<string[]>(
+    `[...document.querySelectorAll('.build-paragraph-row .build-num')].map(n => n.textContent)`);
+  expect(await rows()).toEqual(['2', '3']);
+  await cdp.click(check, 'Reveal sub-bullets individually');
+  expect(await rows()).toEqual(['2', '3', '4', '5']);
+  const badges = await eventually(() => cdp.evaluate<number[]>(`[...document.querySelectorAll('#canvas .build-badge')]
+    .filter(b => Number(b.textContent) > 1).map(b => b.getBoundingClientRect().top)`),
+    'expected four numbered list badges', ys => ys.length === 4);
+  expect(badges.every((y, i) => !i || y > badges[i - 1])).toBe(true);
+  await cdp.click('.build-preview', 'Preview the list');
+  const visible = () => cdp.evaluate<number>(`[...document.querySelectorAll('.build-preview-frame li')]
+    .filter(li => getComputedStyle(li).visibility === 'visible').length`);
+  await eventually(visible, 'the first sub-bullet should appear alone under A', n => n === 2);
+  await cdp.key('Escape', 27);
+  await eventually(() => cdp.evaluate<boolean>(`!document.querySelector('.build-preview-shield')`), 'preview still open');
+  await cdp.click(check, 'Group sub-bullets again');
+  expect(await rows()).toEqual(['2', '3']);
+  await cdp.click('.build-preview', 'Preview grouped bullets');
+  await eventually(visible, 'A and both sub-bullets should appear together', n => n === 3);
+  await cdp.key('Escape', 27);
 }
 
 let workDir = '';
