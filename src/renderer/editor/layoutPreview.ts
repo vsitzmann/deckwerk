@@ -18,8 +18,21 @@ export const LAYOUT_LABELS_BY_ID: Record<FixedLayout, string> = {
   title: 'Title',
 };
 
-export function previewSlide(layout: FixedLayout, master: LayoutMaster): Slide {
+/** The canvas the sample copy below was placed on. */
+const SAMPLE_CANVAS = { w: 1920, h: 1080 };
+
+/**
+ * A master dressed with sample copy. The copy the master has no slot for
+ * (freeform's whole sample, Title + Body's caption) is placed for 1920×1080
+ * and carried to `canvas` in proportion, like the masters themselves.
+ */
+export function previewSlide(
+  layout: FixedLayout,
+  master: LayoutMaster,
+  canvas: { w: number; h: number } = SAMPLE_CANVAS,
+): Slide {
   const elements = revealPlaceholders(structuredClone(master.elements));
+  const sampleFrom = elements.length;
   for (const element of elements) {
     if (element.type !== 'text') continue;
     if (element.layoutPlaceholder === 'title') element.html = 'The big idea';
@@ -48,6 +61,14 @@ export function previewSlide(layout: FixedLayout, master: LayoutMaster): Slide {
       rot: 0, z: 52, opacity: 1, class: ['role-caption'], style: {},
       html: 'Supporting detail', align: 'left', valign: 'middle', autoFit: true,
     });
+  }
+  const sx = canvas.w / SAMPLE_CANVAS.w;
+  const sy = canvas.h / SAMPLE_CANVAS.h;
+  for (const sample of elements.slice(sampleFrom)) {
+    sample.x = Math.round(sample.x * sx);
+    sample.y = Math.round(sample.y * sy);
+    sample.w = Math.round(sample.w * sx);
+    sample.h = Math.round(sample.h * sy);
   }
   return {
     id: `preview-${layout}`,
@@ -109,12 +130,13 @@ export function masterTile(
   layout: FixedLayout,
   masters: NonNullable<import('@shared/deck.js').Deck['layoutMasters']> | null | undefined,
   theme: ThemePreset | null,
-  options: { caption?: boolean } = {},
+  options: { caption?: boolean; canvas?: { w: number; h: number } } = {},
 ): { frame: HTMLElement; observer: ResizeObserver | null } {
   const frame = document.createElement('span');
   frame.className = 'design-preview-frame';
+  const canvas = options.canvas ?? SAMPLE_CANVAS;
   const master = (masters ?? defaultLayoutMasters())[layout];
-  const slide = previewSlide(layout, master);
+  const slide = previewSlide(layout, master, canvas);
   if (options.caption === false) {
     slide.elements = slide.elements.filter((element) => !element.id.endsWith('-caption'));
   }
@@ -123,12 +145,25 @@ export function masterTile(
     resolveSrc: (src) => window.api?.assetUrl?.(src) ?? src,
     mediaPreload: 'metadata',
   }));
-  let observer: ResizeObserver | null = null;
-  if (typeof ResizeObserver !== 'undefined') {
-    observer = new ResizeObserver(([entry]) => {
-      frame.style.setProperty('--design-preview-scale', String(entry.contentRect.width / 1920));
-    });
-    observer.observe(frame);
-  }
-  return { frame, observer };
+  return { frame, observer: fitPreviewToCanvas(frame, canvas) };
+}
+
+/**
+ * Shape a preview frame like the deck's slides and keep the slide inside it
+ * scaled to the frame's width. The frame's CSS reads the size from custom
+ * properties, so a 4:3 or portrait deck previews in its own shape.
+ */
+export function fitPreviewToCanvas(
+  frame: HTMLElement,
+  canvas: { w: number; h: number },
+): ResizeObserver | null {
+  frame.style.setProperty('--design-canvas-w', String(canvas.w));
+  frame.style.setProperty('--design-canvas-h', String(canvas.h));
+  frame.style.setProperty('--design-preview-aspect', `${canvas.w} / ${canvas.h}`);
+  if (typeof ResizeObserver === 'undefined') return null;
+  const observer = new ResizeObserver(([entry]) => {
+    frame.style.setProperty('--design-preview-scale', String(entry.contentRect.width / canvas.w));
+  });
+  observer.observe(frame);
+  return observer;
 }
