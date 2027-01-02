@@ -10,6 +10,12 @@ Videos start muted, looped, and set to autoplay. Change those options under **Pr
 
 > Screenshot placeholder: Dropping a video onto a slide.
 
+### Closed captions
+
+Select a video and choose **Props → Closed captions → Attach .vtt…**. Use timestamps from the original video, including any time before the trim starts. DeckWerk saves the cue text and timing in the deck and includes them in web exports. Use **Replace .vtt…** to pick up edits to the file.
+
+Captions start on. Press **C** while presenting to hide or show captions across the presentation.
+
 ### Preview video
 
 Double-click a video on the slide to play or pause it. You can also use **Play preview** under **Props**.

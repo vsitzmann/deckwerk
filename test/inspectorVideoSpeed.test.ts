@@ -60,6 +60,15 @@ const speeds = (store: EditorStore) =>
     element.id, element.type === 'video' ? element.playbackRate : null,
   ]));
 
+it('shows Closed captions immediately below Playback for a single selected video', () => {
+  const { store, host } = setup([clip('a'), clip('b')]);
+  store.select(['a']);
+  const playback = host.querySelector('.video-playback-options')?.closest('section');
+  const captions = playback?.nextElementSibling;
+  expect(captions?.querySelector('h4')?.textContent).toBe('Closed captions');
+  expect(captions?.querySelector('button')?.textContent).toBe('Attach .vtt…');
+});
+
 describe('a video\'s playback speed', () => {
   it('is set in the Playback section, cleared back to normal, and kept in range', () => {
     const { store, host } = setup([clip('a'), clip('b')]);

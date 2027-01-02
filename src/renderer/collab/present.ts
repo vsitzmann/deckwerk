@@ -546,7 +546,7 @@ bus?.subscribe((message) => {
   if (role !== 'audience' || !player) return;
   const command = message.command;
   if (command.type === 'goTo') runCommand(command);
-  else if (command.type === 'next' || command.type === 'prev' || command.type === 'toggleBlank' || command.type === 'resetTimer') {
+  else if (command.type === 'next' || command.type === 'prev' || command.type === 'toggleCaptions' || command.type === 'toggleBlank' || command.type === 'resetTimer') {
     runCommand({ type: command.type });
   } else if (command.type === 'exit') {
     if (editorWindow) editorWindow.postMessage({ type: 'present-exit' }, location.origin);
@@ -570,6 +570,7 @@ function runCommand(command: RemoteCommand): void {
   }
   if (command.type === 'next') advance();
   else if (command.type === 'prev') retreat();
+  else if (command.type === 'toggleCaptions') player.toggleCaptions();
   else if (command.type === 'toggleBlank') {
     // A blanked screen shows nothing, the laser included.
     if (player.toggleBlank()) laser.show(null);

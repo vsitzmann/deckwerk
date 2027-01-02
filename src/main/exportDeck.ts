@@ -571,8 +571,13 @@ export function rewriteAssetReferences(
         : original;
       if (el.type === 'image') return { ...el, src: swap(el.src) as string };
       if (el.type === 'video') {
+        const offset = trimmed.get(el.src) ?? 0;
+        const cues = el.captions?.cues
+          .filter(cue => cue.end > offset)
+          .map(cue => ({ ...cue, start: Math.max(0, cue.start - offset), end: cue.end - offset }));
         return {
           ...el,
+          ...(el.captions ? { captions: cues?.length ? { ...el.captions, cues } : undefined } : {}),
           src: swap(el.src) as string,
           poster: swap(el.poster),
           start: shift(el.src, el.start) ?? el.start,

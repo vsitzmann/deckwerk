@@ -257,6 +257,7 @@ export type PresentationCommand =
   | { type: 'resetTimer' }
   | { type: 'goTo'; slide: number }
   /** The presenter's video speed for the current slide (`>` / `<` / `=`). */
+  | { type: 'toggleCaptions' }
   | { type: 'videoRate'; change: 'faster' | 'slower' | 'normal' }
   /**
    * The presenter's laser pointer, as fractions of the slide's width and

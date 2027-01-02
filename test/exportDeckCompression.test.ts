@@ -168,6 +168,25 @@ describe.skipIf(webExportUnavailableReason() !== null)('web export compression',
     expect(text.html).toContain('url(assets/run.webp)');
   });
 
+  it('shifts caption cues with a cut video in source seconds even at double speed', () => {
+    const deck = emptyDeck();
+    deck.slides[0].elements.push(element({
+      type: 'video', src: 'clip.mp4', start: 5, end: 9, playbackRate: 2,
+      captions: { name: 'clip.vtt', cues: [
+        { start: 1, end: 3, text: 'Before' },
+        { start: 4, end: 6, text: 'Across' },
+        { start: 7, end: 8, text: 'After' },
+      ] },
+    }));
+    const out = rewriteAssetReferences(deck, new Map(), new Map([['clip.mp4', 5]]));
+    expect(out.slides[0].elements[0]).toMatchObject({
+      start: 0, end: 4, playbackRate: 2, captions: { cues: [
+        { start: 0, end: 1, text: 'Across' },
+        { start: 2, end: 3, text: 'After' },
+      ] },
+    });
+  });
+
   it('rewrites references inside HTML regions and posters without touching others', () => {
     const deck = emptyDeck();
     deck.slides[0].elements.push(

@@ -1,3 +1,4 @@
+import { readCaptions } from './readCaptions.js';
 import { codeTypeSection } from './codeInspector.js';
 import {
   MAX_VIDEO_SPEED, MIN_VIDEO_SPEED, STROKE_DASHES, STROKE_STYLES, videoSpeed, type Deck, type MediaEffect, type ShapeEl, type Slide, type SlideElement, type StrokeDash,
@@ -259,6 +260,8 @@ export class Inspector {
   onTogglePathEdit?: (elementId: string) => void;
   /** Which path's points are being edited, so the button can reflect it. */
   pathEditingElement?: () => string | null;
+  beginOperation?: (message: string) => { finish(): void };
+  onStatus?: (message: string) => void;
   /** Show the frame at a given time on the canvas while a trim handle moves. */
   onSeekPreview?: (elementId: string, time: number) => void;
   /** Clip length from the canvas video element, when ffprobe cannot say. */
@@ -815,6 +818,47 @@ export class Inspector {
     field.title = 'Playback speed: 2 plays twice as fast, 0.5 at half speed. '
       + 'The file is untouched; the trim stays in the file\'s own seconds.';
     return field;
+  }
+
+  private captionSection(el: Extract<SlideElement, { type: 'video' }>): HTMLElement {
+    const { section, content } = optionSection('Closed captions', 'video-caption-options');
+    const slideId = this.store.slide?.id;
+    const setCaptions = (captions?: typeof el.captions) => {
+      this.store.commit(deck => {
+        const slide = deck.slides.find(candidate => candidate.id === slideId);
+        const clip = slide?.elements.find(candidate => candidate.id === el.id);
+        if (clip?.type !== 'video' || clip.src !== el.src
+            || JSON.stringify(clip.captions) !== JSON.stringify(el.captions)) return;
+        if (captions) clip.captions = captions;
+        else delete clip.captions;
+      }, { label: captions ? 'Attach captions' : 'Remove captions' });
+    };
+    const picker = document.createElement('input');
+    picker.type = 'file';
+    picker.accept = '.vtt';
+    picker.hidden = true;
+    picker.onchange = async () => {
+      const file = picker.files?.[0];
+      if (!file) return;
+      picker.value = '';
+      const operation = this.beginOperation?.(`Reading ${file.name}…`);
+      let failure: string | undefined;
+      try {
+        const captions = await readCaptions(file);
+        setCaptions(captions);
+      } catch (error) {
+        failure = `${file.name}: ${error instanceof Error ? error.message : error}`;
+      } finally {
+        operation?.finish();
+      }
+      if (failure) this.onStatus?.(failure);
+    };
+    content.append(picker, button(el.captions ? 'Replace .vtt…' : 'Attach .vtt…', () => picker.click(), 'panel-action'));
+    if (el.captions) {
+      content.append(hint(el.captions.name), button('Remove captions', () => setCaptions(), 'panel-action'),
+        hint('Press C while presenting to toggle captions.'));
+    }
+    return section;
   }
 
   private trimSection(el: Extract<SlideElement, { type: 'video' }>): HTMLElement[] {
@@ -2226,7 +2270,7 @@ export class Inspector {
             playback.content.appendChild(this.syncLengthField(el.syncGroup));
           }
         }
-        wrap.appendChild(playback.section);
+        wrap.append(playback.section, this.captionSection(el));
         const videoWipe = this.wipeControls(el);
         if (videoWipe) wrap.appendChild(videoWipe);
 

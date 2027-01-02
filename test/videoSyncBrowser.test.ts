@@ -111,6 +111,17 @@ describe.skipIf(!electronBinary || !ffmpeg)('presenting synced videos', () => {
       '(window.store?.get().deck?.slides?.[0]?.elements?.length ?? -1)',
     ), 'the editor never loaded the fixture deck', (count) => count === 2);
 
+    await editor!.evaluate(`(() => {
+      window.store.select(['follower']);
+      const input = document.querySelector('.video-caption-options input');
+      const transfer = new DataTransfer();
+      transfer.items.add(new File(['WEBVTT\\n\\n00:01.000 --> 00:08.000\\nIn sync'], 'sync.vtt'));
+      input.files = transfer.files;
+      input.dispatchEvent(new Event('change'));
+    })()`);
+    await eventually(() => editor!.evaluate<string>(
+      'window.store.get().deck.slides[0].elements[1].captions?.name',
+    ), 'captions were not attached', name => name === 'sync.vtt');
     await editor!.clickByText('#toolbar button', 'Present', 'Present');
 
     const times = `(() => {
@@ -126,6 +137,28 @@ describe.skipIf(!electronBinary || !ffmpeg)('presenting synced videos', () => {
     // Both running before the test interferes.
     await eventually(async () => editor!.evaluate<{ leader: number; playing: boolean } | null>(times),
       'the synced videos never started', (value) => value !== null && value.playing && value.leader > 0.3);
+
+    const caption = `(() => {
+      const frame = ${PRESENT_DOC};
+      const video = frame.contentDocument.querySelector('[data-element-id="follower"] video');
+      const track = video.textTracks[0];
+      return [track?.mode, track?.activeCues?.[0]?.text];
+    })()`;
+    expect(await editor!.evaluate(caption)).toEqual(['showing', 'In sync']);
+    for (const mode of ['hidden', 'showing']) {
+      await editor!.evaluate(`${PRESENT_DOC}.contentWindow.dispatchEvent(new KeyboardEvent('keydown', { key: 'c' }))`);
+      expect(await editor!.evaluate(caption)).toEqual([mode, 'In sync']);
+    }
+
+    const speedKey = (key: string) => editor!.evaluate(
+      `${PRESENT_DOC}.contentWindow.dispatchEvent(new KeyboardEvent('keydown', { key: '${key}' }))`,
+    );
+    await speedKey(']');
+    await eventually(() => editor!.evaluate<number>(
+      `${PRESENT_DOC}.contentDocument.querySelector('[data-element-id="follower"] video').playbackRate`,
+    ), 'the follower never changed speed', rate => rate === 1.5);
+    expect(await editor!.evaluate(caption)).toEqual(['showing', 'In sync']);
+    await speedKey('=');
 
     // Knock the follower well out of step.
     await editor!.evaluate(`(() => {

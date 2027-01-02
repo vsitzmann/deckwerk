@@ -139,6 +139,7 @@ export const RemoteCommandSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('next') }),
   z.object({ type: z.literal('prev') }),
   z.object({ type: z.literal('toggleBlank') }),
+  z.object({ type: z.literal('toggleCaptions') }),
   z.object({ type: z.literal('goTo'), slide: z.number().int().nonnegative() }),
   z.object({ type: z.literal('resetTimer') }),
 ]);

@@ -1,3 +1,4 @@
+import { applyCaptions, showCaptions } from './captions.js';
 import { videoSpeed, type AudioEl, type Deck, type Slide, type SlideElement, type TimelineEntry } from '@shared/deck.js';
 import { audioOf, audioWindow } from './audioRender.js';
 import { mountAudioControls } from './audioControls.js';
@@ -219,6 +220,7 @@ export class Player {
   /** Sync groups the presenter paused from their scrubber, on slide `heldSlide`. */
   private heldGroups = new Set<string>();
   private heldSlide: string | null = null;
+  private captionsVisible = true;
   /**
    * The presenter's playback speed for the videos on slide `rateSlide`
    * (videoRate.ts). It belongs to the slide: leaving it returns to 1×.
@@ -1701,6 +1703,7 @@ export class Player {
         video.currentTime = seek;
       }
 
+      applyCaptions(video, el.captions, this.captionsVisible);
       this.enforceTrim(el, video);
 
       // A capture path -- the PDF renderer, the export comparison -- pins each
@@ -2243,6 +2246,13 @@ export class Player {
    */
   changeVideoRate(change: VideoRateChange): number {
     return this.setVideoRate(nextVideoRate(this.videoRate, change));
+  }
+
+  toggleCaptions(): void {
+    this.captionsVisible = !this.captionsVisible;
+    for (const video of this.stage.querySelectorAll('video')) {
+      showCaptions(video, this.captionsVisible);
+    }
   }
 
   /** Set the current slide's video speed directly (the hover bar's slider). */

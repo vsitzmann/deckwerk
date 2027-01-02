@@ -182,6 +182,8 @@ window.addEventListener('keydown', (event) => {
   if (!event.repeat) toggleRulers();
 }, true);
 const inspector = new Inspector(el('inspector'), store);
+inspector.beginOperation = message => operationProgress.begin(message);
+inspector.onStatus = setStatusMessage;
 // Pointing at a build lights up its object on the slide, and pointing at an
 // object lights up its builds.
 const timeline = new TimelinePanel(
