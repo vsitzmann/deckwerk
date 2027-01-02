@@ -39,14 +39,17 @@ export function clipboardFilePaths(list: string, platform: string = process.plat
  * public.file-url, and it is the only one of the two that names the path.
  */
 export function macFilenamesPaths(plist: string): string[] {
+  // Mark invalid character references with NUL, which a path cannot contain.
+  const decode = (code: number) => code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff)
+    ? String.fromCodePoint(code) : '\0';
   const unescape = (text: string) => text
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'")
-    .replace(/&#(\d+);/g, (_, code: string) => String.fromCodePoint(Number(code)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => String.fromCodePoint(Number.parseInt(code, 16)))
+    .replace(/&#(\d+);/g, (_, code: string) => decode(Number(code)))
+    .replace(/&#x([0-9a-f]+);/gi, (_, code: string) => decode(Number.parseInt(code, 16)))
     .replace(/&amp;/g, '&');
   return [...plist.matchAll(/<string>([^<]*)<\/string>/g)]
     .map((match) => unescape(match[1]))
-    .filter((path) => path.startsWith('/'));
+    .filter((path) => path.startsWith('/') && !path.includes('\0'));
 }
 
 /** The first copied file the media importer accepts, or null. */

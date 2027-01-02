@@ -111,7 +111,7 @@ export function createPdfImageCache(options: PdfImageCacheOptions): PdfImageCach
         console.error(`Could not prepare ${absolutePath} for the PDF:`, error);
         return null;
       } finally {
-        if (partial) await rm(partial, { force: true });
+        if (partial) await rm(partial, { force: true }).catch(() => {});
         release();
         inFlight.delete(key);
       }

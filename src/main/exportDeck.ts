@@ -106,7 +106,7 @@ const PROFILES: Record<WebExportQuality, QualityProfile> = {
 
 const VIDEO_EXTENSIONS = new Set(['.mp4', '.m4v', '.mov', '.qt', '.webm', '.mkv', '.avi', '.mpg', '.mpeg', '.wmv', '.ogv']);
 /** Stills worth re-encoding. GIF and SVG stay as they are: one animates, one has no pixels. */
-const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.heif', '.avif']);
+export const IMAGE_EXTENSIONS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.tif', '.tiff', '.heic', '.heif', '.avif']);
 
 export async function exportDeck(
   deckDir: string,

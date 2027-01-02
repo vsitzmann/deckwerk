@@ -49,6 +49,11 @@ describe('macFilenamesPaths', () => {
     expect(firstClipboardMediaPath(paths)).toBe('/private/tmp/sample_pdfs/file-example_PDF_1MB.pdf');
   });
 
+  it('skips invalid XML code points without losing the other copied files', () => {
+    expect(macFilenamesPaths(plist(['/bad&#1114112;.png', '/bad&#xD800;.png', '/ok&#32;&#x41;.jpg'])))
+      .toEqual(['/ok A.jpg']);
+  });
+
   it('decodes XML escapes in a path', () => {
     expect(macFilenamesPaths(plist(['/Users/me/R&amp;D &lt;draft&gt;.pdf']))).toEqual(['/Users/me/R&D <draft>.pdf']);
   });

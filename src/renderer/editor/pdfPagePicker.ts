@@ -103,7 +103,7 @@ export function showPdfPagePicker(
     const description = document.createElement('p');
     description.className = 'confirm-dialog-description';
     description.textContent = purpose === 'place'
-      ? `${fileName} has ${pdf.pageCount} pages. Pick the one to put on the slide.`
+      ? `${fileName} has ${pdf.pageCount} pages. Choose one to show. Sharing the deck or a web export includes the entire PDF.`
       : `${fileName} has ${pdf.pageCount} pages. Pick the one to show.`;
 
     const grid = document.createElement('div');

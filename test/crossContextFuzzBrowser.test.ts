@@ -166,7 +166,7 @@ type OpName =
   | 'cmd+a' | 'click with stray hover' | 'rail multi-delete' | 'stack key' | 'spelling fix'
   | 'size from sidebar' | 'flip from sidebar' | 'viewport gesture' | 'pen abandoned' | 'pen line undone'
   | 'present in editor' | 'present in window' | 'present shortcut' | 'video badge preference' | 'style round-trip' | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'sound shown as icon and undone'
-  | 'pdf export dialog cancelled' | 'pdf page picked, changed and undone';
+  | 'restore image aspect' | 'pdf export dialog cancelled' | 'pdf page picked, changed and undone';
 
 /** A real mp3, pasted as a file copied in the file manager would be. */
 const TONE_BASE64 = readFileSync(join(process.cwd(), 'test', 'fixtures', 'media', 'tone.mp3')).toString('base64');
@@ -199,6 +199,7 @@ describe.skipIf(!electronBinary)('cross-context fuzz over three elements and two
     await performOp('present shortcut', random(902026), await session.state(), () => {});
     await performOp('video badge preference', random(902026), await session.state(), () => {});
     await performOp('pdf export dialog cancelled', random(902026), await session.state(), () => {});
+    await performOp('restore image aspect', random(902026), await session.state(), () => {});
     await performOp('style round-trip', random(902026), await session.state(), () => {});
     expect(await session.problems()).toEqual([]);
   });
@@ -479,6 +480,7 @@ function chooseOp(next: () => number, pre: CrossState): OpName {
   add('stack key', 1);
   add('viewport gesture', 2);
   if (pre.editing === null) {
+    if (pre.elements.includes(IMAGE)) add('restore image aspect', 1);
     add('pen abandoned', 1);
     add('pen line undone', 1);
     add('pencil stroke undone', 1);
@@ -555,9 +557,10 @@ async function performOp(
       return 'same';
     }
     case 'video badge preference': {
-      const before = await session.deckSnapshot();
       const shown = await session.cdp.evaluate<string>('document.documentElement.dataset.showVideoBadges');
       await session.cdp.click('.brand-button');
+      // Opening the menu commits any live text edit. Only toggling the preference must be a no-op.
+      const before = await session.deckSnapshot();
       await session.cdp.clickByText('[role="menuitemcheckbox"]', 'Show video badges');
       expect(await session.cdp.evaluate<string>('document.documentElement.dataset.showVideoBadges')).toBe(shown === 'false' ? 'true' : 'false');
       expect(await session.deckSnapshot()).toBe(before);
@@ -705,6 +708,18 @@ async function performOp(
         flag('routing', `the kept selection ${JSON.stringify(kept)} survived the click back`
           + ` into ${editing}`);
       }
+      return 'same';
+    }
+    case 'restore image aspect': {
+      await session.click(IMAGE);
+      const read = () => session.cdp.evaluate<{ w: number; h: number; fit: string }>(
+        `window.store.slide.elements.find(e => e.id === ${JSON.stringify(IMAGE)})`);
+      const before = await read();
+      await session.cdp.click('[data-action="restore-aspect"]');
+      const after = await read();
+      // The fixture is a square PNG in a rectangular frame.
+      expect(after.w).toBeCloseTo(after.h);
+      expect(after.fit).toBe(before.fit);
       return 'same';
     }
     case 'flip from sidebar': {

@@ -50,7 +50,7 @@ import {
 } from '@shared/themes.js';
 import { ARRANGE_LABELS, arrangeSelection } from './arrange.js';
 import { COLOR_LIVE_END, COLOR_LIVE_START, colorField, colorForInput } from './colorPicker.js';
-import { setCircularMask } from '@shared/mediaMask.js';
+import { restoreMediaAspect, setCircularMask } from '@shared/mediaMask.js';
 import {
   DEFAULT_WIPE,
   syncLengthOf,
@@ -760,6 +760,8 @@ export class Inspector {
     change.disabled = url === null;
 
     const elementId = el.id;
+    const slideId = this.store.slide?.id;
+    const originalSrc = el.src;
     const fileName = el.alt || el.src.split('/').pop() || 'this PDF';
     const choose = async (): Promise<void> => {
       if (url === null) return;
@@ -784,13 +786,11 @@ export class Inspector {
       if (page === null || page === current) return;
       const chosen = page;
       this.store.commit((deck) => {
-        for (const slide of deck.slides) {
-          for (const target of slide.elements) {
-            if (target.id !== elementId || target.type !== 'image') continue;
-            if (chosen > 1) target.pdfPage = chosen;
-            else delete target.pdfPage;
-          }
-        }
+        // Another editor may have changed the page or replaced the PDF while the picker was open.
+        const target = deck.slides.find(slide => slide.id === slideId)?.elements.find(item => item.id === elementId);
+        if (target?.type !== 'image' || target.src !== originalSrc || (target.pdfPage ?? 1) !== current) return;
+        if (chosen > 1) target.pdfPage = chosen;
+        else delete target.pdfPage;
       }, { label: `Show PDF page ${chosen}` });
     };
     return section.section;
@@ -836,6 +836,18 @@ export class Inspector {
     return wrap;
   }
 
+  private restoreAspectButton(): HTMLButtonElement {
+    const restore = button('Restore aspect ratio', () => {
+      this.store.updateSelected((target) => {
+        if (target.type === 'image' || target.type === 'video') {
+          restoreMediaAspect(target, editableCircularMask(target), mediaNaturalSize(target.id));
+        }
+      }, { label: 'Restore aspect ratio' });
+    }, 'panel-action');
+    restore.dataset.action = 'restore-aspect';
+    return restore;
+  }
+
   /** Rounded corners clip media, so keep them with the other mask controls. */
   private mediaMaskControls(elementId: string): HTMLElement {
     const el = this.store.selectedElements().find((element) => element.id === elementId);
@@ -876,7 +888,7 @@ export class Inspector {
         }),
       ),
     );
-    masking.content.appendChild(this.maskButton(elementId));
+    masking.content.append(this.restoreAspectButton(), this.maskButton(elementId));
     return masking.section;
   }
 
@@ -2070,6 +2082,7 @@ export class Inspector {
         }
       }),
     ));
+    masking.content.appendChild(this.restoreAspectButton());
     wrap.appendChild(masking.section);
 
     const editableBorders = media.map(editableMediaBorder);

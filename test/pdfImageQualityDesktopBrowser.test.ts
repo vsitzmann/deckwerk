@@ -82,6 +82,12 @@ describe.skipIf(!electronBinary)('PDF export image quality (desktop app)', () =>
       'the editor did not show the photo',
     );
 
+    // Only the print window of an active export may request a conversion.
+    expect(await cdp.evaluate(`window.api.pdfImages({
+      jobId: 'unknown', quality: 'balanced',
+      images: [{ src: 'assets/photo.jpg', paintedEdge: 400, naturalEdge: 3000 }],
+    })`)).toEqual({ urls: {} });
+
     const exportWith = async (quality: 'original' | 'balanced', file: string): Promise<void> => {
       const compact = await cdp.evaluate<boolean>(`[...document.querySelectorAll('.shape-menu-trigger')]
         .some((t) => t.textContent.trim() === 'File' && t.getClientRects().length)`);

@@ -67,12 +67,12 @@ import {
   serializeDeck,
   saveTheme,
 } from './deckStore.js';
-import { exportDeck } from './exportDeck.js';
+import { exportDeck, IMAGE_EXTENSIONS } from './exportDeck.js';
 import { writeExportThumbnail } from './exportThumbnail.js';
 import { probeMedia, runTrim } from './ffmpeg.js';
 import { attachRendererHealth } from './windowHealth.js';
 import { POSTER_HOST, pdfImageFor, posterFor, printStillFor } from './posterCache.js';
-import { PDF_IMAGE_PROFILES, isPdfImageQuality, pdfImageTargetEdge } from '@shared/pdfImageQuality.js';
+import { type PdfImageQuality, PDF_IMAGE_PROFILES, isPdfImageQuality, pdfImageTargetEdge } from '@shared/pdfImageQuality.js';
 import { showOpenDialog, showSaveDialog } from './dialogs.js';
 import { importKeynote } from './keynoteImport.js';
 import { importPowerPoint } from './pptxImport.js';
@@ -282,13 +282,17 @@ function requireSession(event: { sender: WebContents }): DeckSession {
   return session;
 }
 
-/** Push a detailed phase back only to the renderer that started the work. */
 /**
  * PDF exports in flight, by job id: the print window's picture requests
  * report through them to the export's progress line, and keep its renderer
  * timeout from running out while pictures are being shrunk.
  */
-const pdfJobs = new Map<string, { progress: (done: number, total: number) => void }>();
+const pdfJobs = new Map<string, {
+  sender: WebContents;
+  quality: PdfImageQuality;
+  requested: boolean;
+  progress: (done: number, total: number) => void;
+}>();
 
 function reportOperation(
   event: IpcMainInvokeEvent,
@@ -1544,6 +1548,12 @@ function registerHandlers(): void {
 
     reportOperation(event, operationId, 'Rendering slide pages', null);
     const jobId = randomUUID();
+    const query = `?job=${encodeURIComponent(jobId)}&mode=${mode}&includeHidden=${includeHidden ? '1' : '0'}`
+      + `&imageQuality=${imageQuality}`;
+    const printWindow = createPdfWindow(query);
+    // The print page asks for "the" deck the same way any window does, so it
+    // has to belong to the document being exported.
+    attachWindow(requireOwner(event), printWindow);
     const ready = new Promise<void>((resolveReady, reject) => {
       let timer: ReturnType<typeof setTimeout> | undefined;
       // Thirty seconds without news; every picture shrunk counts as news.
@@ -1557,25 +1567,21 @@ function registerHandlers(): void {
       };
       arm();
       pdfJobs.set(jobId, {
+        sender: printWindow.webContents, quality: imageQuality, requested: false,
         progress: (done, total) => {
           arm();
           reportOperation(event, operationId, `Compressing images (${done}/${total})`, 0.05 + 0.5 * (done / Math.max(1, total)));
         },
       });
-      const listener = (_readyEvent: Electron.IpcMainEvent, readyJobId: string) => {
-        if (readyJobId !== jobId) return;
+      const listener = (readyEvent: Electron.IpcMainEvent, readyJobId: string) => {
+        if (readyJobId !== jobId || readyEvent.sender !== printWindow.webContents) return;
+        pdfJobs.delete(jobId);
         clearTimeout(timer);
         ipcMain.off(IPC.exportPdfReady, listener);
         resolveReady();
       };
       ipcMain.on(IPC.exportPdfReady, listener);
     });
-    const query = `?job=${encodeURIComponent(jobId)}&mode=${mode}&includeHidden=${includeHidden ? '1' : '0'}`
-      + `&imageQuality=${imageQuality}`;
-    const printWindow = createPdfWindow(query);
-    // The print page asks for "the" deck the same way any window does, so it
-    // has to belong to the document being exported.
-    attachWindow(requireOwner(event), printWindow);
     try {
       await ready;
       reportOperation(event, operationId, 'Checking rendered pages', 0.6);
@@ -1605,20 +1611,32 @@ function registerHandlers(): void {
     if (quality !== 'balanced' && quality !== 'compact') return { urls };
     const profile = PDF_IMAGE_PROFILES[quality];
     const job = pdfJobs.get(request.jobId);
-    const images = Array.isArray(request.images) ? request.images : [];
+    if (!job || job.sender !== event.sender || job.quality !== quality || job.requested) return { urls };
+    job.requested = true;
+    // Accept one measurement per raster picture actually used by this deck.
+    const sources = new Set<string>();
+    for (const slide of s.deck.slides) {
+      if (slide.background.image) sources.add(slide.background.image);
+      for (const el of slide.elements) if (el.type === 'image') sources.add(el.src);
+    }
+    if (!Array.isArray(request.images) || request.images.length > sources.size) return { urls };
+    const images = request.images.filter(image => image && sources.delete(image.src)
+      && IMAGE_EXTENSIONS.has(extname(image.src).toLowerCase())
+      && Number.isFinite(image.paintedEdge) && image.paintedEdge > 0
+      && Number.isFinite(image.naturalEdge) && image.naturalEdge > 0);
     let done = 0;
-    job?.progress(0, images.length);
+    job.progress(0, images.length);
     await Promise.all(images.map(async ({ src, paintedEdge, naturalEdge }) => {
       let name: string | null = null;
       try {
-        const edge = pdfImageTargetEdge(profile, Number(paintedEdge), Number(naturalEdge));
+        const edge = pdfImageTargetEdge(profile, paintedEdge, naturalEdge);
         if (edge !== null) name = await pdfImageFor(resolveAsset(s.dir, src), quality, edge);
       } catch {
         name = null; // outside the deck or unreadable: the original goes in
       }
       urls[src] = name ? `deck://${POSTER_HOST}/${encodeURIComponent(name)}` : null;
       done += 1;
-      job?.progress(done, images.length);
+      if (pdfJobs.has(request.jobId)) job.progress(done, images.length);
     }));
     return { urls };
   });
