@@ -841,6 +841,7 @@ const shellDeps: ShellDeps = {
   setStatusMessage,
   runOperation,
   currentThemeCss: () => cssEditor.getValue(),
+  beginOperation: (message) => operationProgress.begin(message),
   // The browser's own downloads show progress and where the file went.
   downloadOriginal: { label: 'Download original', run: (element) => downloadOriginalAsset(deckId!, element.src) },
   // Collab undo goes through the bridge, not the store's edit path: refused here.

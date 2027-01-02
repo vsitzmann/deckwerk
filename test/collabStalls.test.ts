@@ -44,6 +44,9 @@ const SERVER_STATE = ['history.jsonl', 'history.1.jsonl', 'access.json', 'chat.j
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const between = (low: number, high: number) => low + Math.random() * (high - low);
 
+/** Two small pictures in assets/, which `asset relink` swaps between. */
+const STALL_PICTURES = ['assets/stall-a.png', 'assets/stall-b.png'];
+
 /** An inline SVG of about `bytes`, the kind of figure that makes a deck huge. */
 const figure = (bytes: number, seed: number) =>
   `<svg viewBox="0 0 100 100">${`<path d="M${seed % 97} 0L1 1Z"/>`.repeat(Math.ceil(bytes / 24))}</svg>`;
@@ -58,6 +61,8 @@ function bigDeck(): Deck {
       { id: `t${i}`, type: 'text', x: 80, y: 40, w: 1600, h: 120, html: `Title ${i}`, class: ['role-title'] },
       { id: `b${i}`, type: 'text', x: 80, y: 200, w: 800, h: 600, html: `Body text of slide ${i}` },
       { id: `f${i}`, type: 'html', x: 900, y: 200, w: 900, h: 800, html: figure(i % 10 === 0 ? 1_000_000 : 250_000, i) },
+      // A picture on every sixth slide, for the agents to replace back and forth.
+      ...(i % 6 === 0 ? [{ id: `p${i}`, type: 'image', x: 80, y: 820, w: 320, h: 180, src: STALL_PICTURES[0] }] : []),
     ],
   }));
   return parseDeck({ ...emptyDeck('Big deck'), slides });
@@ -121,8 +126,11 @@ describe(REAL_DECK ? `collaboration on ${REAL_DECK}` : 'collaboration on a 20 MB
         filter: (source) => !SERVER_STATE.some((name) => source === join(REAL_DECK, name)),
       });
     } else {
-      await mkdir(join(rootDir, DECK_ID));
+      await mkdir(join(rootDir, DECK_ID, 'assets'), { recursive: true });
       await saveDeck(join(rootDir, DECK_ID), bigDeck());
+      for (const picture of STALL_PICTURES) {
+        await cp(join(process.cwd(), 'decks', 'demo-deck', 'assets', 'swatch.png'), join(rootDir, DECK_ID, picture));
+      }
     }
     server = await startCollabServerProcess({ rootDir, localAgents: true, measureStalls: true });
   }, 60_000);
@@ -151,6 +159,7 @@ describe(REAL_DECK ? `collaboration on ${REAL_DECK}` : 'collaboration on a 20 MB
 
     const end = Date.now() + SECONDS * 1000;
     const typed = new Map<string, string>();
+    let relinked = 0;
 
     const human = async ({ peer, deck }: { peer: Peer; deck: Deck }, index: number) => {
       // Each person in their own text box, on their own slide.
@@ -176,7 +185,7 @@ describe(REAL_DECK ? `collaboration on ${REAL_DECK}` : 'collaboration on a 20 MB
       while (Date.now() < end) {
         round += 1;
         const slide = deck.slides[(10 + index * 20 + (round % 10)) % deck.slides.length];
-        const action = round % 4;
+        const action = round % 5;
         const target = slide.elements.find((element) => element.type === 'html')
           ?? slide.elements.find((element) => element.type === 'text');
         if (action === 0 && target) {
@@ -190,6 +199,15 @@ describe(REAL_DECK ? `collaboration on ${REAL_DECK}` : 'collaboration on a 20 MB
           peer.txn([{ op: 'insertSlides', afterSlideId: slide.id, slides: [copy] }]);
         } else if (action === 2) {
           peer.txn([{ op: 'deleteSlide', slideId: `agent${index}-${round - 1}` }]);
+        } else if (action === 4 && !REAL_DECK) {
+          // `./deck asset relink`: every picture use, deck-wide, through the server.
+          const [from, to] = round % 2 === 0 ? STALL_PICTURES : [...STALL_PICTURES].reverse();
+          const relink = await fetch(`${base}/api/agent-mirror/relink?deck=${DECK_ID}`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', 'x-deckwerk-bridge': '1' },
+            body: JSON.stringify({ old: from, src: to }),
+          });
+          if (relink.ok && ((await relink.json()) as { applied?: boolean }).applied) relinked += 1;
         } else {
           // What a bridge does on (re)connect: list the mirror, which flushes the session.
           await fetch(`${base}/api/agent-mirror/files?deck=${DECK_ID}`, { headers: { 'x-deckwerk-bridge': '1' } });
@@ -225,5 +243,7 @@ describe(REAL_DECK ? `collaboration on ${REAL_DECK}` : 'collaboration on a 20 MB
       + `longest blocks (ms after start, ms, of which GC): ${JSON.stringify(report.blocks.slice(0, 8))}`;
     console.log(summary);
     expect(report.maxMs, summary).toBeLessThan(STALL_BUDGET_MS);
+    // The deck-wide picture swaps were part of that load, not refused.
+    if (!REAL_DECK) expect(relinked).toBeGreaterThan(0);
   }, 120_000);
 });

@@ -51,6 +51,10 @@ import {
 import { adoptAuthoredIds, htmlSyncSummary, insertionAnchor, pageStampOf, stampPage, type PageStamp } from '@shared/htmlSlides.js';
 import { DECK_FILE, importAsset, importWebPage, loadDeck, loadTheme, saveDeck, saveTheme } from '../main/deckStore.js';
 import { AUDIO_BOX, encodeWaveform } from '@shared/audio.js';
+import {
+  planRelink, relinkDisplayName, relinkKindOfPath, relinkOperations, relinkPlanChanges, relinkRefusal,
+  relinkUseCount, relinkWarningText, resolveRelinkSource, type RelinkTarget,
+} from '@shared/mediaRelink.js';
 import { listDeckVersions, readDeckVersion, VERSIONS_DIR, writeDeckVersion } from '../main/deckVersions.js';
 import { injectWebBridgeRuntime } from '@shared/webBridge.js';
 import { measureBuiltTextOverflows } from './compileHtml.js';
@@ -140,6 +144,11 @@ Everything else:
                                           overflows and unclosed maths (scoped
                                           to your slides)
   asset import <deck> <paths...>          copy media into assets/, probed
+  asset relink <deck> <old> <new-file> [--element <id>]
+                                          replace a picture, video or sound
+                                          everywhere it is used (or on one
+                                          object), boxes unchanged; also
+                                          repairs a file missing from assets/
   web import <deck> <page.html> [--after <slideId>] [--title <text>] [--no-poster]
                                           add one slide showing a complete HTML
                                           page — scripts and all — live in a
@@ -849,6 +858,7 @@ async function validateCommand(argv: string[], io: CliIo): Promise<number> {
 
 async function assetCommand(argv: string[], io: CliIo): Promise<number> {
   const [sub, ...rest] = argv;
+  if (sub === 'relink') return assetRelinkCommand(rest, io);
   if (sub !== 'import') {
     io.err(`Unknown asset command: ${sub ?? '(none)'}\n\n${USAGE}`);
     return EXIT_USAGE;
@@ -885,6 +895,118 @@ async function assetCommand(argv: string[], io: CliIo): Promise<number> {
   }
   io.out(json({ assets, failures }));
   return failures.length > 0 && assets.length === 0 ? EXIT_ERROR : EXIT_OK;
+}
+
+/**
+ * `asset relink`: put a new file where an old one is used — on every object,
+ * background, slide design and reference that shows it, or on one object with
+ * `--element` — by the rules the editor's "Replace…" follows
+ * (@shared/mediaRelink.ts): boxes never move, crops and trims are fixed up,
+ * a file of another kind is refused. The old file may already be gone from
+ * assets/: this is also how a missing file is repaired.
+ *
+ * The change is planned from the deck as it stands and pinned to that
+ * revision, so it never overwrites an edit made meanwhile: a conflict plans
+ * again from the newer deck (the desktop editor saves within moments).
+ */
+async function assetRelinkCommand(argv: string[], io: CliIo): Promise<number> {
+  const { flags, options, positional } = parseFlags(argv, ['element']);
+  ensureKnownFlags('asset relink', flags, []);
+  ensurePositionals('asset relink', positional, 3);
+  if (positional.length < 3) {
+    io.err('asset relink needs a deck folder, the file to replace (as the deck names it), and the new file');
+    return EXIT_USAGE;
+  }
+  const deckDir = resolveDeckDir(positional[0], io);
+  const newPath = resolve(io.cwd, positional[2]);
+  if (!existsSync(newPath)) {
+    io.err(`No such file: ${newPath}`);
+    return EXIT_ERROR;
+  }
+  const elementId = options.get('element');
+  const live = await liveContext(deckDir);
+  const host = hostedDecks.get(resolve(deckDir));
+  const readDeck = async (): Promise<Deck> => (host ? hostedLiveDeck(host) : loadDeck(deckDir));
+
+  const first = await readDeck();
+  const oldSrc = resolveRelinkSource(first, positional[1]);
+  if ('error' in oldSrc) {
+    io.err(oldSrc.error);
+    return EXIT_ERROR;
+  }
+  const oldKind = relinkKindOfPath(oldSrc.src);
+  const nameRefusal = relinkRefusal(oldKind, relinkKindOfPath(newPath));
+  if (nameRefusal) {
+    io.err(`Cannot replace ${oldSrc.src}: ${nameRefusal}`);
+    return EXIT_ERROR;
+  }
+  const asset = await importAsset(deckDir, newPath);
+  const refusal = relinkRefusal(oldKind, asset.kind);
+  if (refusal) {
+    io.err(`Cannot replace ${oldSrc.src}: ${refusal} (${asset.src} was added and is unused)`);
+    return EXIT_ERROR;
+  }
+  const target: RelinkTarget = {
+    src: asset.src, kind: asset.kind, width: asset.width, height: asset.height,
+    duration: asset.duration, waveform: asset.waveform ?? undefined,
+  };
+
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const deck = attempt === 0 ? first : await readDeck();
+    const plan = planRelink(deck, oldSrc.src, target, elementId ? { elementId } : {});
+    if (plan.elementGone) {
+      io.err(`No object ${elementId} in this deck`);
+      return EXIT_ERROR;
+    }
+    const reply = {
+      old: oldSrc.src,
+      src: asset.src,
+      kind: asset.kind,
+      uses: relinkUseCount(plan),
+      elements: plan.elements.map((change) => change.before.id),
+      slides: plan.slides,
+      slideDesigns: plan.masters,
+      warnings: relinkWarningText(plan),
+    };
+    if (asset.src === oldSrc.src) {
+      io.out(json({ status: 'unchanged', applied: false, message: `${oldSrc.src} is back in assets/; every use shows it again.`, ...reply }));
+      return EXIT_OK;
+    }
+    if (!relinkPlanChanges(plan)) {
+      io.err(elementId
+        ? `Object ${elementId} does not show ${oldSrc.src}`
+        : `Nothing in the deck uses ${oldSrc.src}`);
+      return EXIT_ERROR;
+    }
+    const transaction = {
+      version: 1 as const,
+      expectedRevision: deckRevision(deck),
+      label: elementId ? `Replace ${relinkDisplayName(oldSrc.src)} on one object` : `Replace ${relinkDisplayName(oldSrc.src)}`,
+      operations: relinkOperations(deck, plan),
+    };
+    if (!live) {
+      const result = await applyTransactionOffline(deckDir, transaction);
+      io.out(json({ status: 'applied', applied: true, revision: result.revision, live: false, ...reply }));
+      return EXIT_OK;
+    }
+    const response = await request(deckDir, { version: AGENT_PROTOCOL_VERSION, id: requestId(), kind: 'transaction', transaction });
+    if (response.status === 'applied') {
+      io.out(json({ status: 'applied', applied: true, revision: response.revision, live: true, ...reply }));
+      return EXIT_OK;
+    }
+    if (response.status !== 'conflict') {
+      io.err(response.message ?? 'The editor could not apply the replacement.');
+      return EXIT_ERROR;
+    }
+    // The open editor holds changes newer than what was read: let it save, then plan again.
+    if (!host) await new Promise((done) => setTimeout(done, 750));
+  }
+  io.out(json({
+    status: 'conflict',
+    message: 'The deck kept changing while the replacement was planned; nothing was replaced. Run the command again'
+      + ' (in the desktop editor, after it has saved).',
+  }));
+  return EXIT_CONFLICT;
 }
 
 /**

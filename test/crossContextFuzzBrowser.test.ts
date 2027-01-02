@@ -162,10 +162,13 @@ type OpName =
   | 'rail hop' | 'slide section round-trip' | 'undo' | 'redo' | 'undo round-trip' | 'delete selection'
   | 'cmd+a' | 'click with stray hover' | 'rail multi-delete' | 'stack key' | 'spelling fix'
   | 'size from sidebar' | 'flip from sidebar' | 'viewport gesture' | 'pen abandoned' | 'pen line undone'
-  | 'present in editor' | 'present in window' | 'present shortcut' | 'video badge preference' | 'style round-trip' | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'sound shown as icon and undone';
+  | 'present in editor' | 'present in window' | 'present shortcut' | 'video badge preference' | 'style round-trip' | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'sound shown as icon and undone'
+  | 'picture replaced and undone';
 
 /** A real mp3, pasted as a file copied in the file manager would be. */
 const TONE_BASE64 = readFileSync(join(process.cwd(), 'test', 'fixtures', 'media', 'tone.mp3')).toString('base64');
+/** An 8×6 purple PNG: a picture of another shape and colour than the fixture's. */
+const SWAP_PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAgAAAAGCAIAAABxZ0isAAAACXBIWXMAAAABAAAAAQBPJcTWAAAAFElEQVR4nGOssnjDgA2wYBWlkwQA9e4BtP/KUt8AAAAASUVORK5CYII=';
 
 interface Violation { seed: number; step: number; op: OpName; oracle: string; detail: string }
 
@@ -473,6 +476,7 @@ function chooseOp(next: () => number, pre: CrossState): OpName {
     add('line bent and undone', 1);
     if (targets.length >= 2) add('build multi-delete', 1);
     add('sound shown as icon and undone', 1);
+    if (pre.elements.includes(IMAGE)) add('picture replaced and undone', 1);
   }
   return pick(next, ops);
 }
@@ -964,6 +968,9 @@ async function performOp(
       // build that plays it; Props → Audio → Show → Icon (a real click)
       // reshapes it; two undos take back the look and then the paste.
       const before = await session.deckSnapshot();
+      // The sound this paste adds, not one an earlier redo brought back.
+      const audioBefore = JSON.stringify(await session.cdp.evaluate<string[]>(
+        `window.store.slide.elements.filter((e) => e.type === 'audio').map((e) => e.id)`));
       await session.clickEmpty();
       await session.cdp.evaluate(`(() => {
         const bytes = Uint8Array.from(atob(${JSON.stringify(TONE_BASE64)}), (c) => c.charCodeAt(0));
@@ -974,7 +981,8 @@ async function performOp(
       })()`);
       const soundOf = () => session.cdp.evaluate<{ id: string; display: string; w: number; build: boolean } | null>(`(() => {
         const slide = window.store.slide;
-        const el = slide.elements.find((e) => e.type === 'audio' && !e.src.startsWith('pending:'));
+        const el = slide.elements.find((e) => e.type === 'audio' && !e.src.startsWith('pending:')
+          && !${audioBefore}.includes(e.id));
         return el ? {
           id: el.id, display: el.display, w: el.w,
           build: slide.timeline.some((t) => t.action.target === el.id && t.action.type === 'play' && t.trigger.on === 'click'),
@@ -989,6 +997,9 @@ async function performOp(
         flag('census', 'pasting a sound file put no sound on the slide');
         return 'resync';
       }
+      // Pasted here and undone below: a later redo may bring it back, which is
+      // not undo materialising something new (as for the pen's lines).
+      producedIds.add(`${(await session.state()).slideIndex}:${sound.id}`);
       if (!sound.build) flag('census', 'a pasted sound came without the click build that plays it');
       const selected = (await session.state()).selection;
       if (selected.join('|') !== sound.id) flag('routing', `a pasted sound left the selection [${selected.join(', ')}]`);
@@ -1007,6 +1018,87 @@ async function performOp(
       await wait(250);
       const after = await session.deckSnapshot();
       if (after !== before) flag('undoRoundTrip', `two undos did not take back the pasted sound; diff: ${firstDiff(before, after)}`);
+      return 'resync';
+    }
+    case 'picture replaced and undone': {
+      // Right-click the picture → Replace… → a file from the chooser: the
+      // picture shows the new file in the same box, the selection stays,
+      // and one undo restores the deck exactly.
+      const before = await session.deckSnapshot();
+      const imageOf = () => session.cdp.evaluate<{ src: string; box: string } | null>(`(() => {
+        const el = window.store.slide.elements.find((e) => e.id === ${JSON.stringify(IMAGE)});
+        return el ? { src: el.src, box: [el.x, el.y, el.w, el.h, el.rot].join(',') } : null;
+      })()`);
+      const original = await imageOf();
+      if (!original) return 'resync';
+      await session.cdp.rightClick(`#canvas [data-element-id="${IMAGE}"]`, 'picture context menu');
+      // Replace… is for one object: right-clicking inside a larger selection
+      // keeps it, and then the menu rightly has no Replace….
+      if ((await session.state()).selection.length !== 1) {
+        await session.key('Escape', 27);
+        return 'resync';
+      }
+      const offered = await session.cdp.evaluate<boolean>(
+        `[...document.querySelectorAll('#ctx-menu button')].some((b) => b.textContent === 'Replace…')`);
+      if (!offered) {
+        flag('census', 'the picture\'s right-click menu has no Replace…');
+        await session.key('Escape', 27);
+        return 'resync';
+      }
+      // Nobody is there to answer a real file chooser: one left open keeps
+      // Chromium refusing pop-ups (In Window) for the rest of the walk, so
+      // the chooser is intercepted and the file handed to the input.
+      await session.cdp.call('Page.enable');
+      await session.cdp.call('Page.setInterceptFileChooserDialog', { enabled: true });
+      await session.cdp.clickByText('#ctx-menu button', 'Replace…');
+      const selectedBefore = (await session.state()).selection.join('|');
+      let chosen = false;
+      for (let tries = 0; !chosen && tries < 30; tries++) {
+        chosen = await session.cdp.evaluate<boolean>(`(() => {
+          const input = document.querySelector('input[data-media-replace-input]');
+          if (!input) return false;
+          const bytes = Uint8Array.from(atob(${JSON.stringify(SWAP_PNG_BASE64)}), (c) => c.charCodeAt(0));
+          const transfer = new DataTransfer();
+          transfer.items.add(new File([bytes], 'swap.png', { type: 'image/png' }));
+          input.files = transfer.files;
+          input.dispatchEvent(new Event('change'));
+          return true;
+        })()`);
+        if (!chosen) await wait(50);
+      }
+      if (!chosen) {
+        flag('census', 'Replace… opened no file chooser');
+        return 'resync';
+      }
+      // A file used elsewhere too makes it ask; this step replaces one picture.
+      for (let tries = 0; tries < 10; tries++) {
+        const asked = await session.cdp.evaluate<boolean>(`Boolean(document.querySelector('.confirm-dialog'))`);
+        if (asked) {
+          await session.cdp.clickByText('.confirm-dialog button', 'Only this one');
+          break;
+        }
+        if ((await imageOf())?.src !== original.src) break;
+        await wait(50);
+      }
+      let replaced = await imageOf();
+      for (let tries = 0; replaced?.src === original.src && tries < 60; tries++) {
+        await wait(100);
+        replaced = await imageOf();
+      }
+      if (!replaced || replaced.src === original.src) {
+        flag('census', 'Replace… did not put the chosen file on the picture');
+        return 'resync';
+      }
+      if (replaced.box !== original.box) flag('census', `Replace… moved the picture: ${original.box} → ${replaced.box}`);
+      const selectedAfter = (await session.state()).selection.join('|');
+      if (selectedAfter !== selectedBefore) {
+        flag('routing', `Replace… changed the selection from [${selectedBefore}] to [${selectedAfter}]`);
+      }
+      await session.clickEmpty();
+      await session.chord('z', 'KeyZ', 90, MOD);
+      await wait(250);
+      const after = await session.deckSnapshot();
+      if (after !== before) flag('undoRoundTrip', `one undo did not take back the replaced picture; diff: ${firstDiff(before, after)}`);
       return 'resync';
     }
     case 'rail multi-delete': {

@@ -61,6 +61,11 @@ Everything else:
   say       <text> [--slide <id|number>]  post to the chat as yourself, the agent
   asset import <paths...>                 import media through the server; the JSON
                                           output tells you the final assets/… src
+  asset relink <old> <new-file> [--element <id>]
+                                          replace a picture, video or sound
+                                          everywhere it is used (or on one
+                                          object), boxes unchanged; also
+                                          repairs a file missing from assets/
   web check <page.html> [--size <WxH>]    run an interactive page in the server's
                                           browser: errors, overflow, network use
   web add <page.html> [--size <WxH>] [--title <text>]
@@ -193,6 +198,52 @@ async function slideScope(flags, options) {
     return ids.join(',');
   }
   return null;
+}
+
+/** Upload a file, and bring the processed copy into the mirror so local checks see it at once. */
+async function uploadAsset(path) {
+  const imported = await api('/api/upload', { name: basename(path) }, { method: 'POST', body: readFileSync(path) });
+  const local = join(ROOT, imported.src);
+  if (!existsSync(local)) {
+    const response = await fetch(apiUrl('/api/agent-mirror/file', { path: imported.src }), {
+      headers: { 'x-deckwerk-bridge': '1' },
+    });
+    if (response.ok) {
+      mkdirSync(dirname(local), { recursive: true });
+      writeFileSync(local, Buffer.from(await response.arrayBuffer()));
+    }
+  }
+  return imported;
+}
+
+/**
+ * `asset relink <old> <new-file> [--element <id>]`: upload the new file, then
+ * ask the server to put it wherever the old one is used. The server applies
+ * the editor's own rules and everyone in the deck sees the swap land.
+ */
+async function assetRelink(argv) {
+  const { flags, options, positional } = parseArgs(argv, ['element']);
+  if (flags.size > 0) fail(`Unknown flag --${[...flags][0]} for asset relink`, EXIT_USAGE);
+  const [old, rawPath] = positional[0] === '.' ? positional.slice(1) : positional;
+  if (!old || !rawPath) fail('usage: ./deck asset relink <old> <new-file> [--element <id>]', EXIT_USAGE);
+  const path = resolve(process.cwd(), rawPath);
+  if (!existsSync(path)) fail(`No such file: ${path}`);
+  const imported = await uploadAsset(path);
+  const result = await api('/api/agent-mirror/relink', {}, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      old,
+      src: imported.src,
+      ...(options.has('element') ? { elementId: options.get('element') } : {}),
+      width: imported.width ?? null,
+      height: imported.height ?? null,
+      duration: imported.duration ?? null,
+      ...(imported.waveform ? { waveform: imported.waveform } : {}),
+    }),
+  });
+  out(result);
+  return EXIT_OK;
 }
 
 async function main(argv) {
@@ -419,6 +470,7 @@ async function main(argv) {
       return result.ok === false ? EXIT_ERROR : EXIT_OK;
     }
     case 'asset': {
+      if (rest[0] === 'relink') return assetRelink(rest.slice(1));
       const [verb, ...rawPaths] = rest;
       const paths = rawPaths[0] === '.' ? rawPaths.slice(1) : rawPaths;
       if (verb !== 'import' || paths.length === 0) fail('usage: ./deck asset import <paths...>', EXIT_USAGE);
@@ -427,21 +479,9 @@ async function main(argv) {
       for (const raw of paths) {
         const path = resolve(process.cwd(), raw);
         try {
-          const bytes = readFileSync(path);
-          const imported = await api('/api/upload', { name: basename(path) }, { method: 'POST', body: bytes });
-          // Bring the processed file (hashed, maybe transcoded) into the mirror
+          // The processed file (hashed, maybe transcoded) lands in the mirror
           // right away so a page can reference it before the sync catches up.
-          const local = join(ROOT, imported.src);
-          if (!existsSync(local)) {
-            const response = await fetch(apiUrl('/api/agent-mirror/file', { path: imported.src }), {
-              headers: { 'x-deckwerk-bridge': '1' },
-            });
-            if (response.ok) {
-              mkdirSync(dirname(local), { recursive: true });
-              writeFileSync(local, Buffer.from(await response.arrayBuffer()));
-            }
-          }
-          assets.push(imported);
+          assets.push(await uploadAsset(path));
         } catch (error) {
           failures.push({ path, message: error.message });
         }

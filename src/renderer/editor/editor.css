@@ -3930,6 +3930,9 @@ button.morph-object-hit.selected-source:hover:not(:disabled) {
   backdrop-filter: blur(8px);
 }
 
+/* A question asked from a toolbar popover (.panel-popover, 10020) must not open under it. */
+.workflow-overlay.over-panel-popover { z-index: 10020; }
+
 .workflow-dialog {
   display: flex;
   width: min(560px, calc(100vw - 56px));

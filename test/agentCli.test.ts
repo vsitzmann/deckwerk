@@ -800,6 +800,115 @@ describe('slide-agent CLI', { timeout: 60_000 }, () => {
     }, 180_000);
   });
 
+  describe('asset relink', () => {
+    const fixtures = join(process.cwd(), 'decks', 'demo-deck', 'assets');
+    let oldSrc = '';
+
+    /** Two objects and a background using one picture; returns the new file's path. */
+    async function deckUsingOnePicture(): Promise<{ wide: string; square: string }> {
+      const png = join(dir, 'chart.png');
+      await copyFile(join(fixtures, 'swatch.png'), png);
+      const imported = await parsed('asset', 'import', dir, png);
+      oldSrc = imported.json.assets[0].src;
+      const deck = await onDisk();
+      deck.slides[0].elements.push(
+        { id: 'pic-a', type: 'image', x: 10, y: 20, w: 400, h: 300, rot: 0, z: 2, src: oldSrc, alt: 'chart.png' } as never,
+        { id: 'pic-b', type: 'image', x: 500, y: 20, w: 400, h: 300, rot: 0, z: 3, src: oldSrc, alt: 'Results' } as never,
+      );
+      deck.slides[1].background = { color: null, image: oldSrc };
+      await writeDeck(deck);
+      const wide = join(dir, 'chart-v2.png');
+      const square = join(dir, 'logo.png');
+      await run(getFfmpegPath(), ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=blue:s=400x300', '-frames:v', '1', wide]);
+      await run(getFfmpegPath(), ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'color=c=green:s=200x200', '-frames:v', '1', square]);
+      return { wide, square };
+    }
+
+    const srcOf = (deck: Deck, slide: number, id: string) =>
+      (deck.slides[slide].elements.find((el) => el.id === id) as { src: string }).src;
+
+    it('replaces every use, named as a person named the file, and never moves a box', async () => {
+      const { wide } = await deckUsingOnePicture();
+      const { code, json } = await parsed('asset', 'relink', dir, 'chart.png', wide);
+      expect(code).toBe(EXIT_OK);
+      expect(json).toMatchObject({ status: 'applied', live: false, old: oldSrc, uses: 3, elements: ['pic-a', 'pic-b'], slides: ['slide-1', 'slide-2'] });
+      expect(json.src).toMatch(/^assets\/chart-v2\.[0-9a-f]{8}\.png$/);
+      const deck = await onDisk();
+      expect(srcOf(deck, 0, 'pic-a')).toBe(json.src);
+      expect(srcOf(deck, 0, 'pic-b')).toBe(json.src);
+      expect(deck.slides[1].background.image).toBe(json.src);
+      const a = deck.slides[0].elements.find((el) => el.id === 'pic-a')!;
+      expect([a.x, a.y, a.w, a.h]).toEqual([10, 20, 400, 300]);
+    });
+
+    it('replaces one object with --element', async () => {
+      const { square } = await deckUsingOnePicture();
+      const { code, json } = await parsed('asset', 'relink', dir, oldSrc, square, '--element', 'pic-b');
+      expect(code).toBe(EXIT_OK);
+      expect(json.elements).toEqual(['pic-b']);
+      const deck = await onDisk();
+      expect(srcOf(deck, 0, 'pic-a')).toBe(oldSrc);
+      expect(srcOf(deck, 0, 'pic-b')).toBe(json.src);
+      expect(deck.slides[1].background.image).toBe(oldSrc);
+    });
+
+    it('refuses another kind of file before adding it, and names only files the deck uses', async () => {
+      await deckUsingOnePicture();
+      const clip = join(dir, 'clip.mp4');
+      await copyFile(join(fixtures, 'testclip.mp4'), clip);
+      const wrong = await cli('asset', 'relink', dir, 'chart.png', clip);
+      expect(wrong.code).toBe(EXIT_ERROR);
+      expect(wrong.stderr).toContain('A picture can only be replaced with another picture, not a video.');
+      expect((await readdir(join(dir, 'assets'))).some((name) => name.startsWith('clip'))).toBe(false);
+
+      const outside = await cli('asset', 'relink', dir, '../../etc/hosts', clip);
+      expect(outside.code).toBe(EXIT_ERROR);
+      expect(outside.stderr).toContain('The deck does not use ../../etc/hosts');
+    });
+
+    it('repairs a file missing from assets/', async () => {
+      const { wide } = await deckUsingOnePicture();
+      await rm(join(dir, oldSrc));
+      const { code, json } = await parsed('asset', 'relink', dir, 'chart.png', wide);
+      expect(code).toBe(EXIT_OK);
+      expect(json.uses).toBe(3);
+      expect(srcOf(await onDisk(), 0, 'pic-a')).toBe(json.src);
+    });
+
+    it('goes through an open editor, and plans again when it holds a newer deck', async () => {
+      const { wide } = await deckUsingOnePicture();
+      await writeSidecar({});
+      const paths = agentRuntimePaths(dir);
+      const seen: AgentTransaction[] = [];
+      const editor = (async () => {
+        for (let i = 0; i < 400 && seen.length < 2; i++) {
+          const names = (await readdir(paths.inbox).catch(() => [] as string[]))
+            .filter((name) => !seen.some((tx) => (tx as { id?: string }).id === name));
+          for (const name of names) {
+            const request = JSON.parse(await readFile(join(paths.inbox, name), 'utf8'));
+            seen.push({ ...request.transaction, id: name });
+            await rm(join(paths.inbox, name));
+            // The first time, the editor holds an edit not yet saved.
+            const status = seen.length === 1 ? 'conflict' : 'applied';
+            await writeFile(join(paths.responses, name), JSON.stringify({
+              version: 1, id: request.id, status, revision: status === 'applied' ? 'r-new' : 'r-editor',
+            }), 'utf8');
+          }
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      })();
+      const { code, json } = await parsed('asset', 'relink', dir, 'chart.png', wide);
+      await editor;
+      expect(code).toBe(EXIT_OK);
+      expect(json).toMatchObject({ status: 'applied', live: true, revision: 'r-new' });
+      expect(seen).toHaveLength(2);
+      // Each attempt is pinned to the deck it was planned from, never sent blind.
+      expect(seen[1].expectedRevision).toBe(deckRevision(await onDisk()));
+      // Nothing was written behind the editor's back.
+      expect(srcOf(await onDisk(), 0, 'pic-a')).toBe(oldSrc);
+    });
+  });
+
   it('carries an agent through create, import, reference, validate and inspect', async () => {
     // The end-to-end shape the plan describes: research happens elsewhere, and
     // what lands in the deck is slides, media and a plain-text citation.

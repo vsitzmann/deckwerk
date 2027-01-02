@@ -147,6 +147,7 @@ export function capabilities(): Capability[] {
       notes: [
         'fit: contain preserves the whole figure; cover crops to the box; fill stretches to it, distorting the picture — reach for it only deliberately.',
         'Import media with `slide-agent asset import` — never reference a path outside the deck.',
+        'To swap the file behind pictures already placed — a new version of a figure — run `slide-agent asset relink <deck> <old> <new-file>` (every use, backgrounds and slide designs included) or add `--element <id>` for one object. Boxes keep their size and position; it also repairs a file missing from assets/.',
       ],
       elements: [
         text('cap-image-title', 'Images', TITLE, { class: ['role-title'] }),

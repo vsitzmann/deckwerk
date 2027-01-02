@@ -9,6 +9,7 @@ import {
   MEDIA_KIND_LABELS,
   assetPathsIn,
   buildMediaIndex,
+  deckReferencedAssets,
   filterMediaItems,
   findUnusedAssets,
   formatBytes,
@@ -24,7 +25,9 @@ import {
 } from '@shared/mediaIndex.js';
 import { renderElement } from '../player/render.js';
 import { freezePreviewVideos, releasePreviewVideos } from '../player/previewPoster.js';
+import { relinkKindOfPath, type RelinkKind } from '@shared/mediaRelink.js';
 import { showConfirmDialog } from './confirmDialog.js';
+import { replaceMedia, type ReplaceMode } from './mediaReplace.js';
 import type { OperationHandle } from './operationProgress.js';
 import type { EditorStore } from './store.js';
 
@@ -97,6 +100,16 @@ export class MediaPanel {
   /** Thumbnails by source, kept across renders so nothing reloads. */
   private thumbs = new Map<string, HTMLElement>();
   private historyRefs: Set<string> | null = null;
+  /**
+   * When each file the deck uses was first seen, as the listing request count
+   * at the time. A file is missing only when a listing *started after* it
+   * appeared lacks it: a file just dropped is not yet listed, and must not
+   * flash "Missing" while the next listing is on its way.
+   */
+  private seenAt = new Map<string, number>();
+  /** The request number of the listing now held. */
+  private listedRequest = 0;
+  private replacing = false;
 
   private stale = true;
   private renderQueued = false;
@@ -246,6 +259,7 @@ export class MediaPanel {
 
   render(): void {
     this.stale = false;
+    this.noteSources();
     const { deck, slideIndex } = this.store.get();
     this.renderedDeck = deck;
     this.renderedSlide = slideIndex;
@@ -334,11 +348,21 @@ export class MediaPanel {
       body.appendChild(title);
     }
 
+    const missing = this.confirmedMissing(item.src);
+    if (missing) {
+      row.dataset.mediaMissing = 'true';
+      const tag = document.createElement('span');
+      tag.className = 'media-missing-tag';
+      tag.textContent = 'Missing';
+      tag.title = `${item.src} is not in the deck's assets/ folder. Use Find… to point at it.`;
+      name.after(tag);
+    }
+
     const slides = document.createElement('div');
     slides.className = 'media-slides';
     const label = document.createElement('span');
     label.textContent = item.slides.length === 1 ? 'Slide' : 'Slides';
-    slides.appendChild(label);
+    if (item.slides.length > 0) slides.appendChild(label);
     for (const index of item.slides) {
       const link = document.createElement('button');
       link.type = 'button';
@@ -351,7 +375,32 @@ export class MediaPanel {
       link.addEventListener('click', () => this.reveal(item, index));
       slides.appendChild(link);
     }
+    if (item.designs.length > 0) {
+      const designs = document.createElement('span');
+      designs.className = 'media-designs';
+      designs.textContent = item.designs.length === 1 ? 'Slide design' : `${item.designs.length} slide designs`;
+      designs.title = `Used by the ${item.designs.join(', ')} slide ${item.designs.length === 1 ? 'design' : 'designs'}`;
+      slides.appendChild(designs);
+    }
     body.appendChild(slides);
+    const replaceable = this.replaceableKind(item);
+    if (replaceable && !this.store.editLocked) {
+      const replace = document.createElement('button');
+      replace.type = 'button';
+      replace.className = 'ghost media-replace';
+      replace.textContent = missing ? 'Find…' : 'Replace…';
+      const word = MEDIA_KIND_LABELS[item.kind].toLowerCase();
+      replace.title = missing
+        ? `Point at ${item.name} wherever it is now, or drop it here, to repair every use`
+        : `Replace this ${word} everywhere it is used, or drop a file here`;
+      replace.setAttribute('aria-label', missing
+        ? `Find ${item.name}`
+        : `Replace ${item.name} everywhere it is used`);
+      replace.disabled = this.replacing;
+      replace.addEventListener('click', () => void this.replace(item.src, replaceable, missing ? 'find' : 'everywhere', undefined, replace));
+      body.appendChild(replace);
+      this.acceptFileDrop(row, item.src, replaceable, missing ? 'find' : 'everywhere');
+    }
     row.appendChild(body);
 
     const add = document.createElement('button');
@@ -392,6 +441,154 @@ export class MediaPanel {
       const meta = row.querySelector('.media-meta');
       if (meta) meta.textContent = this.metaText(item);
     }
+  }
+
+  /* --- replacing and finding files ---------------------------------------------- */
+
+  /** The kind of file a row's file can be replaced with, or null (web pages, unknown files). */
+  private replaceableKind(item: Pick<MediaItem, 'src' | 'kind'>): RelinkKind | null {
+    if (item.kind === 'web') return null;
+    return relinkKindOfPath(item.src) ?? (item.kind === 'image' || item.kind === 'video' || item.kind === 'audio' ? item.kind : null);
+  }
+
+  /** Every file the deck refers to that could be found again: pictures, videos, sounds. */
+  private missingCandidates(): string[] {
+    const { deck } = this.store.get();
+    return [...deckReferencedAssets(deck)]
+      .filter((src) => src.startsWith('assets/') && src !== deck.theme && relinkKindOfPath(src) !== null);
+  }
+
+  private noteSources(): void {
+    for (const src of this.missingCandidates()) {
+      if (!this.seenAt.has(src)) this.seenAt.set(src, this.listingRequest);
+    }
+  }
+
+  /** True when a listing started after the file appeared in the deck does not have it. */
+  private confirmedMissing(src: string): boolean {
+    if (!this.listing) return false;
+    const seen = this.seenAt.get(src);
+    if (seen === undefined || seen >= this.listedRequest) return false;
+    return !this.listing.files.some((file) => file.path === src);
+  }
+
+  /** Files the deck uses that the assets/ folder no longer has. */
+  missingFiles(): string[] {
+    return this.missingCandidates().filter((src) => this.confirmedMissing(src));
+  }
+
+  /** Uses a swap leaves alone, for the confirmation: the theme and web pages. */
+  private untouchedUses(src: string): string[] {
+    if (!this.listing) return [];
+    const uses: string[] = [];
+    if (this.listing.themeRefs.includes(src)) uses.push(`the theme (${this.store.get().deck.theme})`);
+    for (const [page, refs] of Object.entries(this.listing.pageRefs)) {
+      if (refs.includes(src)) uses.push(`the web page ${page.replace(/^assets\//, '')}`);
+    }
+    return uses;
+  }
+
+  /** Let a file from Finder or Explorer be dropped on a row to replace (or find) its file. */
+  private acceptFileDrop(target: HTMLElement, src: string, kind: RelinkKind, mode: Exclude<ReplaceMode, 'one'>): void {
+    const carriesFile = (event: DragEvent): boolean => {
+      const types = Array.from(event.dataTransfer?.types ?? []);
+      return types.includes('Files') && !types.includes(MEDIA_DRAG_TYPE);
+    };
+    target.addEventListener('dragover', (event) => {
+      if (!carriesFile(event) || this.replacing) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'copy';
+      target.classList.add('is-drop-target');
+    });
+    target.addEventListener('dragleave', (event) => {
+      if (event.relatedTarget instanceof Node && target.contains(event.relatedTarget)) return;
+      target.classList.remove('is-drop-target');
+    });
+    target.addEventListener('drop', (event) => {
+      target.classList.remove('is-drop-target');
+      if (!carriesFile(event)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const file = event.dataTransfer?.files[0];
+      if (file && !this.replacing) void this.replace(src, kind, mode, file, null);
+    });
+  }
+
+  /** Replace a file everywhere it is used, or find a missing one (mediaReplace.ts). */
+  async replace(
+    src: string,
+    kind: RelinkKind,
+    mode: Exclude<ReplaceMode, 'one'>,
+    file?: File,
+    returnFocus?: HTMLElement | null,
+  ): Promise<void> {
+    if (this.replacing) return;
+    this.replacing = true;
+    this.render();
+    try {
+      await replaceMedia({
+        store: this.store,
+        mode,
+        oldSrc: src,
+        oldKind: kind,
+        file,
+        untouchedUses: this.untouchedUses(src),
+        setStatusMessage: this.options.setStatusMessage,
+        beginOperation: this.options.beginOperation,
+        returnFocus,
+      });
+    } finally {
+      this.replacing = false;
+      this.render();
+      // The new file's size, and the old one under "Unused files", come from the folder.
+      this.refreshListing();
+    }
+  }
+
+  /**
+   * Missing files no row shows: ones only text, HTML or a style refers to.
+   * A missing file with a row is tagged there instead.
+   */
+  private renderMissingWithoutRow(section: HTMLElement): void {
+    const listed = new Set(this.items().map((item) => item.src));
+    const missing = this.missingFiles().filter((src) => !listed.has(src));
+    if (missing.length === 0) return;
+    const head = document.createElement('div');
+    head.className = 'insp-subtitle-row';
+    const heading = document.createElement('h4');
+    heading.className = 'insp-subtitle';
+    heading.textContent = 'Missing files';
+    head.appendChild(heading);
+    const list = document.createElement('div');
+    list.className = 'media-unused-list media-missing-list';
+    list.setAttribute('role', 'list');
+    for (const src of missing) {
+      const kind = relinkKindOfPath(src);
+      if (!kind) continue;
+      const row = document.createElement('div');
+      row.className = 'media-unused-item media-missing-item';
+      row.setAttribute('role', 'listitem');
+      row.dataset.assetPath = src;
+      row.title = `${src} is referenced in text or HTML on a slide, but is not in assets/`;
+      const name = document.createElement('span');
+      name.className = 'media-unused-name';
+      name.textContent = src.replace(/^assets\//, '');
+      row.appendChild(name);
+      if (!this.store.editLocked) {
+        const find = document.createElement('button');
+        find.type = 'button';
+        find.className = 'ghost media-replace';
+        find.textContent = 'Find…';
+        find.setAttribute('aria-label', `Find ${name.textContent}`);
+        find.disabled = this.replacing;
+        find.addEventListener('click', () => void this.replace(src, kind, 'find', undefined, find));
+        row.appendChild(find);
+        this.acceptFileDrop(row, src, kind, 'find');
+      }
+      list.appendChild(row);
+    }
+    section.append(head, list);
   }
 
   /* --- thumbnails ----------------------------------------------------------- */
@@ -564,6 +761,7 @@ export class MediaPanel {
     const call = api().listDeckAssets;
     const { dir } = this.store.get();
     if (!call || !dir) return;
+    this.noteSources();
     const request = ++this.listingRequest;
     this.listingLoading = true;
     const deckName = dir.replace(/^\(collab\)\s*/, '').split('/').filter(Boolean).pop() ?? dir;
@@ -573,6 +771,7 @@ export class MediaPanel {
       .then((listing) => {
         if (request !== this.listingRequest) return;
         this.listing = listing;
+        this.listedRequest = request;
         this.listingError = null;
       }, (error: unknown) => {
         if (request !== this.listingRequest) return;
@@ -587,9 +786,9 @@ export class MediaPanel {
           this.stale = true;
           return;
         }
+        // Rows learn what is missing, and file sizes, from the listing.
+        this.renderList();
         this.renderUnused();
-        // File sizes arrived with the listing.
-        for (const item of this.items()) this.updateMeta(item.src);
       });
   }
 
@@ -597,7 +796,8 @@ export class MediaPanel {
   private relistIfNewFiles(): void {
     if (!this.listing || this.listingLoading) return;
     const known = new Set(this.listing.files.map((file) => file.path));
-    const fresh = this.items().some((item) => item.src.startsWith('assets/') && !known.has(item.src));
+    const fresh = this.items().some((item) => item.src.startsWith('assets/') && !known.has(item.src)
+      && !this.confirmedMissing(item.src));
     if (!fresh) return;
     if (this.relistTimer) clearTimeout(this.relistTimer);
     this.relistTimer = setTimeout(() => {
@@ -629,6 +829,7 @@ export class MediaPanel {
   private renderUnused(): void {
     const section = this.unusedSection;
     section.replaceChildren();
+    this.renderMissingWithoutRow(section);
     const head = document.createElement('div');
     head.className = 'insp-subtitle-row';
     const heading = document.createElement('h4');

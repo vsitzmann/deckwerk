@@ -35,6 +35,8 @@ import {
 } from './textFormatting.js';
 import { showPasteThemeDialog } from './pasteThemeDialog.js';
 import { createToolbarPicker } from './exportPicker.js';
+import { replaceMedia } from './mediaReplace.js';
+import type { OperationHandle } from './operationProgress.js';
 
 /**
  * Shell-independent wiring shared by the Electron editor and the browser
@@ -55,6 +57,8 @@ export interface ShellDeps {
   setStatusMessage: (text: string) => void;
   /** Delayed shared activity chrome for work that may cross the 500 ms mark. */
   runOperation?: <T>(message: string, action: () => Promise<T>) => Promise<T>;
+  /** The same chrome, for work that reports its own progress (a file being added). */
+  beginOperation?: (message: string) => OperationHandle;
   /** The stylesheet currently resolving semantic theme roles. */
   currentThemeCss?: () => string;
   /** Desktop only: open the destructive ffmpeg trim/crop window. */
@@ -671,8 +675,22 @@ export function makeContextActions(
       }
       // One file at a time, and only once it is one: a drop still uploading
       // has no bytes on the host yet.
-      if ((el.type === 'image' || el.type === 'video' || el.type === 'audio') && downloadOriginal && sel === 1 && !isPendingSrc(el.src)) {
-        items.push({ label: downloadOriginal.label, action: () => downloadOriginal.run(el) });
+      if ((el.type === 'image' || el.type === 'video' || el.type === 'audio') && sel === 1 && !isPendingSrc(el.src)) {
+        if (!store.editLocked) {
+          items.push({
+            label: 'Replace…',
+            action: () => void replaceMedia({
+              store,
+              mode: 'one',
+              oldSrc: el.src,
+              oldKind: el.type,
+              elementId: el.id,
+              setStatusMessage: deps.setStatusMessage,
+              beginOperation: deps.beginOperation,
+            }),
+          });
+        }
+        if (downloadOriginal) items.push({ label: downloadOriginal.label, action: () => downloadOriginal.run(el) });
       }
       if (el.type === 'text' && sel === 1) {
         items.unshift({ label: 'Edit text', action: () => canvas.beginTextEdit(el.id) }, 'separator');

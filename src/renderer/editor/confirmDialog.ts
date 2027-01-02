@@ -27,11 +27,34 @@ export interface ConfirmDialogOptions {
 }
 
 export function showConfirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
+  return showDialog(options).then((choice) => choice === 'confirm');
+}
+
+export interface ChoiceDialogOptions extends ConfirmDialogOptions {
+  /** A second way to go ahead, between Cancel and the confirm button. */
+  alternateLabel: string;
+}
+
+export type DialogChoice = 'confirm' | 'alternate' | 'cancel';
+
+/**
+ * The same dialog with two ways forward, such as "Only this one" and
+ * "Everywhere". The confirm button starts focused and is what Return picks;
+ * Return on the focused alternate picks it, as a button press would.
+ */
+export function showChoiceDialog(options: ChoiceDialogOptions): Promise<DialogChoice> {
+  return showDialog(options);
+}
+
+function showDialog(options: ConfirmDialogOptions & { alternateLabel?: string }): Promise<DialogChoice> {
   return new Promise((resolve) => {
     const returnFocus = options.returnFocus
       ?? (document.activeElement instanceof HTMLElement ? document.activeElement : null);
     const overlay = document.createElement('div');
     overlay.className = 'workflow-overlay';
+    // Asked from inside a toolbar popover (Media's Replace…): sit at the
+    // popover's level, and after it in the page, so the question is on top.
+    if (document.querySelector('.panel-popover')) overlay.classList.add('over-panel-popover');
 
     const dialog = document.createElement('section');
     dialog.className = `workflow-dialog confirm-dialog${options.className ? ` ${options.className}` : ''}`;
@@ -57,33 +80,41 @@ export function showConfirmDialog(options: ConfirmDialogOptions): Promise<boolea
     confirm.type = 'button';
     confirm.className = options.destructive ? 'danger' : 'primary';
     confirm.textContent = options.confirmLabel;
-    if (options.cancelLabel === null) actions.append(confirm);
-    else actions.append(cancel, confirm);
+    let alternate: HTMLButtonElement | null = null;
+    if (options.alternateLabel) {
+      alternate = document.createElement('button');
+      alternate.type = 'button';
+      alternate.textContent = options.alternateLabel;
+    }
+    if (options.cancelLabel !== null) actions.append(cancel);
+    if (alternate) actions.append(alternate);
+    actions.append(confirm);
 
     let finished = false;
-    const finish = (confirmed: boolean): void => {
+    const finish = (choice: DialogChoice): void => {
       if (finished) return;
       finished = true;
       overlay.remove();
       if (returnFocus?.isConnected) returnFocus.focus();
-      resolve(confirmed);
+      resolve(choice);
     };
-    cancel.addEventListener('click', () => finish(false));
-    confirm.addEventListener('click', () => finish(true));
+    cancel.addEventListener('click', () => finish('cancel'));
+    confirm.addEventListener('click', () => finish('confirm'));
+    alternate?.addEventListener('click', () => finish('alternate'));
     overlay.addEventListener('pointerdown', (event) => {
-      if (event.target === overlay) finish(false);
+      if (event.target === overlay) finish('cancel');
     });
     overlay.addEventListener('keydown', (event) => {
       if (event.key === 'Escape') {
         event.preventDefault();
         event.stopPropagation();
-        finish(false);
+        finish('cancel');
         return;
       }
       if (event.key === 'Enter' && !event.isComposing) {
         event.preventDefault();
         event.stopPropagation();
-        finish(event.target !== cancel);
+        finish(event.target === cancel ? 'cancel' : alternate && event.target === alternate ? 'alternate' : 'confirm');
         return;
       }
       // Nothing else typed here may reach the shortcuts behind the dialog:

@@ -35,6 +35,14 @@ are intentionally omitted.
 
 ## Media editing
 
+- [x] **P1 — Replace and relink media.** Right-click "Replace…" (one object)
+  and the Media panel's "Replace…" / "Find…" (every use, and files missing
+  from `assets/`) are shared code (`mediaReplace.ts`, `mediaPanel.ts`) over
+  `importAssetFiles`, which both shells provide. Agents get the same rules
+  through `slide-agent asset relink` and, on a hosted deck, `./deck asset
+  relink` (`/api/agent-mirror/relink`); all of them plan with
+  `@shared/mediaRelink.ts`.
+
 - [ ] **P0 — Video trim and crop.** Expose the desktop Trim & Crop workflow in
   the browser, backed by a deck-scoped server job with the same progress,
   cancellation, codec validation, and derived-asset behavior. The inspector
