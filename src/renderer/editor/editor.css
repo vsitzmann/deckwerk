@@ -3968,6 +3968,55 @@ button.morph-object-hit.selected-source:hover:not(:disabled) {
 .paste-theme-dialog { width: min(620px, calc(100vw - 48px)); }
 .confirm-dialog { width: min(440px, calc(100vw - 48px)); }
 .confirm-dialog-description { margin: 0; color: var(--text); line-height: 1.5; }
+/* PDF page picker: a dropped multi-page PDF's pages as thumbnails. */
+.workflow-dialog.pdf-page-picker {
+  width: min(760px, calc(100vw - 48px));
+  max-height: calc(100vh - 56px);
+  overflow: hidden;
+}
+.pdf-page-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: 12px;
+  min-height: 0;
+  max-height: min(520px, 60vh);
+  overflow-y: auto;
+  padding: 4px;
+  outline: none;
+}
+.pdf-page-tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 6px;
+  border: 2px solid transparent;
+  background: none;
+  color: var(--muted);
+  cursor: pointer;
+}
+.pdf-page-tile:hover { background: var(--panel-2); }
+.pdf-page-tile.selected { border-color: var(--accent); color: var(--text); }
+.pdf-page-grid:focus-visible .pdf-page-tile.selected { box-shadow: 0 0 0 2px var(--accent); }
+.pdf-page-thumb {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  aspect-ratio: 3 / 4;
+  background: var(--panel-2);
+  overflow: hidden;
+}
+.pdf-page-thumb img {
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+  box-shadow: 0 1px 3px rgb(0 0 0 / 40%);
+}
+.pdf-page-thumb.failed::after { content: '?'; color: var(--muted); font-size: 20px; }
+.pdf-page-number { font-size: 12px; font-variant-numeric: tabular-nums; }
+.pdf-page-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pdf-page-label { color: var(--muted); font-variant-numeric: tabular-nums; }
 /* Update available: the release notes scroll inside the dialog, so a long
    changelog never pushes the Download button off screen. */
 .confirm-dialog.update-dialog { width: min(560px, calc(100vw - 48px)); }

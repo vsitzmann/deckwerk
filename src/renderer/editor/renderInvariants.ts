@@ -27,9 +27,13 @@ import { releaseDecodedVideo } from '../player/decodedVideoPool.js';
 /** Nodes the editor adds on top of a player render; not part of the model. */
 const EDITOR_ONLY_SELECTOR = [
   '.video-editor-badge',
-  '.pending-hud',
-  '.pending-progress',
-  '.pending-preview',
+  // An upload placeholder's ring, label and local preview frame, which the
+  // uploading window paints after every render (pendingUploads.ts
+  // applyPendingHud). These were listed as .pending-hud, .pending-progress and
+  // .pending-preview, names nothing renders, so a slide patched in place
+  // mid-upload (a collab echo of the drop) reported the preview as drift.
+  '.pending-asset-hud',
+  '.pending-asset-preview',
   '[data-editor-only]',
 ].join(',');
 

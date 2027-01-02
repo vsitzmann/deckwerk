@@ -147,6 +147,7 @@ export function capabilities(): Capability[] {
       notes: [
         'fit: contain preserves the whole figure; cover crops to the box; fill stretches to it, distorting the picture — reach for it only deliberately.',
         'Import media with `slide-agent asset import` — never reference a path outside the deck.',
+        'A PDF shows one page: pdfPage picks it, counted from 1 (data-pdf-page="3" in HTML); leave it off for the first page.',
       ],
       elements: [
         text('cap-image-title', 'Images', TITLE, { class: ['role-title'] }),
