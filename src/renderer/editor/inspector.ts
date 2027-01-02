@@ -35,7 +35,7 @@ import type {
 import { type AlignMode, alignElements } from './align.js';
 import { sameDeckDrawing, type EditorStore } from './store.js';
 import { LAYOUT_LABELS, applySlideLayout, type SlideLayout } from './slideLayouts.js';
-import { elementFollowsLayout, layoutGeometryFor, realignElementToLayout } from '@shared/layoutMasters.js';
+import { effectiveLayoutMasters, elementFollowsLayout, layoutGeometryFor, realignElementToLayout } from '@shared/layoutMasters.js';
 import { MorphPanel } from './morphPanel.js';
 import { fontFamilyField, primaryFamily } from './fontPicker.js';
 import {
@@ -677,7 +677,7 @@ export class Inspector {
       this.store.commit((next) => {
         for (const slide of next.slides) {
           if (selectedIds.has(slide.id)) {
-            applySlideLayout(slide, layoutSelect.value as SlideLayout, next.layoutMasters);
+            applySlideLayout(slide, layoutSelect.value as SlideLayout, next.layoutMasters, next.canvas);
           }
         }
       }, {
@@ -1238,8 +1238,8 @@ export class Inspector {
     // back but trial and error; give it one. Shown only for the slot's own box
     // on a slide that has a layout, and idle while the box is already there.
     const slide = this.store.slide;
-    if (!multi && slide && layoutGeometryFor(slide, first, this.store.get().deck.layoutMasters)) {
-      const aligned = elementFollowsLayout(slide, first, this.store.get().deck.layoutMasters);
+    if (!multi && slide && layoutGeometryFor(slide, first, effectiveLayoutMasters(this.store.get().deck))) {
+      const aligned = elementFollowsLayout(slide, first, effectiveLayoutMasters(this.store.get().deck));
       const row = document.createElement('div');
       row.className = 'layout-reset-row';
       const reset = document.createElement('button');
@@ -1257,7 +1257,7 @@ export class Inspector {
         const current = this.store.slide;
         if (!current) return;
         const shown = structuredClone(current);
-        realignElementToLayout(shown, first.id, this.store.get().deck.layoutMasters);
+        realignElementToLayout(shown, first.id, effectiveLayoutMasters(this.store.get().deck));
         this.onPreviewSlide(shown, 'Reset to layout position');
       };
       const clearPreview = () => this.onPreviewSlide?.(null, '');
@@ -1270,7 +1270,7 @@ export class Inspector {
         const id = first.id;
         this.store.commit((deck) => {
           const target = deck.slides.find((candidate) => candidate.elements.some((el) => el.id === id));
-          if (target) realignElementToLayout(target, id, deck.layoutMasters);
+          if (target) realignElementToLayout(target, id, effectiveLayoutMasters(deck));
         }, { label: 'Reset to layout position' });
       });
       row.appendChild(reset);

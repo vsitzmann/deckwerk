@@ -148,6 +148,12 @@ export class SlideRail {
   private dragImage: HTMLElement | null = null;
   /** The slides array last drawn, so a selection change can skip the rebuild. */
   private renderedSlides: unknown = null;
+  /**
+   * The slide size the cached rows and thumbnails were drawn at. A new size
+   * leaves every slide object as it was, so the per-slide caches would go on
+   * showing the old shape: a change of size draws the rail afresh.
+   */
+  private renderedCanvas = '';
   /** Selection chrome last applied to rows; ordinary navigation updates its delta only. */
   private highlightedSlideIndex = -1;
   private highlightedSelection = new Set<string>();
@@ -371,7 +377,8 @@ export class SlideRail {
       this.highlight(slideIndex, slideSelection);
       return;
     }
-    if (deck.slides === this.renderedSlides || this.redrawInPlace(deck)) {
+    const sameCanvas = canvasKey(deck) === this.renderedCanvas;
+    if (sameCanvas && (deck.slides === this.renderedSlides || this.redrawInPlace(deck))) {
       this.highlight(slideIndex, slideSelection);
       return;
     }
@@ -507,8 +514,11 @@ export class SlideRail {
     this.thumbVisibilityObserver?.disconnect();
     this.rowBySlideId.clear();
     this.rekeyNoteOnlyChanges(deck);
-    // Drop cache entries for slides that no longer exist in this deck version.
-    const live = new Set<unknown>(deck.slides);
+    // Drop cache entries for slides that no longer exist in this deck version,
+    // and every entry when the slide size changed: they show the old shape.
+    const resized = canvasKey(deck) !== this.renderedCanvas;
+    this.renderedCanvas = canvasKey(deck);
+    const live = new Set<unknown>(resized ? [] : deck.slides);
     for (const key of this.thumbCache.keys()) {
       if (!live.has(key)) {
         const thumb = this.thumbCache.get(key);
@@ -1261,7 +1271,7 @@ export class SlideRail {
     const selected = this.store.get().slideSelection;
     this.store.commit((deck) => {
       for (const slide of deck.slides) {
-        if (selected.has(slide.id)) applySlideLayout(slide, layout, deck.layoutMasters);
+        if (selected.has(slide.id)) applySlideLayout(slide, layout, deck.layoutMasters, deck.canvas);
       }
     }, { label: `Apply ${label} layout` });
   }
@@ -1276,7 +1286,7 @@ export class SlideRail {
       const depth = section.depth + (!folded && section.end > slideIndex + 1 ? 1 : 0);
       if (depth) slide.indentLevel = depth;
       deck.slides.splice(at, 0, slide);
-      applySlideLayout(slide, 'standard', deck.layoutMasters);
+      applySlideLayout(slide, 'standard', deck.layoutMasters, deck.canvas);
       // Layout gives the slide its geometry; the deck's theme gives it its
       // voice, so a new slide never lands looking unthemed beside its siblings.
       applyDeckThemeToNewSlide(deck, at);
@@ -1376,7 +1386,7 @@ export class SlideRail {
       if (!survivor) return;
       const kept = { ...blankSlide(), id: survivor };
       d.slides[0] = kept;
-      applySlideLayout(kept, 'standard', d.layoutMasters);
+      applySlideLayout(kept, 'standard', d.layoutMasters, d.canvas);
       applyDeckThemeToNewSlide(d, 0);
     }, { label: doomed.length === 1 ? 'Delete slide' : `Delete ${doomed.length} slides` });
     this.store.selectSlide(wholeDeck ? 0 : Math.max(0, first - 1));
@@ -1455,4 +1465,9 @@ function commentMenuItem(
     label: count > 0 ? `Comments (${count})…` : 'Comment on slide…',
     action: () => open(anchor(), count === 0),
   };
+}
+
+/** A deck's slide size as the rail compares it between renders. */
+function canvasKey(deck: Deck): string {
+  return `${deck.canvas.w}x${deck.canvas.h}`;
 }

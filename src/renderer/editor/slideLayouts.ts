@@ -12,8 +12,9 @@ export function applySlideLayout(
   slide: Slide,
   layout: SlideLayout,
   masters: Deck['layoutMasters'] = null,
+  canvas?: Deck['canvas'],
 ): void {
-  const master = masters?.[layout] ?? defaultLayoutMasters()[layout];
+  const master = masters?.[layout] ?? defaultLayoutMasters(canvas)[layout];
   syncSlideWithLayoutMaster(slide, layout, master, {
     forceBackground: Boolean(masters),
     replaceStyle: true,

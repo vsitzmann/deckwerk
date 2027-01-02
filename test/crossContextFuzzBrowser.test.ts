@@ -166,6 +166,7 @@ type OpName =
   | 'cmd+a' | 'click with stray hover' | 'rail multi-delete' | 'stack key' | 'spelling fix'
   | 'size from sidebar' | 'flip from sidebar' | 'viewport gesture' | 'pen abandoned' | 'pen line undone'
   | 'present in editor' | 'present in window' | 'present shortcut' | 'video badge preference' | 'style round-trip' | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'sound shown as icon and undone'
+  | 'slide size round-trip'
   | 'restore image aspect' | 'pdf export dialog cancelled' | 'pdf page picked, changed and undone';
 
 /** A real mp3, pasted as a file copied in the file manager would be. */
@@ -201,6 +202,9 @@ describe.skipIf(!electronBinary)('cross-context fuzz over three elements and two
     await performOp('pdf export dialog cancelled', random(902026), await session.state(), () => {});
     await performOp('restore image aspect', random(902026), await session.state(), () => {});
     await performOp('style round-trip', random(902026), await session.state(), () => {});
+    await performOp('slide size round-trip', random(902026), await session.state(), (oracle, detail) => {
+      throw new Error(`[${oracle}] ${detail}`);
+    });
     expect(await session.problems()).toEqual([]);
   });
 
@@ -489,6 +493,7 @@ function chooseOp(next: () => number, pre: CrossState): OpName {
     add('sound shown as icon and undone', 1);
     add('pdf export dialog cancelled', 1);
     add('pdf page picked, changed and undone', 1);
+    add('slide size round-trip', 1);
   }
   return pick(next, ops);
 }
@@ -554,6 +559,52 @@ async function performOp(
       expect(await session.cdp.evaluate<string | null>("localStorage.getItem('deckwerk.pdfExport.imageQuality')")).toBe(remembered);
       expect(await session.cdp.evaluate<number>('document.querySelectorAll(".workflow-overlay").length')).toBe(0);
       expect(await session.deckSnapshot()).toBe(before);
+      return 'same';
+    }
+    case 'slide size round-trip': {
+      // Design → Slide size, picked by keyboard type-ahead: the canvas takes
+      // the new shape and no object on any slide moves; undoing every change
+      // the walk made returns the deck exactly. Then back to Props, where the
+      // other sidebar ops expect to find their fields.
+      const menu = '#themePanel [data-control="slide-size"]';
+      const slides = () => session.cdp.evaluate<string>('JSON.stringify(window.store.get().deck.slides)');
+      const sized = () => session.cdp.evaluate<string>(`(() => {
+        const { canvas, layoutMasters, slides } = window.store.get().deck;
+        return JSON.stringify({ canvas, layoutMasters, slides });
+      })()`);
+      const canvasOf = () => session.cdp.evaluate<string>('JSON.stringify(window.store.get().deck.canvas)');
+      const before = await sized();
+      const canvasBefore = await canvasOf();
+      const slidesBefore = await slides();
+      await session.cdp.click('#side-tabs button[data-panel="themePanel"]', 'Design tab');
+      const start = await eventually(
+        () => session.cdp.evaluate<string>(`document.querySelector(${JSON.stringify(menu)})?.value ?? ''`),
+        'the Design tab did not show the slide size',
+        (value) => value !== '',
+      );
+      const walk = await session.cdp.chooseByKeys(menu, pick(next, ['standard-4-3', 'wide-16-10', 'a4-portrait']), 'Slide size menu');
+      const changes = walk.filter((value, index) => value !== (index === 0 ? start : walk[index - 1])).length;
+      const canvas = await canvasOf();
+      if (changes > 0 && canvas === canvasBefore) {
+        flag('routing', `choosing ${walk.join(' → ')} in the Slide size menu left the canvas at ${canvas}`);
+      }
+      if (await slides() !== slidesBefore) {
+        flag('census', `changing the slide size to ${canvas} changed a slide; diff: ${firstDiff(slidesBefore, await slides())}`);
+      }
+      await session.cdp.click('#side-tabs button[data-panel="inspector"]', 'Props tab');
+      for (let undo = 0; undo < changes; undo++) {
+        await session.chord('z', 'KeyZ', 90, MOD);
+        await wait(150);
+      }
+      let after = await sized();
+      for (let poll = 0; poll < 10 && after !== before; poll++) {
+        await wait(200);
+        after = await sized();
+      }
+      if (after !== before) {
+        flag('undoRoundTrip', `undoing ${changes} slide size change(s) did not restore the deck;`
+          + ` diff: ${firstDiff(before, after)}`);
+      }
       return 'same';
     }
     case 'video badge preference': {

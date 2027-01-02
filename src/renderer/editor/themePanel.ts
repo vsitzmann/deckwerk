@@ -26,6 +26,13 @@ import type { CssEditor } from './cssEditor.js';
 import { fontFamilyField } from './fontPicker.js';
 import { numberField } from './inspector.js';
 import { lineSpacingValue } from '@shared/lineHeight.js';
+import {
+  SLIDE_SIZES,
+  clampSlideEdge,
+  describeSlideSize,
+  resizeDeck,
+  slideSizeOf,
+} from '@shared/slideSize.js';
 import { FIXED_LAYOUTS, LAYOUT_LABELS_BY_ID, masterTile } from './layoutPreview.js';
 import { barButton } from './shellWiring.js';
 import type { EditorStore } from './store.js';
@@ -153,6 +160,9 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
   let themeReadout: HTMLElement | null = null;
   let mastersHost: HTMLElement | null = null;
   let mastersKey = '';
+  let slideSizeSelect: HTMLSelectElement | null = null;
+  let slideSizeCustom: HTMLElement | null = null;
+  let slideSizeKey = '';
   let modeButtons = new Map<ThemeMode, HTMLButtonElement>();
   let activeThemeHost: HTMLElement | null = null;
   let chooser: HTMLElement | null = null;
@@ -491,7 +501,7 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
     if (!mastersHost) return;
     const deck = store.get().deck;
     const theme = currentTheme();
-    const key = JSON.stringify([deck.layoutMasters, theme?.id, theme?.colors, theme?.fonts]);
+    const key = JSON.stringify([deck.layoutMasters, deck.canvas, theme?.id, theme?.colors, theme?.fonts]);
     if (!force && key === mastersKey) return;
     mastersKey = key;
     mastersHost.replaceChildren();
@@ -500,7 +510,7 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
       item.type = 'button';
       item.className = 'layout-popover-item design-master';
       item.setAttribute('aria-label', `Edit ${LAYOUT_LABELS_BY_ID[layout]} layout`);
-      const { frame } = masterTile(layout, deck.layoutMasters, theme, { caption: false });
+      const { frame } = masterTile(layout, deck.layoutMasters, theme, { caption: false, canvas: deck.canvas });
       const caption = document.createElement('em');
       caption.textContent = LAYOUT_LABELS_BY_ID[layout];
       item.append(frame, caption);
@@ -731,6 +741,8 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
     const applySection = panelSection('Apply theme', 'theme-apply-section');
     applySection.append(controls, themeReadout, applyAction);
 
+    const slideSizeSection = buildSlideSizeSection();
+
     /* --- layouts --- */
     mastersHost = document.createElement('div');
     mastersHost.className = 'layout-popover-grid design-masters';
@@ -744,12 +756,110 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
     const layoutsSection = panelSection('Layouts', 'layouts-section');
     layoutsSection.append(mastersHost, mastersRow);
 
-    wrap.append(intro, themeSection, applySection, layoutsSection);
+    wrap.append(intro, themeSection, applySection, slideSizeSection, layoutsSection);
     refreshPreviousBadge();
+    renderSlideSize(true);
     renderActiveTheme();
     renderMasters(true);
     renderReadouts();
     return wrap;
+  }
+
+  /* --- slide size --- */
+
+  /**
+   * The deck's slide size: a named shape, or Custom with its own width and
+   * height. Changing it is one undoable step for the entire deck.
+   */
+  function buildSlideSizeSection(): HTMLElement {
+    const section = panelSection('Slide size', 'slide-size-section');
+    const label = document.createElement('label');
+    label.className = 'field';
+    const title = document.createElement('span');
+    title.textContent = 'Aspect ratio';
+    const select = document.createElement('select');
+    select.dataset.control = 'slide-size';
+    slideSizeSelect = select;
+    for (const size of SLIDE_SIZES) {
+      const option = document.createElement('option');
+      option.value = size.id;
+      option.textContent = `${size.label}  ·  ${size.w} × ${size.h}`;
+      select.appendChild(option);
+    }
+    const custom = document.createElement('option');
+    custom.value = 'custom';
+    custom.textContent = 'Custom…';
+    select.appendChild(custom);
+    select.addEventListener('change', () => {
+      const named = SLIDE_SIZES.find((size) => size.id === select.value);
+      if (named) {
+        setSlideSize({ w: named.w, h: named.h });
+        return;
+      }
+      if (slideSizeCustom) slideSizeCustom.hidden = false;
+    });
+    label.append(title, select);
+
+    // Width and height land together, on Apply: two field commits would be
+    // two undo steps and an odd intermediate shape between them.
+    slideSizeCustom = document.createElement('div');
+    slideSizeCustom.className = 'slide-size-custom';
+    slideSizeCustom.hidden = true;
+    const canvas = store.get().deck.canvas;
+    const width = numberField('Width', canvas.w, () => {}, { unit: 'px' });
+    width.dataset.control = 'slide-width';
+    const height = numberField('Height', canvas.h, () => {}, { unit: 'px' });
+    height.dataset.control = 'slide-height';
+    const w = width.querySelector('input')!;
+    const h = height.querySelector('input')!;
+    const apply = barButton('Apply size', () => {
+      if (!(w.valueAsNumber > 0 && h.valueAsNumber > 0)) return;
+      setSlideSize({ w: clampSlideEdge(w.valueAsNumber), h: clampSlideEdge(h.valueAsNumber) });
+    }, 'panel-action');
+    slideSizeCustom.addEventListener('input', () => {
+      apply.disabled = !(w.valueAsNumber > 0 && h.valueAsNumber > 0);
+    });
+    apply.dataset.control = 'slide-size-apply';
+    slideSizeCustom.append(width, height, apply);
+
+    section.append(
+      label,
+      slideSizeCustom,
+      hintLine('Applies to all slides. Objects keep their size and position. Anything outside the slide is clipped.'),
+    );
+    return section;
+  }
+
+  function setSlideSize(size: { w: number; h: number }): void {
+    const current = store.get().deck.canvas;
+    if (current.w === size.w && current.h === size.h) {
+      renderSlideSize(true);
+      return;
+    }
+    const name = describeSlideSize(size);
+    store.commit((deck) => resizeDeck(deck, size), { label: `Slide size: ${name}` });
+    void save();
+    renderSlideSize(true);
+    setStatusMessage(`Slide size is now ${name} for all slides.`);
+  }
+
+  /** Show the deck's size in the menu, and Custom's fields when it is one of its own. */
+  function renderSlideSize(force = false): void {
+    if (!slideSizeSelect || !slideSizeCustom) return;
+    const canvas = store.get().deck.canvas;
+    const key = `${canvas.w}x${canvas.h}`;
+    if (!force && key === slideSizeKey) return;
+    slideSizeKey = key;
+    const named = slideSizeOf(canvas);
+    slideSizeSelect.value = named?.id ?? 'custom';
+    const customOption = slideSizeSelect.querySelector<HTMLOptionElement>('option[value="custom"]');
+    if (customOption) customOption.textContent = named ? 'Custom…' : `Custom (${canvas.w} × ${canvas.h})`;
+    slideSizeCustom.hidden = named !== null;
+    slideSizeCustom.querySelector<HTMLButtonElement>('[data-control="slide-size-apply"]')!.disabled = false;
+    for (const [control, value] of [['slide-width', canvas.w], ['slide-height', canvas.h]] as const) {
+      const input = slideSizeCustom.querySelector<HTMLInputElement>(`[data-control="${control}"] input`);
+      if (input) input.value = String(value);
+    }
   }
 
   /* --- staged theme editor --- */
@@ -911,6 +1021,7 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
   const element = build();
   // The readouts are dry runs over live deck state, so they follow the deck.
   store.subscribe(() => {
+    renderSlideSize();
     if (draft) return;
     renderMasters();
     renderReadouts();
@@ -948,6 +1059,7 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
       refreshSwatches();
       renderActiveTheme();
       renderMasters(true);
+      renderSlideSize(true);
       renderReadouts();
     },
   };
