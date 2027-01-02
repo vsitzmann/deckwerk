@@ -1,5 +1,5 @@
 import { emptyDeck, type Deck, type Slide, type SlideElement } from '@shared/deck.js';
-import { defaultLayoutMasters, syncDeckWithLayoutMasters, type FixedLayout } from '@shared/layoutMasters.js';
+import { defaultLayoutMasters, effectiveLayoutMasters, syncDeckWithLayoutMasters, type FixedLayout } from '@shared/layoutMasters.js';
 import { ROLE_TYPE_SCALE_PROPERTIES, deckTheme, themeCss, type ThemePreset } from '@shared/themes.js';
 import { renderSlide } from '../player/render.js';
 import {
@@ -117,7 +117,7 @@ export class DesignWorkspace {
     const frame = document.createElement('span');
     frame.className = 'design-preview-frame';
     const { canvas } = this.deps.store.get().deck;
-    const master = this.deps.store.get().deck.layoutMasters?.standard ?? defaultLayoutMasters().standard;
+    const master = effectiveLayoutMasters(this.deps.store.get().deck).standard;
     const slide = previewSlide('standard', master, canvas);
     slide.elements = slide.elements.filter((element) => element.id !== 'preview-standard-caption');
     const active = theme ?? deckTheme(this.deps.store.get().deck);
@@ -142,7 +142,7 @@ export class DesignWorkspace {
     this.previewObservers.forEach((observer) => observer.disconnect());
     this.previewObservers = [];
     this.previewGrid.replaceChildren();
-    const masters = this.deps.store.get().deck.layoutMasters ?? defaultLayoutMasters();
+    const masters = effectiveLayoutMasters(this.deps.store.get().deck);
     const { canvas } = this.deps.store.get().deck;
     for (const layout of LAYOUTS) {
       const item = document.createElement('button');
@@ -215,7 +215,7 @@ export class DesignWorkspace {
   openLayoutEditor(initialLayout: FixedLayout): void {
     if (this.editingOverlay) return;
     const sourceDeck = this.deps.store.get().deck;
-    const masters = structuredClone(sourceDeck.layoutMasters ?? defaultLayoutMasters());
+    const masters = structuredClone(effectiveLayoutMasters(sourceDeck));
     const masterDeck = masterEditingDeck(sourceDeck, masters);
     const masterStore = new EditorStore(masterDeck);
     masterStore.selectSlide(Math.max(0, LAYOUTS.indexOf(initialLayout)));
@@ -345,7 +345,7 @@ function masterEditingDeck(source: Deck, masters: NonNullable<Deck['layoutMaster
 }
 
 function mastersFromEditingDeck(deck: Deck): NonNullable<Deck['layoutMasters']> {
-  const defaults = defaultLayoutMasters();
+  const defaults = defaultLayoutMasters(deck.canvas);
   const result = {} as NonNullable<Deck['layoutMasters']>;
   for (const [index, layout] of LAYOUTS.entries()) {
     const slide = deck.slides[index];

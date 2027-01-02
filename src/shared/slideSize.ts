@@ -1,5 +1,4 @@
-import type { Deck, LayoutMaster, SlideElement } from './deck.js';
-import { defaultLayoutMasters } from './layoutMasters.js';
+import type { Deck } from './deck.js';
 
 /**
  * The deck's slide size: the canvas every slide is laid out on.
@@ -49,65 +48,7 @@ export function describeSlideSize(canvas: { w: number; h: number }): string {
   return named ? named.label : `${canvas.w} × ${canvas.h}`;
 }
 
-/** One master object stretched from one canvas to another. */
-function scaleElement(element: SlideElement, sx: number, sy: number): SlideElement {
-  const scaled = structuredClone(element);
-  scaled.x = Math.round(element.x * sx);
-  scaled.y = Math.round(element.y * sy);
-  scaled.w = Math.max(1, Math.round(element.w * sx));
-  scaled.h = Math.max(1, Math.round(element.h * sy));
-  if ((scaled.type === 'image' || scaled.type === 'video') && scaled.sourceBox) {
-    const box = scaled.sourceBox;
-    scaled.sourceBox = {
-      x: Math.round(box.x * sx),
-      y: Math.round(box.y * sy),
-      w: Math.max(1, Math.round(box.w * sx)),
-      h: Math.max(1, Math.round(box.h * sy)),
-    };
-  }
-  if (scaled.type === 'shape' && scaled.control) {
-    scaled.control = { x: Math.round(scaled.control.x * sx), y: Math.round(scaled.control.y * sy) };
-  }
-  return scaled;
-}
-
-/**
- * Layout masters carried from one canvas to another: every placeholder and
- * decoration keeps its place in proportion to the slide, so a Title + Body
- * slide made after the change fills the new shape as it filled the old one.
- * Type is not scaled; the theme owns it.
- */
-export function scaleLayoutMasters(
-  masters: NonNullable<Deck['layoutMasters']>,
-  from: { w: number; h: number },
-  to: { w: number; h: number },
-): NonNullable<Deck['layoutMasters']> {
-  const sx = to.w / from.w;
-  const sy = to.h / from.h;
-  const scaleMaster = (master: LayoutMaster): LayoutMaster => ({
-    background: structuredClone(master.background),
-    elements: master.elements.map((element) => scaleElement(element, sx, sy)),
-  });
-  return {
-    freeform: scaleMaster(masters.freeform),
-    standard: scaleMaster(masters.standard),
-    title: scaleMaster(masters.title),
-  };
-}
-
-/**
- * Give a deck a new slide size.
- *
- * The canvas changes and the layout masters follow it, so new slides on a
- * layout are made for the new shape. Slides already in the deck are left
- * exactly as they are -- not moved, not scaled, not re-synced to their
- * masters; anything beyond the new edge simply sits off the slide. A deck
- * without masters of its own used the built-in ones, which were drawn for
- * 1920×1080: those are installed, carried from that size.
- */
+// Slide size is a deck setting. Leave all authored geometry, including custom layouts, intact.
 export function resizeDeck(deck: Deck, to: { w: number; h: number }): void {
-  const from = deck.layoutMasters ? deck.canvas : { w: 1920, h: 1080 };
-  const masters = deck.layoutMasters ?? defaultLayoutMasters();
-  deck.layoutMasters = scaleLayoutMasters(masters, from, to);
   deck.canvas = { w: to.w, h: to.h };
 }

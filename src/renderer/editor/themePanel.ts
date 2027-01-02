@@ -769,23 +769,21 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
 
   /**
    * The deck's slide size: a named shape, or Custom with its own width and
-   * height. Changing it is one undoable step that also carries the layout
-   * masters to the new shape (`resizeDeck`); slides already made stay as they
-   * are, so nothing an author placed moves.
+   * height. Changing it is one undoable step for the entire deck.
    */
   function buildSlideSizeSection(): HTMLElement {
     const section = panelSection('Slide size', 'slide-size-section');
     const label = document.createElement('label');
     label.className = 'field';
     const title = document.createElement('span');
-    title.textContent = 'Size';
+    title.textContent = 'Aspect ratio';
     const select = document.createElement('select');
     select.dataset.control = 'slide-size';
     slideSizeSelect = select;
     for (const size of SLIDE_SIZES) {
       const option = document.createElement('option');
       option.value = size.id;
-      option.textContent = `${size.label} (${size.w} × ${size.h})`;
+      option.textContent = `${size.label}  ·  ${size.w} × ${size.h}`;
       select.appendChild(option);
     }
     const custom = document.createElement('option');
@@ -808,26 +806,26 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
     slideSizeCustom.className = 'slide-size-custom';
     slideSizeCustom.hidden = true;
     const canvas = store.get().deck.canvas;
-    const pending = { w: canvas.w, h: canvas.h };
-    const width = numberField('Width', pending.w, (value) => { pending.w = clampSlideEdge(value); }, { unit: 'px' });
+    const width = numberField('Width', canvas.w, () => {}, { unit: 'px' });
     width.dataset.control = 'slide-width';
-    const height = numberField('Height', pending.h, (value) => { pending.h = clampSlideEdge(value); }, { unit: 'px' });
+    const height = numberField('Height', canvas.h, () => {}, { unit: 'px' });
     height.dataset.control = 'slide-height';
+    const w = width.querySelector('input')!;
+    const h = height.querySelector('input')!;
     const apply = barButton('Apply size', () => {
-      // A value typed and not yet committed by `change` still counts.
-      for (const [field, key] of [[width, 'w'], [height, 'h']] as const) {
-        const typed = Number(field.querySelector('input')?.value);
-        if (Number.isFinite(typed) && typed > 0) pending[key] = clampSlideEdge(typed);
-      }
-      setSlideSize({ ...pending });
+      if (!(w.valueAsNumber > 0 && h.valueAsNumber > 0)) return;
+      setSlideSize({ w: clampSlideEdge(w.valueAsNumber), h: clampSlideEdge(h.valueAsNumber) });
     }, 'panel-action');
+    slideSizeCustom.addEventListener('input', () => {
+      apply.disabled = !(w.valueAsNumber > 0 && h.valueAsNumber > 0);
+    });
     apply.dataset.control = 'slide-size-apply';
     slideSizeCustom.append(width, height, apply);
 
     section.append(
       label,
       slideSizeCustom,
-      hintLine('Slides already in the deck keep their layout. New slides use the new size.'),
+      hintLine('Applies to all slides. Objects keep their size and position. Anything outside the slide is clipped.'),
     );
     return section;
   }
@@ -842,7 +840,7 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
     store.commit((deck) => resizeDeck(deck, size), { label: `Slide size: ${name}` });
     void save();
     renderSlideSize(true);
-    setStatusMessage(`Slide size is now ${name}. Slides already in the deck keep their layout.`);
+    setStatusMessage(`Slide size is now ${name} for all slides.`);
   }
 
   /** Show the deck's size in the menu, and Custom's fields when it is one of its own. */
@@ -857,6 +855,7 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
     const customOption = slideSizeSelect.querySelector<HTMLOptionElement>('option[value="custom"]');
     if (customOption) customOption.textContent = named ? 'Custom…' : `Custom (${canvas.w} × ${canvas.h})`;
     slideSizeCustom.hidden = named !== null;
+    slideSizeCustom.querySelector<HTMLButtonElement>('[data-control="slide-size-apply"]')!.disabled = false;
     for (const [control, value] of [['slide-width', canvas.w], ['slide-height', canvas.h]] as const) {
       const input = slideSizeCustom.querySelector<HTMLInputElement>(`[data-control="${control}"] input`);
       if (input) input.value = String(value);

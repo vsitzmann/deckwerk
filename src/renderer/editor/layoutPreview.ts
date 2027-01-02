@@ -24,7 +24,7 @@ const SAMPLE_CANVAS = { w: 1920, h: 1080 };
 /**
  * A master dressed with sample copy. The copy the master has no slot for
  * (freeform's whole sample, Title + Body's caption) is placed for 1920×1080
- * and carried to `canvas` in proportion, like the masters themselves.
+ * and fitted to the preview only. The master itself stays untouched.
  */
 export function previewSlide(
   layout: FixedLayout,
@@ -123,7 +123,7 @@ export function revealPlaceholders<T extends SlideElement>(elements: T[]): T[] {
 }
 
 /**
- * A 16:9 frame holding a master rendered in `theme`, scaled to the frame's
+ * A canvas-shaped frame holding a master rendered in `theme`, fitted to its
  * width. Returns the frame and the observer keeping it scaled.
  */
 export function masterTile(
@@ -135,7 +135,7 @@ export function masterTile(
   const frame = document.createElement('span');
   frame.className = 'design-preview-frame';
   const canvas = options.canvas ?? SAMPLE_CANVAS;
-  const master = (masters ?? defaultLayoutMasters())[layout];
+  const master = (masters ?? defaultLayoutMasters(canvas))[layout];
   const slide = previewSlide(layout, master, canvas);
   if (options.caption === false) {
     slide.elements = slide.elements.filter((element) => !element.id.endsWith('-caption'));

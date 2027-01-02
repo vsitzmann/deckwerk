@@ -1271,7 +1271,7 @@ export class SlideRail {
     const selected = this.store.get().slideSelection;
     this.store.commit((deck) => {
       for (const slide of deck.slides) {
-        if (selected.has(slide.id)) applySlideLayout(slide, layout, deck.layoutMasters);
+        if (selected.has(slide.id)) applySlideLayout(slide, layout, deck.layoutMasters, deck.canvas);
       }
     }, { label: `Apply ${label} layout` });
   }
@@ -1286,7 +1286,7 @@ export class SlideRail {
       const depth = section.depth + (!folded && section.end > slideIndex + 1 ? 1 : 0);
       if (depth) slide.indentLevel = depth;
       deck.slides.splice(at, 0, slide);
-      applySlideLayout(slide, 'standard', deck.layoutMasters);
+      applySlideLayout(slide, 'standard', deck.layoutMasters, deck.canvas);
       // Layout gives the slide its geometry; the deck's theme gives it its
       // voice, so a new slide never lands looking unthemed beside its siblings.
       applyDeckThemeToNewSlide(deck, at);
@@ -1386,7 +1386,7 @@ export class SlideRail {
       if (!survivor) return;
       const kept = { ...blankSlide(), id: survivor };
       d.slides[0] = kept;
-      applySlideLayout(kept, 'standard', d.layoutMasters);
+      applySlideLayout(kept, 'standard', d.layoutMasters, d.canvas);
       applyDeckThemeToNewSlide(d, 0);
     }, { label: doomed.length === 1 ? 'Delete slide' : `Delete ${doomed.length} slides` });
     this.store.selectSlide(wholeDeck ? 0 : Math.max(0, first - 1));

@@ -25,18 +25,28 @@ function placeholder(
   };
 }
 
-/** Initial masters exactly match the legacy geometry, so installing them is visually neutral. */
-export function defaultLayoutMasters(): NonNullable<Deck['layoutMasters']> {
+/**
+ * Built-in slots for a new slide. Keep the familiar margins and title height
+ * where they fit. On small canvases reserve space for the body as well.
+ */
+export function defaultLayoutMasters(canvas = { w: 1920, h: 1080 }): NonNullable<Deck['layoutMasters']> {
+  const margin = Math.min(120, Math.round(canvas.w / 12));
+  const titleMargin = Math.min(180, Math.round(canvas.w / 10));
+  const top = Math.min(58, Math.round(canvas.h / 16));
+  const titleHeight = Math.min(142, Math.round(canvas.h / 5));
+  const bodyTop = top + titleHeight + Math.min(52, Math.round(canvas.h / 16));
+  const bottom = Math.min(128, Math.round(canvas.h / 8));
+  const coverHeight = Math.min(300, Math.round(canvas.h / 3));
   return {
     freeform: { background: { color: null, image: null }, elements: [] },
     standard: {
       background: { color: null, image: null },
       elements: [
         placeholder('master-standard-title', 'title', {
-          x: 120, y: 58, w: 1680, h: 142, align: 'left', valign: 'middle',
+          x: margin, y: top, w: canvas.w - 2 * margin, h: titleHeight, align: 'left', valign: 'middle',
         }),
         placeholder('master-standard-body', 'body', {
-          x: 120, y: 252, w: 1680, h: 700, align: 'left', valign: 'top',
+          x: margin, y: bodyTop, w: canvas.w - 2 * margin, h: canvas.h - bodyTop - bottom, align: 'left', valign: 'top',
         }),
       ],
     },
@@ -44,18 +54,23 @@ export function defaultLayoutMasters(): NonNullable<Deck['layoutMasters']> {
       background: { color: null, image: null },
       elements: [
         placeholder('master-title-title', 'title', {
-          x: 180, y: 350, w: 1560, h: 300, align: 'center', valign: 'middle',
+          x: titleMargin, y: Math.round((canvas.h - coverHeight) * 350 / 780),
+          w: canvas.w - 2 * titleMargin, h: coverHeight, align: 'center', valign: 'middle',
         }),
       ],
     },
   };
 }
 
+export function effectiveLayoutMasters(deck: Deck): NonNullable<Deck['layoutMasters']> {
+  return deck.layoutMasters ?? defaultLayoutMasters(deck.canvas);
+}
+
 export function layoutMaster(
   deck: Deck,
   layout: FixedLayout,
 ): LayoutMaster {
-  return deck.layoutMasters?.[layout] ?? defaultLayoutMasters()[layout];
+  return effectiveLayoutMasters(deck)[layout];
 }
 
 /** The prompt copy a fresh placeholder is created holding. */

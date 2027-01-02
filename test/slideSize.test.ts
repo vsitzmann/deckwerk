@@ -14,7 +14,6 @@ import {
   clampSlideEdge,
   describeSlideSize,
   resizeDeck,
-  scaleLayoutMasters,
   slideSizeOf,
 } from '../src/shared/slideSize.js';
 
@@ -57,55 +56,37 @@ describe('slide sizes', () => {
     expect(clampSlideEdge(Number.NaN)).toBe(SLIDE_EDGE_MIN);
   });
 
-  it('carries layout masters to a new shape in proportion, and back', () => {
-    const masters = defaultLayoutMasters();
-    const from = { w: 1920, h: 1080 };
-    const to = { w: 1358, h: 1920 };
-    const scaled = scaleLayoutMasters(masters, from, to);
-    const title = scaled.standard.elements.find((element) => element.id.endsWith('title'))!;
-    const original = masters.standard.elements.find((element) => element.id === title.id)!;
-    expect(title.x).toBe(Math.round(original.x * to.w / from.w));
-    expect(title.w).toBe(Math.round(original.w * to.w / from.w));
-    expect(title.y).toBe(Math.round(original.y * to.h / from.h));
-    expect(title.h).toBe(Math.round(original.h * to.h / from.h));
-    for (const layout of ['freeform', 'standard', 'title'] as const) {
-      for (const element of scaled[layout].elements) expect(inside(element, to)).toBe(true);
+  it('leaves authored layout masters untouched across repeated size changes', () => {
+    const deck = deckWithContent();
+    deck.layoutMasters = defaultLayoutMasters();
+    deck.layoutMasters.standard.elements[0].x = 151;
+    deck.layoutMasters.title.elements.push({
+      ...deck.slides[0].elements[0], type: 'image', src: 'assets/photo.png', alt: '',
+      fit: 'cover', sourceBox: { x: -40, y: -50, w: 620, h: 440 },
+    } as SlideElement);
+    const before = structuredClone(deck);
+    for (const size of [...SLIDE_SIZES, { w: 480, h: 700 }, before.canvas]) {
+      resizeDeck(deck, size);
+      expect(deck.layoutMasters).toEqual(before.layoutMasters);
+      expect(deck.slides).toEqual(before.slides);
     }
-    // Everything else a master says about its objects is left alone.
-    expect(title.class).toEqual(original.class);
-    expect(title.style).toEqual(original.style);
-    expect(title.type === 'text' && original.type === 'text' && title.layoutPlaceholder)
-      .toBe(original.type === 'text' && original.layoutPlaceholder);
-    // The input is not touched, and a round trip lands within rounding.
-    expect(masters).toEqual(defaultLayoutMasters());
-    const back = scaleLayoutMasters(scaled, to, from);
-    for (const layout of ['freeform', 'standard', 'title'] as const) {
-      back[layout].elements.forEach((element, index) => {
-        const was = masters[layout].elements[index];
-        for (const key of ['x', 'y', 'w', 'h'] as const) expect(Math.abs(element[key] - was[key])).toBeLessThanOrEqual(2);
-      });
-    }
+    expect(deck).toEqual(before);
   });
 
-  it('resizes the deck and its masters, and leaves every existing slide exactly as it was', () => {
+  it('fits built-in placeholders to new slides without creating custom layouts', () => {
     const deck = deckWithContent();
     const slidesBefore = structuredClone(deck.slides);
-    resizeDeck(deck, { w: 1358, h: 1920 });
-    expect(deck.canvas).toEqual({ w: 1358, h: 1920 });
-    expect(deck.slides).toEqual(slidesBefore);
-    // A deck on the built-in masters gets its own, carried from 1920×1080.
-    expect(deck.layoutMasters).toEqual(scaleLayoutMasters(defaultLayoutMasters(), { w: 1920, h: 1080 }, deck.canvas));
-
-    // A slide made afterwards on a layout fills the new shape.
-    const added = structuredClone(emptyDeck('New').slides[0]);
-    applySlideLayout(added, 'standard', deck.layoutMasters);
-    expect(added.elements.length).toBeGreaterThan(0);
-    for (const element of added.elements) expect(inside(element, deck.canvas)).toBe(true);
-
-    // A deck already on masters of its own carries those from its canvas.
-    resizeDeck(deck, { w: 1920, h: 1358 });
-    expect(deck.slides).toEqual(slidesBefore);
-    for (const element of deck.layoutMasters!.standard.elements) expect(inside(element, deck.canvas)).toBe(true);
+    for (const size of [...SLIDE_SIZES, { w: 240, h: 240 }]) {
+      resizeDeck(deck, size);
+      expect(deck.slides).toEqual(slidesBefore);
+      expect(deck.layoutMasters).toBeNull();
+      for (const layout of ['standard', 'title'] as const) {
+        const added = structuredClone(emptyDeck('New').slides[0]);
+        applySlideLayout(added, layout, deck.layoutMasters, deck.canvas);
+        expect(added.elements.length).toBeGreaterThan(0);
+        for (const element of added.elements) expect(inside(element, deck.canvas)).toBe(true);
+      }
+    }
   });
 
   it('travels to agents and collaborators as one deck update', () => {
@@ -115,7 +96,7 @@ describe('slide sizes', () => {
     const operations = diffDecks(before, after);
     expect(operations).toHaveLength(1);
     expect(operations[0]).toMatchObject({ op: 'updateDeck', canvas: { w: 1920, h: 1440 } });
-    expect(operations[0]).toHaveProperty('layoutMasters');
+    expect(operations[0]).not.toHaveProperty('layoutMasters');
   });
 });
 
@@ -162,7 +143,7 @@ describe('Design tab: Slide size', () => {
     expect(after.canvas).toEqual({ w: 1358, h: 1920 });
     expect(placed(after.slides[0].elements)).toEqual(placed(before.slides[0].elements));
     expect(after.slides).toEqual(before.slides);
-    expect(after.layoutMasters).not.toBeNull();
+    expect(after.layoutMasters).toBeNull();
     expect(save).toHaveBeenCalledTimes(1);
     expect(setStatusMessage).toHaveBeenCalledWith(expect.stringContaining('A4 portrait'));
     // The master tiles take the new shape.
@@ -192,6 +173,25 @@ describe('Design tab: Slide size', () => {
     expect(select.selectedOptions[0].textContent).toContain(`1000 × ${SLIDE_EDGE_MAX}`);
     store.undo();
     expect(store.get().deck.canvas).toEqual({ w: 1920, h: 1080 });
+  });
+
+  it('ignores an incomplete custom size and refreshes the inputs after choosing a preset', () => {
+    const { store, select, field, panel } = mount(deckWithContent());
+    const choose = (id: string) => {
+      select.value = id;
+      select.dispatchEvent(new Event('change'));
+    };
+    choose('custom');
+    const apply = panel.element.querySelector<HTMLButtonElement>('[data-control="slide-size-apply"]')!;
+    field('slide-height').value = '';
+    field('slide-height').dispatchEvent(new Event('input', { bubbles: true }));
+    expect(apply.disabled).toBe(true);
+    apply.click();
+    expect(store.get().deck.canvas).toEqual({ w: 1920, h: 1080 });
+    choose('standard-4-3');
+    choose('custom');
+    expect(field('slide-height').value).toBe('1440');
+    expect(apply.disabled).toBe(false);
   });
 
   it('follows a size set elsewhere (an agent, a collaborator, a deck opened)', () => {

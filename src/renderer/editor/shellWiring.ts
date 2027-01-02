@@ -3,7 +3,7 @@ import { handlePresentationShortcut } from './presentationButton.js';
 import type { Comment, SlideElement } from '@shared/deck.js';
 import { openThreadCount } from '@shared/comments.js';
 import { commentHighlightsShown, setCommentHighlightsShown } from './comments.js';
-import { elementFollowsLayout, layoutGeometryFor, realignElementToLayout } from '@shared/layoutMasters.js';
+import { effectiveLayoutMasters, elementFollowsLayout, layoutGeometryFor, realignElementToLayout } from '@shared/layoutMasters.js';
 import { EditorCanvas } from './canvas.js';
 import { isLineFamily } from '@shared/lineFamily.js';
 import { ARRANGE_LABELS, arrangeSelection } from './arrange.js';
@@ -605,13 +605,13 @@ export function makeContextActions(
         { label: ARRANGE_LABELS.back, action: () => arrangeSelection(store, 'back') },
       );
       if (el.type === 'text' && store.slide
-        && layoutGeometryFor(store.slide, el, store.get().deck.layoutMasters)
-        && !elementFollowsLayout(store.slide, el, store.get().deck.layoutMasters)) {
+        && layoutGeometryFor(store.slide, el, effectiveLayoutMasters(store.get().deck))
+        && !elementFollowsLayout(store.slide, el, effectiveLayoutMasters(store.get().deck))) {
         items.push('separator', {
           label: 'Reset to layout position',
           action: () => store.commit((deck) => {
             const slide = deck.slides.find((candidate) => candidate.elements.some((e) => e.id === el.id));
-            if (slide) realignElementToLayout(slide, el.id, deck.layoutMasters);
+            if (slide) realignElementToLayout(slide, el.id, effectiveLayoutMasters(deck));
           }, { label: 'Reset to layout position' }),
         });
       }

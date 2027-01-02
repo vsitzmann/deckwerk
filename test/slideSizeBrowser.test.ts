@@ -89,14 +89,9 @@ describe.skipIf(!electronBinary)('slide size from the Design tab (web client)', 
       (saved) => sameCanvas(saved, A4_PORTRAIT),
       SLOW,
     );
-    // Existing slides are exactly as they were; the masters took the shape.
+    // Only the canvas changed. Existing slides and saved layouts stay put.
     expect(portrait.slides).toEqual(original.slides);
-    expect(portrait.layoutMasters).not.toBeNull();
-    for (const layout of ['freeform', 'standard', 'title'] as const) {
-      for (const element of portrait.layoutMasters![layout].elements) {
-        expect(inside(element, A4_PORTRAIT), `${layout} master ${element.id}`).toBe(true);
-      }
-    }
+    expect(portrait.layoutMasters).toBeNull();
     // The canvas and the picker draw the new shape.
     const drawn = await eventually(
       () => cdp.evaluate<{ w: number; h: number; aspect: string }>(`(() => {
@@ -161,5 +156,19 @@ describe.skipIf(!electronBinary)('slide size from the Design tab (web client)', 
       'the menu did not follow the undo',
       (value) => value === 'wide',
     );
+
+    // 5. A custom size only lands on Apply, with both dimensions in one undo step.
+    await cdp.choose(SIZE_MENU, 'custom');
+    await cdp.typeInto('[data-control="slide-width"] input', '1080', 'Custom width');
+    await cdp.typeInto('[data-control="slide-height"] input', '1920', 'Custom height');
+    expect((await fetchDeck()).canvas).toEqual(original.canvas);
+    await cdp.click('[data-control="slide-size-apply"]');
+    const custom = await eventually(() => fetchDeck(), 'custom size did not reach the server',
+      (saved) => sameCanvas(saved, { w: 1080, h: 1920 }), SLOW);
+    expect(custom.slides).toEqual(original.slides);
+    expect(custom.layoutMasters).toEqual(original.layoutMasters);
+    await undo();
+    await eventually(() => fetchDeck(), 'undo did not restore both dimensions',
+      (saved) => sameCanvas(saved, original.canvas), SLOW);
   });
 });

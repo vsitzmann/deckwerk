@@ -3257,7 +3257,8 @@ input[type="range"] { accent-color: var(--accent); border: 0; background: transp
   margin-top: 8px;
 }
 .slide-size-custom[hidden] { display: none; }
-.slide-size-custom > .panel-action { grid-column: 1 / -1; }
+.slide-size-custom > .field { min-width: 0; margin-bottom: 0; }
+.slide-size-custom > .panel-action { grid-column: 1 / -1; margin-top: 0; }
 .design-preview-label { display: flex; justify-content: space-between; gap: 12px; margin-top: 9px; }
 .design-preview-label strong { font-size: 11px; }
 .design-preview-label small { color: var(--muted); font-size: 9px; }
