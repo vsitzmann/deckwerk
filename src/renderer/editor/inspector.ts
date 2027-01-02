@@ -50,7 +50,7 @@ import {
 } from '@shared/themes.js';
 import { ARRANGE_LABELS, arrangeSelection } from './arrange.js';
 import { COLOR_LIVE_END, COLOR_LIVE_START, colorField, colorForInput } from './colorPicker.js';
-import { setCircularMask } from '@shared/mediaMask.js';
+import { restoreMediaAspect, setCircularMask } from '@shared/mediaMask.js';
 import {
   DEFAULT_WIPE,
   syncLengthOf,
@@ -90,6 +90,9 @@ import {
   type ShapeShadow,
 } from '@shared/shapeShadow.js';
 import { mediaNaturalSize } from './mediaNatural.js';
+import { openLocalPdf } from '../player/pdfPages.js';
+import { openPdfForPicker, showPdfPagePicker } from './pdfPagePicker.js';
+import type { OperationHandle } from './operationProgress.js';
 import { LINE_SPACING_MAX, LINE_SPACING_MIN, lineSpacingValue } from '@shared/lineHeight.js';
 import { angleDial, setDialAngle } from './angleDial.js';
 import {
@@ -176,6 +179,9 @@ export class Inspector {
   onTrimRequest?: (el: Extract<SlideElement, { type: 'video' }>) => void;
   /** Open the desktop-only raster paint window for an image. */
   onRasterRequest?: (el: Extract<SlideElement, { type: 'image' }>) => void;
+  /** The shell's delayed status-bar activity, for "Change page…" on a large
+   *  PDF. Absent in bare harnesses. */
+  beginOperation?: (message: string) => OperationHandle;
   /** Play/pause the video on the editing canvas; returns the new playing state. */
   onTogglePlay?: (elementId: string) => boolean;
   /** Run or stop a web element's page on the canvas; returns whether it is live now. */
@@ -279,6 +285,9 @@ export class Inspector {
   /** A field typed into since it last committed, and a rebuild held for it. */
   private typingIn: HTMLInputElement | HTMLTextAreaElement | null = null;
   private renderAfterTyping = false;
+  /** A pointer pressed in the panel and not yet released, and a rebuild held for it. */
+  private pressing = false;
+  private renderAfterPress = false;
   private morphHost = document.createElement('section');
   private morphPanel: MorphPanel;
   /** Enter the dedicated editor for the three fixed layout masters. */
@@ -291,6 +300,28 @@ export class Inspector {
     this.host = host;
     this.host.classList.add('editor-inspector');
     this.store = store;
+    // A rebuild between a control's press and its release replaces the
+    // control, the release meets another node and the browser fires no
+    // click: a collaborator's keystroke landing mid-click (on any slide) ate
+    // the click. A rebuild asked for while a pointer is down here waits until
+    // just after the click it is part of.
+    this.host.addEventListener('pointerdown', () => { this.pressing = true; }, true);
+    const released = () => {
+      if (!this.pressing) return;
+      this.pressing = false;
+      if (!this.renderAfterPress) return;
+      // After the click this release produces, which is dispatched next.
+      setTimeout(() => {
+        if (this.renderAfterPress && !this.pressing && !this.host.hidden) this.render();
+      }, 0);
+    };
+    window.addEventListener('pointerup', released, true);
+    window.addEventListener('pointercancel', released, true);
+    window.addEventListener('blur', released);
+    // A click is a press that is over, however it came (a release outside
+    // the window, a script's click()): the control's own handler then
+    // rebuilds as it always did.
+    this.host.addEventListener('click', released, true);
     // A drag in any colour picker of this panel is one edit, applied live.
     this.host.dataset.colorLive = '';
     this.host.addEventListener(COLOR_LIVE_START, (event) => {
@@ -401,7 +432,12 @@ export class Inspector {
       this.renderAfterTyping = true;
       return;
     }
+    if (this.pressing) {
+      this.renderAfterPress = true;
+      return;
+    }
     this.renderAfterTyping = false;
+    this.renderAfterPress = false;
     // Rebuilding the panel destroys whatever control holds the keyboard. When
     // that control is a form field, Chromium hands focus to the element that
     // owns the document selection — during a text edit, the contenteditable —
@@ -693,6 +729,74 @@ export class Inspector {
   }
 
   /**
+   * Which page of a PDF the picture shows, and "Change page…", which opens
+   * the same picker a drop does. The box keeps its place and size; the new
+   * page fits inside it as the old one did.
+   */
+  private pdfPageControls(el: Extract<SlideElement, { type: 'image' }>): HTMLElement {
+    const section = optionSection('PDF', 'pdf-page-options');
+    const current = el.pdfPage ?? 1;
+    const row = document.createElement('div');
+    row.className = 'pdf-page-row';
+    const label = document.createElement('span');
+    label.className = 'pdf-page-label';
+    label.textContent = `Page ${current}`;
+    const change = button('Change page…', () => void choose(), 'panel-action');
+    row.append(label, change);
+    section.content.appendChild(row);
+
+    // Harnesses without the app bridge show the page alone.
+    const url = window.api?.assetUrl?.(el.src) ?? null;
+    const showCount = (count: number | null): void => {
+      if (count === null) return;
+      // A page past the end shows the last one (pdfPages.ts); say so.
+      label.textContent = `Page ${Math.min(current, count)} of ${count}`;
+      // One page: nothing to choose.
+      section.section.hidden = count <= 1;
+    };
+    const known = url === null ? undefined : pdfPageCounts.get(url);
+    if (typeof known === 'number') showCount(known);
+    else if (url !== null) void pdfPageCount(url).then((count) => { if (label.isConnected) showCount(count); });
+    change.disabled = url === null;
+
+    const elementId = el.id;
+    const slideId = this.store.slide?.id;
+    const originalSrc = el.src;
+    const fileName = el.alt || el.src.split('/').pop() || 'this PDF';
+    const choose = async (): Promise<void> => {
+      if (url === null) return;
+      change.disabled = true;
+      const pdf = await openPdfForPicker(url, fileName, this.beginOperation);
+      change.disabled = false;
+      if (!pdf) {
+        label.textContent = "Can't read this PDF's pages";
+        return;
+      }
+      let page: number | null;
+      try {
+        pdfPageCounts.set(url, pdf.pageCount);
+        page = await showPdfPagePicker(pdf, fileName, {
+          initialPage: Math.min(current, pdf.pageCount),
+          purpose: 'change',
+          returnFocus: change,
+        });
+      } finally {
+        pdf.close();
+      }
+      if (page === null || page === current) return;
+      const chosen = page;
+      this.store.commit((deck) => {
+        // Another editor may have changed the page or replaced the PDF while the picker was open.
+        const target = deck.slides.find(slide => slide.id === slideId)?.elements.find(item => item.id === elementId);
+        if (target?.type !== 'image' || target.src !== originalSrc || (target.pdfPage ?? 1) !== current) return;
+        if (chosen > 1) target.pdfPage = chosen;
+        else delete target.pdfPage;
+      }, { label: `Show PDF page ${chosen}` });
+    };
+    return section.section;
+  }
+
+  /**
    * The crop control. Cropping is done in CSS, so it is instant and
    * reversible — the media is never re-encoded and the original is untouched.
    */
@@ -730,6 +834,18 @@ export class Inspector {
       wrap.appendChild(reset);
     }
     return wrap;
+  }
+
+  private restoreAspectButton(): HTMLButtonElement {
+    const restore = button('Restore aspect ratio', () => {
+      this.store.updateSelected((target) => {
+        if (target.type === 'image' || target.type === 'video') {
+          restoreMediaAspect(target, editableCircularMask(target), mediaNaturalSize(target.id));
+        }
+      }, { label: 'Restore aspect ratio' });
+    }, 'panel-action');
+    restore.dataset.action = 'restore-aspect';
+    return restore;
   }
 
   /** Rounded corners clip media, so keep them with the other mask controls. */
@@ -772,7 +888,7 @@ export class Inspector {
         }),
       ),
     );
-    masking.content.appendChild(this.maskButton(elementId));
+    masking.content.append(this.restoreAspectButton(), this.maskButton(elementId));
     return masking.section;
   }
 
@@ -1966,6 +2082,7 @@ export class Inspector {
         }
       }),
     ));
+    masking.content.appendChild(this.restoreAspectButton());
     wrap.appendChild(masking.section);
 
     const editableBorders = media.map(editableMediaBorder);
@@ -2253,6 +2370,7 @@ export class Inspector {
 
       case 'image': {
         const wrap = typeSections();
+        if (/\.pdf(?:$|[?#])/i.test(el.src) && !isPendingSrc(el.src)) wrap.appendChild(this.pdfPageControls(el));
         const imageWipe = this.wipeControls(el);
         if (imageWipe) wrap.appendChild(imageWipe);
         wrap.appendChild(this.mediaMaskControls(el.id));
@@ -3826,6 +3944,26 @@ function checkboxField(
  * words; anything that needs explaining goes in `caption`, a short muted note
  * on the heading line, so a sentence never sits in a label slot.
  */
+/** Page counts of PDFs shown in the inspector, by URL, so re-rendering the
+ *  panel does not open the file again. A failed read is forgotten. */
+const pdfPageCounts = new Map<string, number | Promise<number | null>>();
+
+function pdfPageCount(url: string): Promise<number | null> {
+  const known = pdfPageCounts.get(url);
+  if (known !== undefined) return Promise.resolve(known);
+  const counting = openLocalPdf(url).then((pdf) => {
+    if (!pdf) {
+      pdfPageCounts.delete(url);
+      return null;
+    }
+    pdf.close();
+    pdfPageCounts.set(url, pdf.pageCount);
+    return pdf.pageCount;
+  });
+  pdfPageCounts.set(url, counting);
+  return counting;
+}
+
 function optionSection(
   title: string,
   contentClass: string,

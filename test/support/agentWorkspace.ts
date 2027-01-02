@@ -5,6 +5,7 @@ import { copyFile, mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { build } from 'vite';
+import { multiPagePdf } from './mediaFixtures.js';
 import WebSocket from 'ws';
 import { loadDeck, saveDeck } from '../../src/main/deckStore.js';
 import { getFfmpegPath } from '../../src/main/ffmpeg.js';
@@ -323,6 +324,9 @@ function fixtureClip(): Promise<Buffer> {
 export async function writeDeckFolder(dir: string, deck: Deck, theme = FIXTURE_THEME): Promise<void> {
   await mkdir(join(dir, 'assets'), { recursive: true });
   await writeFile(join(dir, 'assets', 'pic.png'), PNG);
+  await writeFile(join(dir, 'assets', 'paper.pdf'), multiPagePdf([
+    { w: 300, h: 200, rgb: [1, 0, 0] }, { w: 300, h: 200, rgb: [0, 0, 1] },
+  ]));
   await writeFile(join(dir, 'assets', 'clip.mp4'), await fixtureClip());
   await copyFile(join(process.cwd(), 'test', 'fixtures', 'media', 'tone.mp3'), join(dir, 'assets', 'tone.mp3'));
   await writeFile(join(dir, 'theme.css'), theme, 'utf8');

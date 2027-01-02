@@ -333,6 +333,7 @@ describe('cookbook coverage, derived from the schema', () => {
 describe('image and video keep the same media vocabulary', () => {
   const IMAGE_ONLY: Record<string, string> = {
     alt: 'Alternative text; a video carries no equivalent.',
+    pdfPage: 'Which page of a PDF the picture shows; a video has no pages.',
   };
   const VIDEO_ONLY: Record<string, string> = {
     autoplay: 'Playback, meaningless on a still.',

@@ -283,6 +283,35 @@ describe('measured nodes become deck objects', () => {
     expect(measured).toMatchObject({ type: 'video', maskShape: 'circle' });
   });
 
+  it('round-trips the page a PDF picture shows, plain and cropped', () => {
+    const deck = emptyDeck('PDF pages');
+    const pdf = {
+      x: 10, y: 20, w: 500, h: 300, rot: 0, z: 1, opacity: 1, class: [], style: {},
+      type: 'image' as const, src: 'assets/paper.pdf', fit: 'contain' as const, alt: 'paper',
+    };
+    deck.slides[0].elements = [
+      { ...pdf, id: 'plain', sourceBox: null, pdfPage: 7 },
+      { ...pdf, id: 'cropped', sourceBox: { x: -20, y: -10, w: 600, h: 400 }, pdfPage: 3 },
+      { ...pdf, id: 'first', sourceBox: null },
+    ];
+    const html = slideToHtml(parseDeck(deck).slides[0], { w: 1920, h: 1080 });
+    expect(html).toContain('data-pdf-page="7"');
+    expect(html).toContain('data-pdf-page="3"');
+    // Page 1 is the default and is not written.
+    expect(html.match(/data-pdf-page=/g)).toHaveLength(2);
+
+    expect(elementFromNode(node({
+      tag: 'img', dataset: { pdfPage: '7' }, attrs: { src: 'assets/paper.pdf' },
+    }), 'plain', 1)).toMatchObject({ type: 'image', pdfPage: 7 });
+    expect(elementFromNode(node({
+      tag: 'div', dataset: { element: 'image', src: 'assets/paper.pdf', pdfPage: '3' },
+    }), 'cropped', 1)).toMatchObject({ type: 'image', pdfPage: 3 });
+    const first = elementFromNode(node({
+      tag: 'img', dataset: { pdfPage: 'nonsense' }, attrs: { src: 'assets/paper.pdf' },
+    }), 'first', 1);
+    expect(first).not.toHaveProperty('pdfPage');
+  });
+
   it('round-trips Gaussian noise settings on text and video', () => {
     const encoded = encodeURIComponent(JSON.stringify([{
       type: 'gaussianNoise', amount: 0.45, frequencyCutoff: 0.2,

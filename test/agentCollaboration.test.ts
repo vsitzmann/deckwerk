@@ -203,6 +203,24 @@ for (const kind of BACKENDS) describe.skipIf(!electronBinary)(`an agent working 
     expect(await workspace.deck()).toEqual(before);
   });
 
+  it('retains the chosen PDF page when an agent edits a caption', async () => {
+    const workspace = await open(kind);
+    await personEdits(workspace, 'media', (slide) => {
+      const picture = slide.elements.find(element => element.id === 'media-picture');
+      if (picture?.type !== 'image') throw new Error('missing picture');
+      picture.src = 'assets/paper.pdf';
+      picture.pdfPage = 2;
+    });
+    const page = await exportPage(workspace, 'media');
+    expect(page).toContain('data-pdf-page="2"');
+    await workspace.write('caption.html', page.replace('A picture and a box', 'Page two'));
+    landed(await apply(workspace, 'caption.html'), workspace);
+    const slide = slideById(await workspace.deck(), 'media');
+    expect(plainText(slide)).toContain('Page two');
+    expect(slide.elements.find(element => element.id === 'media-picture'))
+      .toMatchObject({ src: 'assets/paper.pdf', pdfPage: 2 });
+  });
+
   it('keeps everything a page cannot say when the agent edits the slide', async () => {
     const workspace = await open(kind);
     await personEdits(workspace, 'review', (slide) => { slide.indentLevel = 1; });

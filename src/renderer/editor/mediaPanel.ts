@@ -25,6 +25,7 @@ import {
 import { renderElement } from '../player/render.js';
 import { freezePreviewVideos, releasePreviewVideos } from '../player/previewPoster.js';
 import { showConfirmDialog } from './confirmDialog.js';
+import { choosePdfPlacement, pdfDisplayName } from './pdfPagePicker.js';
 import type { OperationHandle } from './operationProgress.js';
 import type { EditorStore } from './store.js';
 
@@ -539,12 +540,28 @@ export class MediaPanel {
       this.options.setStatusMessage('That file is no longer in the presentation.');
       return null;
     }
-    const natural = await this.naturalSize(item);
+    // A PDF with more than one page asks which, as a dropped one does, and
+    // the box takes that page's shape. One that cannot be read goes in as
+    // before, at its first page.
+    let pdfPage = 1;
+    let natural: { w: number; h: number } | null = null;
+    if (item.kind === 'image' && /\.pdf$/i.test(item.src) && !isPendingSrc(item.src) && api().assetUrl) {
+      const placement = await choosePdfPlacement(
+        api().assetUrl(item.src), pdfDisplayName(item.src), this.options.beginOperation,
+      );
+      if (placement === 'cancelled') return null;
+      if (placement) {
+        pdfPage = placement.page;
+        if (placement.size) natural = { w: placement.size.width, h: placement.size.height };
+      }
+    }
+    natural ??= await this.naturalSize(item);
     const { deck } = this.store.get();
     const slideIndex = deck.slides.findIndex((slide) => slide.id === slideId);
     if (slideIndex < 0) return null;
     const id = makeId(item.kind);
     const element = reuseElement(item, deck, { id, center, natural });
+    if (element.type === 'image' && pdfPage > 1) element.pdfPage = pdfPage;
     this.store.commit((draft) => {
       const slide = draft.slides[slideIndex];
       element.z = slide.elements.reduce((max, el) => Math.max(max, el.z), 0) + 1;

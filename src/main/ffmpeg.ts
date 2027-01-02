@@ -1,9 +1,10 @@
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { rm } from 'node:fs/promises';
+import { open, rm } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import type { MediaInfo, TrimRequest } from '@shared/ipc.js';
 import { AUDIO_WAVE_SLICES, WaveformMeter, type Waveform } from '@shared/audio.js';
+import { jpegExifOrientation, orientationSwapsAxes } from '@shared/exifOrientation.js';
 
 /**
  * All ffmpeg/ffprobe use goes through here.
@@ -286,7 +287,41 @@ export async function encodeRgbaToPng(
   });
 }
 
-/** Natural dimensions and duration, or nulls if the file can't be probed. */
+/** Bytes read to find a JPEG's EXIF block, which precedes the image data. */
+const EXIF_SCAN_BYTES = 64 * 1024;
+
+/**
+ * The size a picture is shown at, from the size ffprobe reports it stored at.
+ *
+ * ffprobe gives a JPEG's stored pixel grid and ignores its EXIF orientation,
+ * while Chromium draws it turned and ffmpeg decodes it turned: a portrait
+ * iPhone photo is stored 4032×3024 and shown 3024×4032. Every caller wants the
+ * shown size (the box it lands in, the size the web export scales it to), so
+ * a quarter-turn orientation swaps the two here, once.
+ */
+async function displayedSize(
+  absolutePath: string,
+  width: number | null,
+  height: number | null,
+): Promise<{ width: number | null; height: number | null }> {
+  if (width === null || height === null) return { width, height };
+  let orientation: number | null = null;
+  try {
+    const file = await open(absolutePath, 'r');
+    try {
+      const head = Buffer.alloc(EXIF_SCAN_BYTES);
+      const { bytesRead } = await file.read(head, 0, EXIF_SCAN_BYTES, 0);
+      orientation = jpegExifOrientation(head.subarray(0, bytesRead));
+    } finally {
+      await file.close();
+    }
+  } catch {
+    // Unreadable here although ffprobe read it: keep the stored size.
+  }
+  return orientationSwapsAxes(orientation) ? { width: height, height: width } : { width, height };
+}
+
+/** Natural dimensions (as shown) and duration, or nulls if the file can't be probed. */
 export async function probeMedia(absolutePath: string): Promise<MediaInfo> {
   try {
     const out = await run(getFfprobePath(), [
@@ -302,9 +337,10 @@ export async function probeMedia(absolutePath: string): Promise<MediaInfo> {
     };
     const stream = parsed.streams?.[0];
     const duration = Number(parsed.format?.duration);
+    const shown = await displayedSize(absolutePath, stream?.width ?? null, stream?.height ?? null);
     return {
-      width: stream?.width ?? null,
-      height: stream?.height ?? null,
+      width: shown.width,
+      height: shown.height,
       duration: Number.isFinite(duration) ? duration : null,
     };
   } catch {
@@ -449,9 +485,10 @@ export async function probeImage(
     };
     const stream = parsed.streams?.[0];
     const frames = Number(stream?.nb_read_frames);
+    const shown = await displayedSize(absolutePath, stream?.width ?? null, stream?.height ?? null);
     return {
-      width: stream?.width ?? null,
-      height: stream?.height ?? null,
+      width: shown.width,
+      height: shown.height,
       pixFmt: stream?.pix_fmt ?? null,
       frames: Number.isFinite(frames) ? frames : null,
     };
@@ -539,6 +576,35 @@ export interface WebImageEncode {
   quality: number;
   width?: number;
   height?: number;
+}
+
+export interface PdfImageEncode {
+  /** Shrink so the long edge is at most this; omit to keep the size. */
+  longEdge?: number;
+  /** PNG keeps transparency; otherwise a JPEG at `qscale`. */
+  png: boolean;
+  /** ffmpeg's JPEG `-q:v`, 2 (finest) to 31. */
+  qscale: number;
+}
+
+/**
+ * A still re-encoded for a PDF page (pdfImages.ts). ffmpeg applies a JPEG's
+ * EXIF orientation as it decodes, so the frame may already be turned when the
+ * scale runs: the long edge is chosen inside the filter, from the frame
+ * itself, rather than as a width and height measured from the file.
+ */
+export async function encodePdfImage(input: string, output: string, encode: PdfImageEncode): Promise<void> {
+  const filters: string[] = [];
+  if (encode.longEdge) {
+    const edge = Math.max(1, Math.round(encode.longEdge));
+    filters.push(`scale='if(gte(iw,ih),min(iw,${edge}),-2)':'if(gte(iw,ih),-2,min(ih,${edge}))'`);
+  }
+  if (!encode.png) filters.push('format=yuvj420p');
+  const args = ['-hide_banner', '-loglevel', 'error', '-y', '-i', input, '-frames:v', '1', '-update', '1'];
+  if (filters.length > 0) args.push('-vf', filters.join(','));
+  if (encode.png) args.push('-c:v', 'png', '-f', 'image2', output);
+  else args.push('-c:v', 'mjpeg', '-q:v', String(encode.qscale), '-f', 'image2', output);
+  await run(getFfmpegPath(), args);
 }
 
 /**
