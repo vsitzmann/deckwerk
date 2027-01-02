@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { app } from 'electron';
 import { extractPosterFrame, extractStillFrame } from './ffmpeg.js';
 import { createFrameCache } from './frameCache.js';
+import { createPdfImageCache } from './pdfImages.js';
 
 /**
  * Poster frames for preview surfaces, extracted out of process.
@@ -52,3 +53,9 @@ export const posterFor = createFrameCache({ dir: posterCacheDir, extract: extrac
  * instead of mounting every video in the deck at once.
  */
 export const printStillFor = createFrameCache({ dir: posterCacheDir, extract: extractStillFrame, variant: 'print|' });
+
+/**
+ * Pictures shrunk for an exported PDF, from the same cache folder (and so the
+ * same `deck://posters/` route). The deck's own files are never touched.
+ */
+export const pdfImageFor = createPdfImageCache({ dir: posterCacheDir });

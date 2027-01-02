@@ -162,7 +162,7 @@ type OpName =
   | 'rail hop' | 'slide section round-trip' | 'undo' | 'redo' | 'undo round-trip' | 'delete selection'
   | 'cmd+a' | 'click with stray hover' | 'rail multi-delete' | 'stack key' | 'spelling fix'
   | 'size from sidebar' | 'flip from sidebar' | 'viewport gesture' | 'pen abandoned' | 'pen line undone'
-  | 'present in editor' | 'present in window' | 'present shortcut' | 'video badge preference' | 'style round-trip' | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'sound shown as icon and undone';
+  | 'present in editor' | 'present in window' | 'present shortcut' | 'video badge preference' | 'style round-trip' | 'pencil stroke undone' | 'line bent and undone' | 'build multi-delete' | 'sound shown as icon and undone' | 'pdf export dialog cancelled';
 
 /** A real mp3, pasted as a file copied in the file manager would be. */
 const TONE_BASE64 = readFileSync(join(process.cwd(), 'test', 'fixtures', 'media', 'tone.mp3')).toString('base64');
@@ -187,6 +187,7 @@ describe.skipIf(!electronBinary)('cross-context fuzz over three elements and two
     await performOp('present in editor', random(902026), await session.state(), () => {});
     await performOp('present shortcut', random(902026), await session.state(), () => {});
     await performOp('video badge preference', random(902026), await session.state(), () => {});
+    await performOp('pdf export dialog cancelled', random(902026), await session.state(), () => {});
     await performOp('style round-trip', random(902026), await session.state(), () => {});
     expect(await session.problems()).toEqual([]);
   });
@@ -473,6 +474,7 @@ function chooseOp(next: () => number, pre: CrossState): OpName {
     add('line bent and undone', 1);
     if (targets.length >= 2) add('build multi-delete', 1);
     add('sound shown as icon and undone', 1);
+    add('pdf export dialog cancelled', 1);
   }
   return pick(next, ops);
 }
@@ -498,6 +500,45 @@ async function performOp(
       await session.click(LIST);
       await session.chord('√', 'KeyV', 86, MOD | 1);
       if (await session.deckSnapshot() !== before) await session.chord('z', 'KeyZ', 90, MOD);
+      expect(await session.deckSnapshot()).toBe(before);
+      return 'same';
+    }
+    case 'pdf export dialog cancelled': {
+      // File > Export PDF..., an option changed, then backed out three ways:
+      // nothing is exported, nothing in the deck changes, nothing is
+      // remembered. This harness is the browser client, which prints through
+      // the browser and so does not offer the image quality the desktop app
+      // does (pdfImageQualityDesktopBrowser.test.ts drives that one).
+      const before = await session.deckSnapshot();
+      const remembered = await session.cdp.evaluate<string | null>("localStorage.getItem('deckwerk.pdfExport.imageQuality')");
+      const compact = await session.cdp.evaluate<boolean>(`[...document.querySelectorAll('.shape-menu-trigger')]
+        .some((t) => t.textContent.trim() === 'File' && t.getClientRects().length)`);
+      await session.cdp.clickByText('.shape-menu-trigger', compact ? 'File' : 'Save As…');
+      await session.cdp.clickByText('.shape-menu-item', compact ? 'Export PDF…' : 'PDF…');
+      const way = pick(next, ['cancel', 'escape', 'outside'] as const);
+      try {
+        await eventually(() => session.cdp.evaluate<boolean>("Boolean(document.querySelector('.pdf-export-dialog .pdf-export-builds input'))"),
+          'the PDF dialog did not open');
+        expect(await session.cdp.evaluate<boolean>("Boolean(document.querySelector('.pdf-export-dialog select'))")).toBe(false);
+        await session.cdp.click('.pdf-export-dialog .pdf-export-builds input', 'Include each stage of builds');
+        if (way === 'cancel') await session.cdp.clickByText('.pdf-export-dialog button', 'Cancel');
+        else if (way === 'escape') await session.key('Escape', 27);
+        else {
+          const corner = await session.cdp.evaluate<{ x: number; y: number }>(`(() => {
+            const r = document.querySelector('.workflow-overlay').getBoundingClientRect();
+            return { x: r.left + 4, y: r.top + 4 };
+          })()`);
+          await session.cdp.call('Input.dispatchMouseEvent', { type: 'mousePressed', ...corner, button: 'left', clickCount: 1 });
+          await session.cdp.call('Input.dispatchMouseEvent', { type: 'mouseReleased', ...corner, button: 'left', clickCount: 1 });
+        }
+        await eventually(() => session.cdp.evaluate<boolean>("!document.querySelector('.pdf-export-dialog')"),
+          `the PDF dialog stayed open after ${way}`);
+      } finally {
+        // A failed check must not leave the overlay over every later step.
+        await session.cdp.evaluate("document.querySelector('.pdf-export-dialog')?.closest('.workflow-overlay')?.remove(); true");
+      }
+      expect(await session.cdp.evaluate<string | null>("localStorage.getItem('deckwerk.pdfExport.imageQuality')")).toBe(remembered);
+      expect(await session.cdp.evaluate<number>('document.querySelectorAll(".workflow-overlay").length')).toBe(0);
       expect(await session.deckSnapshot()).toBe(before);
       return 'same';
     }
@@ -964,6 +1005,10 @@ async function performOp(
       // build that plays it; Props → Audio → Show → Icon (a real click)
       // reshapes it; two undos take back the look and then the paste.
       const before = await session.deckSnapshot();
+      // Redo earlier in the walk can have put a sound back already: look for
+      // the one this paste makes, not the first sound on the slide.
+      const soundsBefore = await session.cdp.evaluate<string[]>(
+        'window.store.slide.elements.filter((e) => e.type === "audio").map((e) => e.id)');
       await session.clickEmpty();
       await session.cdp.evaluate(`(() => {
         const bytes = Uint8Array.from(atob(${JSON.stringify(TONE_BASE64)}), (c) => c.charCodeAt(0));
@@ -974,7 +1019,8 @@ async function performOp(
       })()`);
       const soundOf = () => session.cdp.evaluate<{ id: string; display: string; w: number; build: boolean } | null>(`(() => {
         const slide = window.store.slide;
-        const el = slide.elements.find((e) => e.type === 'audio' && !e.src.startsWith('pending:'));
+        const earlier = ${JSON.stringify(soundsBefore)};
+        const el = slide.elements.find((e) => e.type === 'audio' && !e.src.startsWith('pending:') && !earlier.includes(e.id));
         return el ? {
           id: el.id, display: el.display, w: el.w,
           build: slide.timeline.some((t) => t.action.target === el.id && t.action.type === 'play' && t.trigger.on === 'click'),
@@ -989,10 +1035,29 @@ async function performOp(
         flag('census', 'pasting a sound file put no sound on the slide');
         return 'resync';
       }
+      // Redo can bring the pasted sound back later in the walk: it is known.
+      // Census ids are "slide:element".
+      for (const id of await session.allElementIds()) producedIds.add(id);
       if (!sound.build) flag('census', 'a pasted sound came without the click build that plays it');
       const selected = (await session.state()).selection;
       if (selected.join('|') !== sound.id) flag('routing', `a pasted sound left the selection [${selected.join(', ')}]`);
       await session.cdp.click('#side-tabs button[data-panel="inspector"]', 'Props tab');
+      // The paste finishes in steps (the file lands, then the sound is
+      // measured), each one redrawing Props. A click whose press and release
+      // straddle a redraw is lost, so wait for the deck to go quiet first.
+      await session.cdp.evaluate(`new Promise((resolve) => {
+        let last = window.store.get().deck;
+        let quiet = 0;
+        const started = Date.now();
+        const tick = () => {
+          const now = window.store.get().deck;
+          quiet = now === last ? quiet + 1 : 0;
+          last = now;
+          if (quiet >= 4 || Date.now() - started > 3000) resolve(true);
+          else setTimeout(tick, 75);
+        };
+        tick();
+      })`);
       await session.cdp.click('.audio-display-options .segment-button[data-value="icon"]', 'Show: Icon');
       await wait(150);
       const icon = await soundOf();
