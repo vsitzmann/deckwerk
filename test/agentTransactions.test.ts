@@ -1,7 +1,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { BrowserWindow } from 'electron';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -432,6 +432,40 @@ describe('offline transactions', () => {
       },
     ], deck))).rejects.toThrow(/Missing asset/);
     expect((await onDisk()).slides[0].elements).toHaveLength(1);
+  });
+
+  it('accepts assets that are in the deck folder and refuses one outside it', async () => {
+    // BUG (fixed): the containment check compared against `deckDir + '/'`, so
+    // on Windows, where resolved paths use '\', every asset counted as outside
+    // the deck: `transaction apply` and `validate` reported "Missing asset"
+    // for files that were there.
+    await writeFile(join(dir, 'assets', 'present.png'), 'png');
+    await mkdir(join(dir, 'assets', 'nested'), { recursive: true });
+    await writeFile(join(dir, 'assets', 'nested', 'deep.png'), 'png');
+    await writeFile(join(dir, '..', `${basename(dir)}-outside.png`), 'png');
+    const image = (id: string, src: string) => ({
+      id, type: 'image' as const, x: 0, y: 0, w: 100, h: 100, rot: 0, z: 2, opacity: 1,
+      class: [], style: {}, src, fit: 'contain' as const, alt: '', sourceBox: null,
+    });
+    try {
+      const deck = await onDisk();
+      await applyTransactionOffline(dir, transaction([{
+        op: 'insertElements',
+        slideId: 'slide-1',
+        elements: [image('present', 'assets/present.png'), image('deep', 'assets/nested/deep.png')],
+      }], deck));
+      expect((await onDisk()).slides[0].elements.map((e) => e.id)).toEqual(['title-1', 'present', 'deep']);
+      expect(await validateDeckFolder(dir)).toEqual([]);
+
+      // A path that climbs out of the deck is refused even though the file exists.
+      await expect(applyTransactionOffline(dir, transaction([{
+        op: 'insertElements',
+        slideId: 'slide-1',
+        elements: [image('outside', `../${basename(dir)}-outside.png`)],
+      }], await onDisk()))).rejects.toThrow(/Missing asset/);
+    } finally {
+      await rm(join(dir, '..', `${basename(dir)}-outside.png`), { force: true });
+    }
   });
 
   it('serialises concurrent writers so neither edit is silently lost', async () => {

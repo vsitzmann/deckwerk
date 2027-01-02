@@ -32,6 +32,8 @@ import type {
   MediaInfo,
   OperationProgress,
   PdfExportRequest,
+  PdfImagesRequest,
+  PdfImagesResult,
   PresentationCommand,
   PresentationState,
   PresentOptions,
@@ -195,6 +197,9 @@ const api = {
   onOperationProgress: (fn: (p: OperationProgress) => void): (() => void) =>
     on(IPC.operationProgress, fn),
   pdfReady: (jobId: string): void => ipcRenderer.send(IPC.exportPdfReady, jobId),
+  /** Pictures re-encoded for the PDF being printed; see main/pdfImages.ts. */
+  pdfImages: (request: PdfImagesRequest): Promise<PdfImagesResult> =>
+    ipcRenderer.invoke(IPC.pdfImages, request),
   exportHtml: (slideIds: string[]): Promise<string> => ipcRenderer.invoke(IPC.htmlExport, slideIds),
   publishAgentContext: (context: AgentContextDraft): Promise<void> =>
     ipcRenderer.invoke(IPC.agentContextPublish, context),

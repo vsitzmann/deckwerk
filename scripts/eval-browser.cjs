@@ -1,9 +1,13 @@
 const { app, BrowserWindow } = require('electron');
 
-const url = process.argv[2];
-const port = process.argv[3] || '9222';
-const profileDir = process.argv[4];
-if (!url) throw new Error('usage: electron eval-browser.cjs <url> <debug-port> [profile-dir]');
+// The page comes in the environment, not on the command line: on Windows,
+// Electron quits at once, silently, when anything follows a URL argument
+// (its guard against protocol-handler argument injection), so a URL can
+// never be followed by the port, the profile or a switch.
+const url = process.env.DECKWERK_EVAL_URL;
+const port = process.argv[2] || '9222';
+const profileDir = process.argv[3];
+if (!url) throw new Error('usage: DECKWERK_EVAL_URL=<url> electron eval-browser.cjs <debug-port> [profile-dir]');
 if (profileDir) app.setPath('userData', profileDir);
 app.commandLine.appendSwitch('remote-debugging-port', port);
 app.commandLine.appendSwitch('remote-allow-origins', '*');

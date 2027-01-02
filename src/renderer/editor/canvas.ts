@@ -7,6 +7,8 @@ import { lineSpacingValue } from '@shared/lineHeight.js';
 import { canHoldText, shapeToTextBox } from '@shared/shapeText.js';
 import { flipped, moveCorner, polygonPoints } from '@shared/polygonShape.js';
 import { flipsOf } from '@shared/flip.js';
+import { paintedMediaBox } from '@shared/mediaMask.js';
+import { mediaNaturalSize } from './mediaNatural.js';
 import {
   bendSegment,
   constrainAngle,
@@ -59,6 +61,8 @@ import {
   syncMediaFrame,
   videoNetworkSrc,
 } from '../player/render.js';
+import { openPdfForPicker, showPdfPagePicker } from './pdfPagePicker.js';
+import type { OperationHandle } from './operationProgress.js';
 import { decodeImage } from '../player/imageDecode.js';
 import { DecodedVideoPool, releaseDecodedVideo } from '../player/decodedVideoPool.js';
 import { ungateVideoLoad } from '../player/mediaLoadGate.js';
@@ -3261,7 +3265,7 @@ export class EditorCanvas {
           this.maskOrigin = el.sourceBox
             ? { ...el.sourceBox }
             : this.maskingId === el.id
-              ? { x: 0, y: 0, w: el.w, h: el.h }
+              ? cropStart(el)
               : null;
         }
         const origins = new Map<string, ResizeOrigin>();
@@ -3308,11 +3312,11 @@ export class EditorCanvas {
         masked && (masked.type === 'image' || masked.type === 'video') &&
         mediaMaskContainsPoint(masked, point)
       ) {
-        // Uncropped media pans from the implicit full-box crop, so the whole
+        // Uncropped media pans from where it is painted now, so the whole
         // gesture is one undoable step that restores `sourceBox: null`.
         this.maskOrigin = masked.sourceBox
           ? { ...masked.sourceBox }
-          : { x: 0, y: 0, w: masked.w, h: masked.h };
+          : cropStart(masked);
         this.store.beginTransaction(`Move ${masked.type} in mask`);
         this.drag = {
           kind: 'mask-pan',
@@ -8595,17 +8599,48 @@ export class EditorCanvas {
         this.notice(`Skipped ${refused.join(', ')}: only images, videos and sound files can go on a slide.`);
       }
 
+      // A PDF is a picture of one page. One with more than one page asks which
+      // (pdfPagePicker.ts); that page's size and a drawing of it stand in for
+      // the probe below, which cannot decode a PDF. Cancelling drops the file.
+      const pdfPages = new Map<File, { page: number; width: number | null; height: number | null; preview: string | null }>();
+      const placed: typeof files = [];
+      for (const entry of files) {
+        if (!/\.pdf$/i.test(entry.file.name)) {
+          placed.push(entry);
+          continue;
+        }
+        const pdf = await openPdfForPicker(entry.file, entry.file.name, this.beginOperation);
+        if (!pdf) {
+          placed.push(entry);
+          continue;
+        }
+        try {
+          const page = pdf.pageCount > 1 ? await showPdfPagePicker(pdf, entry.file.name) : 1;
+          if (page === null) continue;
+          const drawing = this.beginOperation?.(`Drawing page ${page} of ${entry.file.name}…`);
+          const [size, preview] = await Promise.all([
+            pdf.pageSize(page).catch(() => null),
+            pdf.drawPage(page, 640),
+          ]).finally(() => drawing?.finish());
+          pdfPages.set(entry.file, { page, width: size?.width ?? null, height: size?.height ?? null, preview });
+          placed.push(entry);
+        } finally {
+          pdf.close();
+        }
+      }
+      if (placed.length === 0) return;
+
       // Natural size and a preview frame are read from the local bytes before
       // anything uploads, so the placeholder lands with the right aspect and
       // shows the first frame while the import runs.
       const probes = await Promise.all(
-        files.map(({ file, kind }) => (kind === 'audio'
+        placed.map(({ file, kind }) => (kind === 'audio'
           ? Promise.resolve({ width: AUDIO_BOX.waveform.w, height: AUDIO_BOX.waveform.h, preview: null })
-          : probeLocalFile(file, kind))),
+          : pdfPages.get(file) ?? probeLocalFile(file, kind))),
       );
 
       const created: string[] = [];
-      const drops = files.map(({ file, kind }, i) => {
+      const drops = placed.map(({ file, kind }, i) => {
         // Fall back to a PDF-ish or 16:9 box when the browser can't decode it.
         const natural = {
           w: probes[i].width ?? (file.name.toLowerCase().endsWith('.pdf') ? 1400 : 1600),
@@ -8621,6 +8656,7 @@ export class EditorCanvas {
           w: Math.round(natural.w * scale),
           h: Math.round(natural.h * scale),
           preview: probes[i].preview,
+          pdfPage: pdfPages.get(file)?.page ?? 1,
         };
       });
 
@@ -8675,6 +8711,7 @@ export class EditorCanvas {
                   fit: NEW_MEDIA_FIT,
                   alt: drop.file.name,
                   sourceBox: null,
+                  ...(drop.pdfPage > 1 ? { pdfPage: drop.pdfPage } : {}),
                 },
           );
         });
@@ -8686,9 +8723,18 @@ export class EditorCanvas {
       applyPendingHud(this.slideLayer);
 
       // Each file imports on its own: one failure marks only its placeholder.
-      await Promise.all(drops.map((drop) => this.importDroppedFile(drop)));
+      await Promise.all(drops.map(async (drop) => {
+        const imported = await this.importDroppedFile(drop);
+        // A PDF page's preview is a blob URL drawn above; the placeholder it
+        // was shown in is gone once the import lands. A failed one keeps it.
+        if (imported && drop.preview?.startsWith('blob:')) URL.revokeObjectURL(drop.preview);
+      }));
     });
   }
+
+  /** The shell's delayed status-bar activity, for work a person waits on
+   *  (reading a dropped PDF's pages). Absent in bare harnesses. */
+  beginOperation?: (message: string) => OperationHandle;
 
   /** Tell the shell something the user needs to know; it owns the status bar. */
   private notice(message: string): void {
@@ -8774,7 +8820,7 @@ export class EditorCanvas {
     id: string;
     w: number;
     h: number;
-  }): Promise<void> {
+  }): Promise<boolean> {
     try {
       // The browser collab client uploads file bytes over HTTP; Electron
       // recovers filesystem paths through the preload. Both land in the same
@@ -8788,10 +8834,12 @@ export class EditorCanvas {
       const asset = assets[0];
       if (!asset) throw new Error('unsupported or unreadable file');
       this.resolvePendingAsset(drop.id, drop.w, drop.h, asset);
+      return true;
     } catch (err) {
       console.error(`Import failed for ${drop.file.name}:`, err);
       markPendingFailed(drop.id);
       applyPendingHud(this.slideLayer);
+      return false;
     }
   }
 
@@ -8822,6 +8870,9 @@ export class EditorCanvas {
           }
           // If the box is untouched and the real dimensions differ from the
           // local guess (a PDF, or an undecodable codec), refit it in place.
+          // The importer measures a PDF's first page, so a picture of another
+          // page keeps the size read from that page on drop.
+          if (el.type === 'image' && el.pdfPage !== undefined && el.pdfPage > 1) continue;
           if (el.w === w && el.h === h && asset.width && asset.height) {
             const scale = droppedMediaScale(d.canvas, asset.width, asset.height);
             const fitW = Math.round(asset.width * scale);
@@ -8835,6 +8886,27 @@ export class EditorCanvas {
       }
     });
   }
+}
+
+/**
+ * The crop an uncropped picture starts from: the rect it is painted in now.
+ *
+ * Once cropped, a picture is drawn stretched to its `sourceBox` (`fill`), so
+ * starting from the whole element box only works when the picture fills that
+ * box exactly. A `contain` picture in a box of another shape (a portrait photo
+ * in a landscape box, as EXIF-rotated phone photos used to get), or a `cover`
+ * one, would be squashed the moment cropping began. `paintedMediaBox` places
+ * it as `object-fit` and `object-position` do, from the size the browser
+ * decoded it at; with that size unknown it falls back to the element box.
+ */
+function cropStart(el: Extract<SlideElement, { type: 'image' | 'video' }>): Rect {
+  const painted = paintedMediaBox(el, mediaNaturalSize(el.id));
+  return {
+    x: Math.round(painted.x),
+    y: Math.round(painted.y),
+    w: Math.max(1, Math.round(painted.w)),
+    h: Math.max(1, Math.round(painted.h)),
+  };
 }
 
 /**
@@ -8877,6 +8949,9 @@ function sameStructure(a: Slide, b: Slide, ignoreHtml = false): boolean {
     const y = b.elements[i];
     if (x.id !== y.id || x.type !== y.type || x.z !== y.z) return false;
     if ('src' in x && 'src' in y && x.src !== y.src) return false;
+    // A PDF's page is drawn into the picture once (pdfPages.ts); another
+    // page is another picture.
+    if (x.type === 'image' && y.type === 'image' && (x.pdfPage ?? 1) !== (y.pdfPage ?? 1)) return false;
     if (
       (x.type === 'image' || x.type === 'video') &&
       (y.type === 'image' || y.type === 'video') &&

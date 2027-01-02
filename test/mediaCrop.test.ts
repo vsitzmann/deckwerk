@@ -156,6 +156,40 @@ const FREE_DRAGS: Array<{ handle: Handle; dx: number; dy: number; box: { x: numb
 
 const ratio = (el: { w: number; h: number }) => el.w / el.h;
 
+describe('Restore aspect ratio', () => {
+  for (const type of ['image', 'video'] as const) {
+    for (const locked of [true, false]) {
+      it(`${type}: restores around the centre independently of the lock (${locked}) and undoes once`, () => {
+        const t = setup(media(type, 'fill', { w: 600, h: 400 }));
+        t.setKeepAspect(locked);
+        expect(t.current()).toMatchObject({ x: 400, y: 200, w: 600, h: 400 });
+        const node = document.querySelector(`[data-element-id="media"] ${type === 'image' ? 'img' : 'video'}`)!;
+        const prefix = type === 'image' ? 'natural' : 'video';
+        Object.defineProperty(node, prefix + 'Width', { value: 300 });
+        Object.defineProperty(node, prefix + 'Height', { value: 400 });
+        const restore = [...t.inspectorHost.querySelectorAll('button')].find(b => b.textContent === 'Restore aspect ratio');
+        expect(restore).toBeDefined();
+        restore!.click();
+        expect(t.current()).toMatchObject({ x: 550, y: 200, w: 300, h: 400, sourceBox: null });
+        expect(t.keepAspectBox().checked).toBe(locked);
+        t.store.undo();
+        expect(t.current()).toMatchObject({ x: 400, y: 200, w: 600, h: 400 });
+        expect(t.keepAspectBox().checked).toBe(locked);
+      });
+    }
+  }
+
+  it('re-centres a stretched round mask without clearing the crop', () => {
+    const t = setup(media('image', 'fill', {
+      maskShape: 'circle', sourceBox: { x: -80, y: -40, w: 800, h: 450 },
+    }));
+    const before = picture(t.current());
+    t.inspectorHost.querySelector<HTMLButtonElement>('[data-action="restore-aspect"]')!.click();
+    expect(t.current()).toMatchObject({ x: 540, y: 200, w: 360, h: 360, maskShape: 'circle', fit: 'fill' });
+    expect(picture(t.current())).toEqual(before);
+  });
+});
+
 describe('cropping media in mask mode', () => {
   for (const type of ['video', 'image'] as const) {
     for (const keepAspect of [false, true]) {

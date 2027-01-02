@@ -30,6 +30,16 @@ describe('media assets and borders', () => {
     expect(picture.style.objectFit).toBe('contain');
   });
 
+  it('draws the page a PDF picture chooses, the first by default', () => {
+    const pdf = {
+      ...base, type: 'image' as const, src: 'assets/paper.pdf', fit: 'contain' as const, alt: '', sourceBox: null,
+    };
+    const chosen = renderElement({ ...pdf, id: 'p7', pdfPage: 7 }, { resolveSrc: (src) => `deck://${src}` });
+    expect(chosen.querySelector<HTMLImageElement>('img')!.dataset.pdfPage).toBe('7');
+    const first = renderElement({ ...pdf, id: 'p1' }, { resolveSrc: (src) => `deck://${src}` });
+    expect(first.querySelector<HTMLImageElement>('img')!.dataset.pdfPage).toBe('1');
+  });
+
   it('overlays editable coloured borders without putting them in the media box model', () => {
     const node = renderElement({
       ...base, id: 'image', type: 'image', src: 'assets/image.png', fit: 'contain',

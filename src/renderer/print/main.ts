@@ -3,6 +3,8 @@ import './print.css';
 import { buildPrintPages, printPageRule } from './pages.js';
 import { waitForPdfDocument } from './readiness.js';
 import { rewriteCssAssetUrls } from '../player/render.js';
+import { isPdfImageQuality } from '@shared/pdfImageQuality.js';
+import { shrinkPrintImages } from './shrinkImages.js';
 
 const params = new URLSearchParams(location.search);
 const mode = params.get('mode') === 'initial' || params.get('mode') === 'every'
@@ -11,6 +13,8 @@ const mode = params.get('mode') === 'initial' || params.get('mode') === 'every'
 const includeHidden = params.get('includeHidden') === '1';
 const slideFilter = params.get('slide');
 const jobId = params.get('job') ?? '';
+const requestedQuality = params.get('imageQuality');
+const imageQuality = isPdfImageQuality(requestedQuality) ? requestedQuality : 'original';
 
 void (async () => {
   const session = await window.api.getDeck();
@@ -30,6 +34,12 @@ void (async () => {
     includeHidden,
     slideFilter,
     resolveSrc: window.api.assetUrl,
+  });
+  await shrinkPrintImages(pages, {
+    quality: imageQuality,
+    jobId,
+    resolveSrc: window.api.assetUrl,
+    request: (request) => window.api.pdfImages(request),
   });
   await waitForPdfDocument(pages, {
     // Cut by ffmpeg in the main process, like the rail's posters, so the
