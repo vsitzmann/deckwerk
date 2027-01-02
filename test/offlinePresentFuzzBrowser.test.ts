@@ -22,6 +22,8 @@ import {
   stageState,
   takeFirstFrames,
   watchPresentation,
+  presentClickClip,
+  clipOnStage,
   writeFixtureDeck,
   type DrivenPage,
   DWELL_MS,
@@ -37,7 +39,8 @@ import {
  *
  * Moves: open a deck, wait a while, wait for the offline copy, lose the link
  * (refused, a black hole, the WebSocket alone), get it back, press Present,
- * step forward and back and jump, end the show, reload, add an image to a
+ * step forward and back and jump, click a clip to pause it and again to play
+ * it, end the show, reload, add an image to a
  * slide (online, and offline, where the edit is discarded on reconnect), and
  * switch to the other deck.
  *
@@ -197,7 +200,7 @@ class Walk {
     moves.push(() => this.wait());
     if (!deadEnd) moves.push(() => this.reload());
     if (m.presenting) {
-      moves.push(() => this.step(), () => this.step(), () => this.step(), () => this.step(), () => this.endShow());
+      moves.push(() => this.step(), () => this.step(), () => this.step(), () => this.step(), () => this.clickClip(), () => this.endShow());
     } else {
       moves.push(() => this.present(), () => this.present(), () => this.addImage());
       moves.push(() => this.open(m.open === 'talk-a' ? 'talk-b' : 'talk-a'));
@@ -438,6 +441,40 @@ class Walk {
     // A presenter says something about each slide (DWELL_MS, as the scenario walks).
     await new Promise((resolve) => setTimeout(resolve, DWELL_MS));
     return label;
+  }
+
+  /**
+   * A click on a clip pauses it rather than advancing, and a second click
+   * plays it again (player.ts, `videoAt`), leaving the stage as the walk
+   * expects it: every clip playing.
+   */
+  private async clickClip(): Promise<string> {
+    const before = await stageState(this.page).catch(() => null);
+    if (!before?.slideId) return 'click a clip (nothing on stage)';
+    // A clip that has not started is not playing: a click would play it, not pause it.
+    const playing = await eventually(() => clipOnStage(this.page), 'a clip playing', (clip) => clip === null || !clip.paused, 10_000)
+      .catch(() => null);
+    if (!playing) return 'click a clip (none playing on this slide)';
+    const id = playing.id;
+    const stayed = async (what: string) => {
+      const after = await stageState(this.page).catch(() => null);
+      if (after?.slideId !== before.slideId) this.fail(`${what} changed the slide: ${before.slideId} → ${after?.slideId}`);
+    };
+    await presentClickClip(this.page);
+    const paused = await eventually(() => clipOnStage(this.page), 'the clicked clip pauses', (clip) => clip?.paused === true, 10_000)
+      .catch(() => null);
+    if (!paused) this.fail(`a click on clip ${id} did not pause it`);
+    await stayed('a click on a clip');
+    // A pause holds: the clip stays where it was.
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    const held = await clipOnStage(this.page);
+    if (paused && held && (!held.paused || Math.abs(held.time - paused.time) > 0.05)) {
+      this.fail(`clip ${id} did not stay paused: ${JSON.stringify(paused)} → ${JSON.stringify(held)}`);
+    }
+    await presentClickClip(this.page);
+    await stayed('a second click on a clip');
+    await this.checkStage(`click clip ${id} twice`);
+    return `click clip ${id} twice`;
   }
 
   /**

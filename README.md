@@ -214,6 +214,9 @@ export folder to the presenting device and open `index.html` in a browser.
 Move the pointer near the slide’s bottom-right corner to reveal **⋯**, then
 choose **Open Speaker View**. On a touchscreen, tap the button’s corner.
 The controls hide when idle. You can also press **S** to open Speaker View.
+Videos on the current slide play live in Speaker View with their elapsed time.
+Click a video, in either window, to pause or resume it; a click elsewhere on
+the slide still advances.
 Put the audience window on the extended display
 and keep the notes, previews, and controls on the built-in screen. Both windows
 run locally without DeckWerk or a server. Allow pop-ups if the browser asks.

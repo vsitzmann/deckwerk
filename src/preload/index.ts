@@ -34,6 +34,7 @@ import type {
   PdfExportRequest,
   PresentationCommand,
   PresentationState,
+  PresentationVideos,
   PresentOptions,
   RasterResult,
   RecentDeckEntry,
@@ -249,6 +250,10 @@ const api = {
     on(IPC.presentCommand, fn),
   onPresentState: (fn: (state: PresentationState) => void): (() => void) =>
     on(IPC.presentState, fn),
+  publishPresentVideos: (videos: PresentationVideos): void =>
+    ipcRenderer.send(IPC.presentVideos, videos),
+  onPresentVideos: (fn: (videos: PresentationVideos) => void): (() => void) =>
+    on(IPC.presentVideos, fn),
   editPresentNotes: (slideId: string, notes: string): void =>
     ipcRenderer.send(IPC.presentNotesEdit, { slideId, notes }),
   onPresentNotesEdit: (fn: (edit: { slideId: string; notes: string }) => void): (() => void) =>

@@ -1,8 +1,11 @@
+import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { expect, it } from 'vitest';
 import { exportDeck } from '../src/main/exportDeck.js';
 import { parseDeck } from '../src/shared/deck.js';
@@ -486,6 +489,112 @@ it('takes the laser off the presentation when Speaker View closes while pointing
       return targets.every((target) => !target.url.startsWith(`${url}#speaker=`));
     }, 'Escape did not close Speaker View');
     await eventually(async () => !(await dotShown()), 'closing Speaker View left the laser on the presentation');
+  } finally {
+    for (const page of connections) page.close();
+    await stopBrowser(browser?.process ?? null);
+    await rm(dir, { recursive: true, force: true });
+  }
+}, 90_000);
+
+const ffmpeg = (() => {
+  try {
+    return createRequire(import.meta.url)('ffmpeg-static') as string;
+  } catch {
+    return '';
+  }
+})();
+
+it.skipIf(!ffmpeg)('plays the current slide\'s clip in Speaker View, in step, and a click on it in either window plays or pauses it', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'export-speaker-video-'));
+  const deckDir = join(dir, 'deck');
+  const output = join(dir, 'show');
+  const url = pathToFileURL(join(output, 'index.html')).href;
+  const connections: Cdp[] = [];
+  let browser: Awaited<ReturnType<typeof launchBrowser>> | undefined;
+  try {
+    await mkdir(join(deckDir, 'assets'), { recursive: true });
+    await promisify(execFile)(ffmpeg, [
+      '-loglevel', 'error', '-y',
+      '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24',
+      '-t', '20', '-an', '-pix_fmt', 'yuv420p', '-c:v', 'libx264',
+      join(deckDir, 'assets', 'clip.mp4'),
+    ]);
+    const deck = parseDeck({ version: 1, title: 'Speaker video', slides: [
+      { id: 'clip', elements: [
+        { id: 'video', type: 'video', src: 'assets/clip.mp4', x: 160, y: 90, w: 1600, h: 900, autoplay: true, loop: true, muted: true },
+      ] },
+      { id: 'after' },
+    ] });
+    await exportDeck(deckDir, deck, output, undefined, { speakerView: true });
+    browser = await launchBrowser(url, join(dir, 'profile'));
+    const { debugPort, log } = browser;
+    const connect = async (filter: (targetUrl: string) => boolean): Promise<Cdp> => {
+      const target = await findTarget(debugPort, ({ url: targetUrl }) => filter(targetUrl), log);
+      const page = await Cdp.connect(target.webSocketDebuggerUrl!);
+      connections.push(page);
+      return page;
+    };
+    const audience = await connect((targetUrl) => targetUrl === url);
+    await eventually(() => audience.evaluate<boolean>('Boolean(window.__SLIDE_PLAYER__)'), 'the player starts');
+    await audience.key('s', 83);
+    const speaker = await connect((targetUrl) => targetUrl.startsWith(`${url}#speaker=`));
+
+    const clip = (page: Cdp, selector: string) => page.evaluate<{ time: number; paused: boolean } | null>(`(() => {
+      const video = document.querySelector(${JSON.stringify(selector)});
+      return video && video.readyState >= 2 ? { time: video.currentTime, paused: video.paused } : null;
+    })()`);
+    const shown = () => clip(audience, '#root > .stage [data-element-id="video"] video');
+    const copy = () => clip(speaker, '.speaker-current video[data-speaker-live]');
+    /** How far apart the two are, read back to back. */
+    const apart = async (): Promise<number> => {
+      const [a, b] = [await shown(), await copy()];
+      return a && b ? Math.abs(a.time - b.time) : Number.POSITIVE_INFINITY;
+    };
+
+    await eventually(copy, 'Speaker View plays the current slide\'s clip', (state) => state !== null && !state.paused && state.time > 1);
+    await eventually(apart, 'and keeps it where the presentation\'s is', (gap) => gap < 0.5);
+    expect(await speaker.evaluate<boolean>('document.querySelector(".speaker-current video[data-speaker-live]").muted')).toBe(true);
+    expect(await speaker.evaluate<string>('document.querySelector(".speaker-current .speaker-video-time").textContent'))
+      .toMatch(/^\d:\d\d \/ 0:20$/);
+    // The next slide's preview stays a picture.
+    expect(await speaker.evaluate<number>('document.querySelectorAll(".speaker-next video[data-speaker-live]").length')).toBe(0);
+
+    await speaker.click('.speaker-current [data-speaker-clip]', 'the clip in Speaker View');
+    await eventually(shown, 'the click pauses the presentation\'s clip', (state) => state?.paused === true);
+    await eventually(copy, 'and Speaker View\'s with it', (state) => state?.paused === true);
+    await eventually(apart, 'both on the same frame', (gap) => gap < 0.1);
+    expect(await speaker.evaluate<boolean>(
+      'document.querySelector(".speaker-current [data-speaker-clip]").hasAttribute("data-speaker-paused")',
+    )).toBe(true);
+    // Paused means paused: the presentation's clip does not creep on.
+    const held = (await shown())!.time;
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect((await shown())!.time).toBeCloseTo(held, 1);
+
+    await speaker.click('.speaker-current [data-speaker-clip]', 'the clip again');
+    await eventually(shown, 'a second click plays it again', (state) => state?.paused === false && state.time > held);
+    await eventually(copy, 'in Speaker View too', (state) => state?.paused === false);
+
+    // On the presentation itself, a click on the clip plays or pauses it rather than advancing...
+    const slide = () => audience.evaluate<number>('window.__SLIDE_PLAYER__.getCursor().slide');
+    const at = (expression: string) => audience.evaluate<{ x: number; y: number }>(`(() => {
+      const box = ${expression}.getBoundingClientRect();
+      return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    })()`);
+    const onClip = await at('document.querySelector(\'#root > .stage [data-element-id="video"]\')');
+    await audience.clickAt(onClip.x, onClip.y);
+    await eventually(shown, 'a click on the presentation\'s clip pauses it', (state) => state?.paused === true);
+    await eventually(copy, 'and Speaker View follows', (state) => state?.paused === true);
+    await audience.clickAt(onClip.x, onClip.y);
+    await eventually(shown, 'a second click plays it again', (state) => state?.paused === false);
+    expect(await slide(), 'a click on the clip advanced the show').toBe(0);
+    // ...and a click off it still advances.
+    const offClip = await audience.evaluate<{ x: number; y: number }>(`(() => {
+      const box = document.querySelector('#root > .stage').getBoundingClientRect();
+      return { x: box.x + 20, y: box.y + 20 };
+    })()`);
+    await audience.clickAt(offClip.x, offClip.y);
+    await eventually(slide, 'a click beside the clip advances', (index) => index === 1);
   } finally {
     for (const page of connections) page.close();
     await stopBrowser(browser?.process ?? null);

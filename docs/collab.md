@@ -511,14 +511,18 @@ the participant id.
 - **Present** — mounts the real Player fullscreen over the editor tab, fed by
   the same WebSocket session: edits made while presenting land on the
   presentation live, exactly like the desktop projector window. Arrow
-  keys/space/click advance, double-click exits. Selecting two or more slides
-  in the rail first presents just that range, ending the show after the last
-  one — the same `rangeForSlideSelection` rule as the desktop app.
+  keys/space/click advance, except that a click on a clip plays or pauses it
+  (with the clips synced to it); double-click exits. Selecting two or more
+  slides in the rail first presents just that range, ending the show after the
+  last one — the same `rangeForSlideSelection` rule as the desktop app.
 - **Present → Present in Speaker View** — opens the audience in a second
   browser window and turns this tab into Speaker View: current and next slide,
   build position, presentation and slide timers, wall clock, and
-  previous/blank/next/end. **Slides** (or `O`) opens a scrollable thumbnail
-  rail beside the current slide; **All slides** (or `G`) opens a full grid.
+  previous/blank/next/end. Clips on the current slide play live and muted in
+  step with the audience, with their elapsed time; clicking one pauses or
+  plays it on the audience screen. **Slides** (or `O`) opens a scrollable
+  thumbnail rail beside the current slide; **All slides** (or `G`) opens a full
+  grid.
   Hidden slides appear dimmed and marked Hidden in both views, and clicking one
   can show it directly. Move the audience window to the projector and press
   `F` there for fullscreen. The two surfaces are the same page in different

@@ -437,6 +437,8 @@ export class RemoteReceiver {
       // A pointer position sixty times a second is not a remote command: the
       // server relays every one, so the remote offers no laser.
       laser: false,
+      // A phone never loads a clip (it shows stills), so nothing plays to click.
+      liveVideo: false,
     });
     this.view = view;
     view.setTheme(this.options.themeCss());
@@ -475,8 +477,9 @@ export class RemoteReceiver {
       return;
     }
     // Video speed is a keyboard control of the presenting machine; the remote
-    // protocol does not carry it.
-    if (command.type === 'swapDisplays' || command.type === 'videoRate' || command.type === 'laser') return;
+    // protocol does not carry it. Nor a click on a clip: the remote shows none.
+    if (command.type === 'swapDisplays' || command.type === 'videoRate' || command.type === 'laser'
+      || command.type === 'toggleVideo') return;
     const remote: RemoteCommand = command.type === 'goTo' ? { type: 'goTo', slide: command.slide } : { type: command.type };
     this.options.send({ kind: 'remote-command', to: this.presenter, command: remote });
     // A buzz confirms the press before the slide on the screen across the room moves.

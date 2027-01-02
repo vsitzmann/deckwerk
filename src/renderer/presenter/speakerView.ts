@@ -1,6 +1,7 @@
 import { slideNumberLabel } from '@shared/slideNumbering.js';
-import type { Deck } from '@shared/deck.js';
-import type { LaserPoint, PresentationCommand, PresentationState } from '@shared/ipc.js';
+import { formatClock } from '@shared/compare.js';
+import type { Deck, Slide } from '@shared/deck.js';
+import type { LaserPoint, PresentationCommand, PresentationState, PresentationVideos } from '@shared/ipc.js';
 import { resolveState } from '@shared/timeline.js';
 import { revealImagesWhenDecoded } from '../player/imageDecode.js';
 import { freezePreviewVideos, releasePreviewVideos } from '../player/previewPoster.js';
@@ -9,6 +10,7 @@ import { prepareCodeBlocks } from '../player/codeRender.js';
 import { applyStaticSlideState } from '../player/staticState.js';
 import { formatElapsed, formatWallClock, presentationLabel } from './model.js';
 import { videoRateChangeForKey } from '../player/videoRate.js';
+import { videoAtPointer } from '../player/videoClick.js';
 import { createLaserPointer, laserPointAt } from '../player/laserPointer.js';
 
 /**
@@ -48,6 +50,13 @@ export interface SpeakerViewOptions {
    * control is absent rather than inert.
    */
   laser?: boolean;
+  /**
+   * Whether the current slide's videos play in its preview, following the
+   * audience's (`setVideos`), and a click on one plays or pauses it for the
+   * audience. A shell that must not load clips (the phone remote) passes
+   * false and every preview stays a still.
+   */
+  liveVideo?: boolean;
   /** Injectable clock, so timer formatting is testable without waiting. */
   now?: () => number;
 }
@@ -56,6 +65,8 @@ export interface SpeakerView {
   setDeck(deck: Deck | null): void;
   setTheme(css: string): void;
   setState(state: PresentationState): void;
+  /** Where the audience's videos are, for the current slide's live preview to follow. */
+  setVideos(videos: PresentationVideos): void;
   /** Re-scale the previews; call on resize. */
   refresh(): void;
   /** Advance the clocks. Called on a timer internally; exposed for tests. */
@@ -183,6 +194,15 @@ export const NEXT_SPLIT: SplitLimits = {
   key: 'deckwerk.speakerNextShare', defaultShare: 0.5, min: 0.25, max: 0.85,
 };
 
+/**
+ * How far, in seconds, a live preview clip may be from the audience's before
+ * it is moved there. A playing copy is left to run within this: two decoders
+ * of one file at one speed barely drift, and every seek is a stutter. A
+ * paused one is put on the audience's frame.
+ */
+const PLAYING_DRIFT = 0.25;
+const PAUSED_DRIFT = 0.04;
+
 /** Not a number (nothing stored, or garbled) is the default. */
 function clampShare(share: number, limits: SplitLimits): number {
   if (!Number.isFinite(share)) return limits.defaultShare;
@@ -285,7 +305,15 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
     swap.title = options.swapTitle ?? 'Swap the audience and speaker displays';
   }
 
+  const liveVideo = options.liveVideo !== false;
   let deck: Deck | null = null;
+  /** The audience's videos, as last reported (`setVideos`). */
+  let playback: PresentationVideos | null = null;
+  /**
+   * The slide the current preview holds live clips for. A build on it is
+   * applied in place, so the clips keep playing rather than load again.
+   */
+  let liveShown: { deck: Deck; slide: number } | null = null;
   let theme: HTMLStyleElement | null = null;
   let state: PresentationState = {
     cursor: { slide: 0, step: 0 },
@@ -325,7 +353,7 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
     event.stopPropagation();
   });
 
-  function preview(target: HTMLElement, slideIndex: number, step = 0): void {
+  function preview(target: HTMLElement, slideIndex: number, step = 0, live = false): void {
     // Every advance throws this preview away and builds another. A video still
     // waiting for its poster frame is held by the module's global capture map,
     // which would keep the whole discarded subtree alive — one leaked stage per
@@ -336,26 +364,132 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
     if (!slide) return;
     const stage = document.createElement('div');
     stage.className = 'stage';
-    stage.appendChild(renderSlide(slide, { resolveSrc, mediaPreload: 'metadata', deferVideoSrc: true }));
+    // A live preview loads its clips to play them, as the audience's player does.
+    stage.appendChild(renderSlide(slide, live
+      ? { resolveSrc }
+      : { resolveSrc, mediaPreload: 'metadata', deferVideoSrc: true }));
     target.appendChild(stage);
     applyStaticSlideState(stage, slide, resolveState(slide, step));
-    const bounds = target.getBoundingClientRect();
-    applyStageScale(stage, deck!, { w: bounds.width, h: bounds.height });
+    scaleStage(target, stage);
     for (const video of stage.querySelectorAll('video')) video.pause();
     // Large JPEGs otherwise paint their first decoded scanlines as a thin strip
     // before the complete bitmap is ready. Keep both current and next previews
     // atomic just like the audience Player.
     revealImagesWhenDecoded(stage);
-    // Speaker View is a pair of still previews, not a playback surface. Capture
-    // one decoded frame per source/in-point and reuse it across re-renders. In
-    // particular, the next slide is warm before it becomes current, so moving
-    // through a video-heavy deck never opens on an undecoded black frame.
+    if (live) {
+      playLiveVideos(stage, slide);
+      return;
+    }
+    // Every other preview is a still. Capture one decoded frame per
+    // source/in-point and reuse it across re-renders. In particular, the next
+    // slide is warm before it becomes current, so moving through a video-heavy
+    // deck never opens on an undecoded black frame.
     freezePreviewVideos(stage);
+  }
+
+  /** Fit a preview's slide to its box, and say the scale for chrome drawn at screen size over it. */
+  function scaleStage(target: HTMLElement, stage: HTMLElement): void {
+    const bounds = target.getBoundingClientRect();
+    const scale = applyStageScale(stage, deck!, { w: bounds.width, h: bounds.height });
+    if (scale > 0) stage.style.setProperty('--preview-scale', String(scale));
+  }
+
+  /**
+   * The current slide's clips, live: muted copies that follow the audience's
+   * (`mirrorVideos`), each showing how far along it is. A click on one plays
+   * or pauses it for the audience, as in PowerPoint's Presenter View.
+   */
+  function playLiveVideos(stage: HTMLElement, slide: Slide): void {
+    for (const video of stage.querySelectorAll('video')) {
+      const node = video.closest<HTMLElement>('[data-element-id]');
+      const el = slide.elements.find((candidate) => candidate.id === node?.dataset.elementId);
+      if (!node || el?.type !== 'video') continue;
+      // The audience has the sound. Native controls would only stop this copy.
+      video.muted = true;
+      video.controls = false;
+      video.dataset.speakerLive = 'true';
+      // Marked with attributes: each build rewrites the node's classes (staticState.ts).
+      node.dataset.speakerClip = 'true';
+      node.title = 'Click to pause or play this video for the audience';
+      const transport = document.createElement('div');
+      transport.className = 'speaker-video-transport';
+      transport.setAttribute('aria-hidden', 'true');
+      const track = document.createElement('div');
+      track.className = 'speaker-video-track';
+      const fill = document.createElement('div');
+      fill.className = 'speaker-video-fill';
+      const time = document.createElement('span');
+      time.className = 'speaker-video-time';
+      track.appendChild(fill);
+      transport.append(track, time);
+      // Over a paused clip: the play mark, the action a click takes.
+      const mark = document.createElement('div');
+      mark.className = 'speaker-video-mark';
+      mark.setAttribute('aria-hidden', 'true');
+      node.append(transport, mark);
+      const show = (): void => {
+        const fileEnd = Number.isFinite(video.duration) ? video.duration : Number.POSITIVE_INFINITY;
+        const length = Math.min(el.end ?? fileEnd, fileEnd) - el.start;
+        const at = Math.max(0, video.currentTime - el.start);
+        const known = Number.isFinite(length) && length > 0;
+        fill.style.width = known ? `${Math.min(100, (at / length) * 100)}%` : '0%';
+        time.textContent = known ? `${formatClock(at)} / ${formatClock(length)}` : formatClock(at);
+        node.toggleAttribute('data-speaker-paused', video.paused);
+      };
+      for (const type of ['timeupdate', 'play', 'pause', 'seeked', 'durationchange']) {
+        video.addEventListener(type, show);
+      }
+      // The poster-frame seek also runs on metadata; the audience's position wins over it.
+      video.addEventListener('loadedmetadata', () => {
+        show();
+        mirrorVideos();
+      });
+      show();
+    }
+  }
+
+  /** Bring the current slide's live clips to where the audience's are. */
+  function mirrorVideos(): void {
+    const report = playback?.slide === state.cursor.slide ? playback : null;
+    const late = report ? Math.max(0, now() - report.at) / 1000 : 0;
+    for (const video of currentHost.querySelectorAll<HTMLVideoElement>('video[data-speaker-live]')) {
+      const id = video.closest<HTMLElement>('[data-element-id]')?.dataset.elementId;
+      const at = report?.videos.find((candidate) => candidate.id === id);
+      if (!at) {
+        if (!video.paused) video.pause();
+        continue;
+      }
+      if (video.playbackRate !== at.rate) video.playbackRate = at.rate;
+      const time = at.paused ? at.time : at.time + late * at.rate;
+      const drift = at.paused ? PAUSED_DRIFT : PLAYING_DRIFT;
+      if (video.readyState >= HTMLMediaElement.HAVE_METADATA && Math.abs(video.currentTime - time) > drift) {
+        video.currentTime = time;
+      }
+      if (at.paused) {
+        if (!video.paused) video.pause();
+      } else if (video.paused) {
+        void video.play().catch(() => {});
+      }
+    }
+  }
+
+  function renderCurrent(): void {
+    const slide = deck!.slides[state.cursor.slide];
+    const live = liveVideo && slide?.elements.some((el) => el.type === 'video') === true;
+    const stage = currentHost.querySelector<HTMLElement>(':scope > .stage');
+    if (live && stage && liveShown?.deck === deck && liveShown.slide === state.cursor.slide) {
+      applyStaticSlideState(stage, slide, resolveState(slide, state.cursor.step));
+      scaleStage(currentHost, stage);
+    } else {
+      preview(currentHost, state.cursor.slide, state.cursor.step, live);
+      liveShown = live ? { deck: deck!, slide: state.cursor.slide } : null;
+    }
+    mirrorVideos();
   }
 
   function render(): void {
     if (!deck) return;
-    preview(currentHost, state.cursor.slide, state.cursor.step);
+    renderCurrent();
     const lastSlide = state.range?.end ?? deck.slides.length - 1;
     let nextSlide = state.cursor.slide + 1;
     while (nextSlide <= lastSlide && deck.slides[nextSlide]?.skipped) nextSlide += 1;
@@ -530,9 +664,7 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
     if (!deck) return;
     for (const target of [currentHost, nextHost]) {
       const stage = target.querySelector<HTMLElement>('.stage');
-      if (!stage) continue;
-      const bounds = target.getBoundingClientRect();
-      applyStageScale(stage, deck, { w: bounds.width, h: bounds.height });
+      if (stage) scaleStage(target, stage);
     }
   };
   const scheduleRescale = (): void => {
@@ -644,6 +776,13 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
     });
   }
 
+  if (liveVideo) {
+    currentHost.addEventListener('click', (event) => {
+      const element = videoAtPointer(currentHost, event, (node) => node.dataset.speakerClip === 'true');
+      if (element) onCommand({ type: 'toggleVideo', element });
+    });
+  }
+
   slidesButton.addEventListener('click', toggleOverview);
   gridButton.addEventListener('click', toggleGrid);
   pick('.speaker-overview-close').addEventListener('click', closeOverview);
@@ -672,6 +811,10 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
       render();
       tick();
     },
+    setVideos(next) {
+      playback = next;
+      mirrorVideos();
+    },
     refresh() {
       render();
       if (!deck || overview.hidden) return;
@@ -698,6 +841,9 @@ export function createSpeakerView(options: SpeakerViewOptions): SpeakerView {
       laser.destroy();
       previewResizes?.disconnect();
       if (rescaleFrame) cancelAnimationFrame(rescaleFrame);
+      // A detached video keeps playing and decoding; the live clips go with the view.
+      releasePreviewVideos(currentHost);
+      releasePreviewVideos(nextHost);
       clearOverview();
       theme?.remove();
       theme = null;

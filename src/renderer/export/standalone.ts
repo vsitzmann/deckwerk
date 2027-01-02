@@ -53,6 +53,7 @@ function boot(): void {
     // Assets sit next to index.html, so their deck-relative paths already work.
     resolveSrc: (src) => src,
     onCursor: speaker?.onCursor,
+    onVideos: speaker?.onVideos,
   });
   window.__SLIDE_PLAYER__ = player;
 
@@ -76,8 +77,14 @@ function boot(): void {
   window.addEventListener('mousedown', (e) => {
     if ((e.target instanceof Element && e.target.closest('[data-export-controls]'))
       || slideLinkFromEvent(e) || eventOnInteractiveWeb(e)) return;
-    if (e.button === 0) player.next();
-    else if (e.button === 2) player.prev();
+    if (e.button === 2) {
+      player.prev();
+    } else if (e.button === 0) {
+      // A press on a clip plays or pauses it, as in PowerPoint.
+      const clip = player.videoAt(e);
+      if (clip) player.toggleVideo(clip);
+      else player.next();
+    }
   });
   window.addEventListener('contextmenu', (e) => e.preventDefault());
 }

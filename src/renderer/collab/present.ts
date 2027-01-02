@@ -337,6 +337,7 @@ function mountAudience(): void {
     container: stageHost,
     resolveSrc,
     onCursor: publishState,
+    onVideos: bus ? (videos) => bus.post({ kind: 'videos', videos }) : undefined,
     mediaBlobs,
   });
   // Opening on a slide's first step plays what runs on arriving there, as
@@ -375,13 +376,16 @@ function unmountAudience(): void {
   stageHost.hidden = true;
 }
 
-// A click advances, like a presenter remote; double-click toggles fullscreen.
+// A click advances, like a presenter remote, except that a click on a clip
+// plays or pauses it, as in PowerPoint; double-click toggles fullscreen.
 window.addEventListener('click', (event) => {
   if (consumeFullscreenGesture()) return;
   if (role !== 'audience' || agentViewer) return;
   if (slideLinkFromEvent(event) || eventOnInteractiveWeb(event)) return;
   if (selectionPreventsAdvance()) return;
-  advance();
+  const clip = player?.videoAt(event);
+  if (clip) player!.toggleVideo(clip);
+  else advance();
 });
 window.addEventListener('dblclick', () => {
   if (role !== 'audience' || agentViewer) return;
@@ -524,6 +528,10 @@ bus?.subscribe((message) => {
     reportShownSlide();
     return;
   }
+  if (message.kind === 'videos') {
+    if (role === 'speaker') speaker?.setVideos(message.videos);
+    return;
+  }
   if (message.kind === 'swap') {
     // The audience handed the role over; take the show where it left it.
     if (role !== 'speaker') return;
@@ -553,6 +561,8 @@ bus?.subscribe((message) => {
     else window.close();
   } else if (command.type === 'laser') {
     laser.show(player.isBlanked() ? null : command.at);
+  } else if (command.type === 'toggleVideo') {
+    player.toggleVideo(command.element);
   } else if (command.type === 'swapDisplays') {
     // The audience decides the exchange so there is one authority for the
     // cursor; the speaker takes over from exactly where this surface was.

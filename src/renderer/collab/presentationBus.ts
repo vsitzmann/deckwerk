@@ -1,5 +1,5 @@
 import type { Deck } from '@shared/deck.js';
-import type { PresentationCommand, PresentationState } from '@shared/ipc.js';
+import type { PresentationCommand, PresentationState, PresentationVideos } from '@shared/ipc.js';
 
 /**
  * The link between a browser presentation's two surfaces.
@@ -26,6 +26,8 @@ export type PresentationBusMessage =
   | { kind: 'seed'; deck: Deck; themeCss: string; mediaVariants?: Record<string, string>; hostClientId?: string }
   /** Audience → speaker: where the presentation is and how long it has run. */
   | { kind: 'state'; state: PresentationState }
+  /** Audience → speaker: where the current slide's videos are, for its live preview. */
+  | { kind: 'videos'; videos: PresentationVideos }
   /** Speaker → audience: a presenter control. */
   | { kind: 'command'; command: PresentationCommand }
   /**

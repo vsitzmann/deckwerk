@@ -137,6 +137,10 @@ function start(nextSession: DeckSession): void {
       }
       publish();
     },
+    // In the editor there is no Speaker View to follow the clips.
+    onVideos: embedded ? undefined : (videos) => {
+      if (!settlingBeforeResume) api.publishPresentVideos(videos);
+    },
   });
   // Presenting from a skipped slide would put it on the projector anyway;
   // land on the nearest slide that is actually part of the talk.
@@ -176,7 +180,11 @@ function start(nextSession: DeckSession): void {
   // selection gesture and must not change the slide.
   window.addEventListener('click', (event) => {
     if (eventOnInteractiveWeb(event) || performance.now() < pointerAdvanceFrom) return;
-    if (!slideLinkFromEvent(event) && !selectionPreventsAdvance()) advance();
+    if (slideLinkFromEvent(event) || selectionPreventsAdvance()) return;
+    // A click on a clip plays or pauses it, as in PowerPoint.
+    const clip = player?.videoAt(event);
+    if (clip) player!.toggleVideo(clip);
+    else advance();
   });
   window.addEventListener('mousedown', (e) => {
     if (eventOnInteractiveWeb(e) || performance.now() < pointerAdvanceFrom) return;
@@ -212,6 +220,7 @@ const unbindCommands = api.onPresentCommand((command: PresentationCommand) => {
   }
   else if (command.type === 'toggleBlank') toggleBlank();
   else if (command.type === 'videoRate') player.changeVideoRate(command.change);
+  else if (command.type === 'toggleVideo') player.toggleVideo(command.element);
   else if (command.type === 'resetTimer') {
     // Published like any move, so Switch displays carries the new start along.
     startedAt = Date.now();

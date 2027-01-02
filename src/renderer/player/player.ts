@@ -15,6 +15,7 @@ import {
   resolveState,
   stepCount,
 } from '@shared/timeline.js';
+import type { PresentationVideo, PresentationVideos } from '@shared/ipc.js';
 import { shapeSvg } from '@shared/shapeSvg.js';
 import { parsePath, serializePath } from '@shared/pathNodes.js';
 import { strokeStyleOf } from '@shared/strokeStyles.js';
@@ -29,6 +30,7 @@ import {
 import { syncLengthOf, type SyncLength } from '@shared/compare.js';
 import { mountGroupScrubber } from './groupScrubber.js';
 import { mountWipeDrag } from './wipe.js';
+import { videoAtPointer } from './videoClick.js';
 import {
   applyStageScale,
   fitAutoTextElement,
@@ -76,6 +78,12 @@ export interface PlayerOptions {
   /** Notified on every cursor change, for slide counters and the editor rail. */
   onCursor?: (cursor: Cursor, steps: number) => void;
   /**
+   * Notified when a video on the current slide starts, stops, seeks or
+   * changes speed, and once a second besides: what Speaker View needs to
+   * play the same clips in step (ipc.ts `PresentationVideos`).
+   */
+  onVideos?: (videos: PresentationVideos) => void;
+  /**
    * Hold the deck's clips and pictures in memory and show them from there.
    * The browser presentation passes one; see mediaBlobCache.ts for why.
    */
@@ -117,6 +125,14 @@ const VIDEO_WARM_ELEMENT_LIMIT = 4;
 const VIDEO_WARM_TIMEOUT_MS = 20_000;
 /** How long the lookahead waits for the visible slide before starting anyway. */
 const LOOKAHEAD_HOLD_MS = 2_000;
+/**
+ * How often the current slide's videos are reported to an `onVideos`
+ * listener when nothing has happened to them: the copy in Speaker View is
+ * corrected at least this often, whatever it drifted by.
+ */
+const VIDEO_REPORT_INTERVAL_MS = 1_000;
+/** Media events that change where a video is, or whether it moves. */
+const VIDEO_REPORT_EVENTS = ['play', 'pause', 'seeked', 'ratechange', 'ended', 'loadedmetadata'] as const;
 
 type VideoEl = Extract<SlideElement, { type: 'video' }>;
 
@@ -183,6 +199,11 @@ export class Player {
   private offBlobReady: (() => void) | null = null;
   private imageWarmQueued = false;
   private onCursor?: (cursor: Cursor, steps: number) => void;
+  private onVideos?: (videos: PresentationVideos) => void;
+  private videoReportTimer: ReturnType<typeof setInterval> | null = null;
+  private videoReportQueued = false;
+  /** Whether the last report named any video, so a slide without one is reported once, not every second. */
+  private videosReported = false;
 
   private stage: HTMLElement;
   private cursor: Cursor = { slide: 0, step: 0 };
@@ -332,6 +353,15 @@ export class Player {
     if (typeof window !== 'undefined') {
       window.addEventListener('message', this.onWebBridgeMessage);
     }
+
+    this.onVideos = opts.onVideos;
+    if (this.onVideos) {
+      // Media events do not bubble, but they do pass through the stage on
+      // their way down, so one capturing listener hears every clip on it.
+      for (const type of VIDEO_REPORT_EVENTS) this.stage.addEventListener(type, this.queueVideoReport, true);
+      this.videoReportTimer = setInterval(() => this.reportVideos(false), VIDEO_REPORT_INTERVAL_MS);
+      this.queueVideoReport();
+    }
   }
 
   /** The last deck → page event, replayed to a frame that finishes loading after it was sent. */
@@ -414,6 +444,9 @@ export class Player {
     if (typeof window !== 'undefined') {
       window.removeEventListener('message', this.onWebBridgeMessage);
     }
+    if (this.videoReportTimer) clearInterval(this.videoReportTimer);
+    for (const type of VIDEO_REPORT_EVENTS) this.stage.removeEventListener(type, this.queueVideoReport, true);
+    this.onVideos = undefined;
     // Detached media elements keep playing and keep downloading; a destroyed
     // player must leave neither a voice nor an open connection behind.
     for (const video of this.stage.querySelectorAll('video')) {
@@ -743,6 +776,7 @@ export class Player {
     if (played.length > 0) this.playEntries(slide, played, state);
     this.startLookaheadWhenVisibleSlideCanPaint();
     this.onCursor?.(this.getCursor(), steps);
+    this.queueVideoReport();
   }
 
   /**
@@ -1538,6 +1572,7 @@ export class Player {
     // previous ones did, matching what `resolveState` would produce.
     this.playEntries(slide, groupIntoSteps(slide)[step] ?? [], resolveState(slide, step - 1));
     this.onCursor?.(this.getCursor(), stepCount(slide));
+    this.queueVideoReport();
   }
 
   /**
@@ -1846,33 +1881,10 @@ export class Player {
    * records, or its recovery would start the clips again a moment later.
    */
   private mountCompareControls(slide: Slide): void {
-    if (this.heldSlide !== slide.id) {
-      this.heldGroups.clear();
-      this.heldSlide = slide.id;
-    }
-    const groups = syncGroupsOf(slide.elements);
-    // A video outside any group gets the same bar, as a group of one. One that
-    // shows its own controls already has a scrubber.
-    for (const el of slide.elements) {
-      if (el.type !== 'video' || el.controls || (el.syncGroup && groups.has(el.syncGroup))) continue;
-      groups.set(`solo:${el.id}`, [el]);
-    }
-    const setPlaying = (members: Array<{ id: string }>, playing: boolean): void => {
-      for (const el of members) {
-        const video = this.videoFor(el.id);
-        if (!video || video.dataset.holdFrame === 'true') continue;
-        const node = video.closest<HTMLElement>('[data-element-id]');
-        if (playing && !this.blanked && node?.style.visibility !== 'hidden') {
-          this.keepPlaying(el.id, video);
-        } else if (!playing) {
-          this.intendedPlaying.delete(el.id);
-          this.playAttempts.delete(el.id);
-          if (!video.paused) video.pause();
-        }
-      }
-    };
+    this.holdsFor(slide);
+    const groups = this.presenterGroups(slide);
     for (const [group, members] of groups) {
-      if (this.heldGroups.has(group)) setPlaying(members, false);
+      if (this.heldGroups.has(group)) this.setGroupPlaying(members, false);
     }
     if (this.compareMounted) return;
     const root = this.stage.firstElementChild as HTMLElement | null;
@@ -1880,19 +1892,118 @@ export class Player {
     this.compareMounted = true;
     this.mediaListeners.push(mountWipeDrag(root));
     for (const [group, members] of groups) {
+      // A video that shows its own controls already has a scrubber.
+      if (group === `solo:${members[0].id}` && members[0].controls) continue;
       if (!this.groupClockOf(members)) continue;
       this.mediaListeners.push(mountGroupScrubber(root, {
         members,
         clock: () => this.groupClockOf(members),
-        setPlaying: (playing) => {
-          if (playing) this.heldGroups.delete(group);
-          else this.heldGroups.add(group);
-          setPlaying(members, playing);
-        },
+        setPlaying: (playing) => this.holdGroup(group, members, !playing),
         getRate: () => this.videoRate,
         setRate: (rate) => this.setVideoRate(rate, false),
       }));
     }
+  }
+
+  /**
+   * Play or pause a video on the current slide, with the rest of its sync
+   * group, as the button on its scrubber does: a click on the clip, on this
+   * slide (`videoAt`) or in Speaker View. A pause holds through the slide's
+   * later builds, as that one does.
+   */
+  toggleVideo(id: string): void {
+    const slide = this.deck.slides[this.cursor.slide];
+    if (!slide) return;
+    this.holdsFor(slide);
+    for (const [group, members] of this.presenterGroups(slide)) {
+      if (!members.some((el) => el.id === id)) continue;
+      const playing = members.some((el) => this.videoFor(el.id)?.paused === false);
+      this.holdGroup(group, members, playing);
+      return;
+    }
+  }
+
+  /**
+   * The video on the current slide a click is for (videoClick.ts), so the
+   * page can play or pause it with `toggleVideo` instead of advancing. A
+   * clip showing its own controls is left to them: a toggle on top of its
+   * play button would undo the press.
+   */
+  videoAt(event: MouseEvent): string | null {
+    const slide = this.deck.slides[this.cursor.slide];
+    if (!slide) return null;
+    return videoAtPointer(this.stage, event, (node) => {
+      const el = slide.elements.find((candidate) => candidate.id === node.dataset.elementId);
+      return el?.type === 'video' && !el.controls;
+    });
+  }
+
+  /** The presenter's pauses belong to one slide: arriving on another forgets them. */
+  private holdsFor(slide: Slide): void {
+    if (this.heldSlide === slide.id) return;
+    this.heldGroups.clear();
+    this.heldSlide = slide.id;
+  }
+
+  /**
+   * What the presenter starts and stops as one: each sync group, and each
+   * video outside a group as a group of one, keyed `solo:<id>`.
+   */
+  private presenterGroups(slide: Slide): Map<string, VideoEl[]> {
+    const groups = syncGroupsOf(slide.elements);
+    for (const el of slide.elements) {
+      if (el.type !== 'video' || (el.syncGroup && groups.has(el.syncGroup))) continue;
+      groups.set(`solo:${el.id}`, [el]);
+    }
+    return groups;
+  }
+
+  /** Pause a group and keep it paused (`hold`), or let it play again. */
+  private holdGroup(group: string, members: readonly VideoEl[], hold: boolean): void {
+    if (hold) this.heldGroups.add(group);
+    else this.heldGroups.delete(group);
+    this.setGroupPlaying(members, !hold);
+  }
+
+  private setGroupPlaying(members: readonly VideoEl[], playing: boolean): void {
+    for (const el of members) {
+      const video = this.videoFor(el.id);
+      if (!video || video.dataset.holdFrame === 'true') continue;
+      const node = video.closest<HTMLElement>('[data-element-id]');
+      if (playing && !this.blanked && node?.style.visibility !== 'hidden') {
+        this.keepPlaying(el.id, video);
+      } else if (!playing) {
+        this.intendedPlaying.delete(el.id);
+        this.playAttempts.delete(el.id);
+        if (!video.paused) video.pause();
+      }
+    }
+  }
+
+  /** Coalesces the media events of one moment (a sync group starting together) into one report. */
+  private queueVideoReport = (): void => {
+    if (!this.onVideos || this.videoReportQueued) return;
+    this.videoReportQueued = true;
+    queueMicrotask(() => {
+      this.videoReportQueued = false;
+      this.reportVideos(true);
+    });
+  };
+
+  /** Tell `onVideos` where the current slide's clips are. */
+  private reportVideos(changed: boolean): void {
+    if (!this.onVideos) return;
+    const slide = this.deck.slides[this.cursor.slide];
+    const videos: PresentationVideo[] = [];
+    for (const el of slide?.elements ?? []) {
+      if (el.type !== 'video') continue;
+      const video = this.videoFor(el.id);
+      if (video) videos.push({ id: el.id, time: video.currentTime, paused: video.paused, rate: video.playbackRate });
+    }
+    // A slide without clips is reported once; the heartbeat is for clips that move.
+    if (!changed && videos.length === 0 && !this.videosReported) return;
+    this.videosReported = videos.length > 0;
+    this.onVideos({ slide: this.cursor.slide, at: Date.now(), videos });
   }
 
   /**

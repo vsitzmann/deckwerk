@@ -312,6 +312,37 @@ export async function presentKey(page: DrivenPage, key: string): Promise<void> {
   })()`);
 }
 
+/**
+ * A click on the presentation at the centre of the first clip on stage, as
+ * a person pausing it would. Returns the clip's element id, or null (and no
+ * click) when no clip is on stage.
+ */
+export async function presentClickClip(page: DrivenPage): Promise<string | null> {
+  return page.evaluate<string | null>(`(() => {
+    const win = ${PRESENT_FRAME};
+    const root = win?.document?.querySelector('#stage .stage > .slide');
+    const video = root && [...root.querySelectorAll('video')].filter(${ON_STAGE})[0];
+    if (!video) return null;
+    const node = video.closest('[data-element-id]');
+    const box = node.getBoundingClientRect();
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    const target = win.document.elementFromPoint(x, y) ?? node;
+    target.dispatchEvent(new win.MouseEvent('click', { bubbles: true, clientX: x, clientY: y, button: 0 }));
+    return node.dataset.elementId;
+  })()`);
+}
+
+/** The first clip on stage (the one `presentClickClip` clicks): its id, whether it is paused, and where it is. */
+export function clipOnStage(page: DrivenPage): Promise<{ id: string; paused: boolean; time: number } | null> {
+  return page.evaluate(`(() => {
+    const root = ${PRESENT_FRAME}?.document?.querySelector('#stage .stage > .slide');
+    const video = root && [...root.querySelectorAll('video')].filter(${ON_STAGE})[0];
+    if (!video) return null;
+    return { id: video.closest('[data-element-id]').dataset.elementId, paused: video.paused, time: video.currentTime };
+  })()`);
+}
+
 /** A Speaker View's jump: the presentation bus is the origin's BroadcastChannel. */
 export async function presentJump(page: DrivenPage, deckId: string, slide: number): Promise<void> {
   await page.evaluate(`(() => {

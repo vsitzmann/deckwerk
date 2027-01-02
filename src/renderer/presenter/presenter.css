@@ -30,6 +30,17 @@ html, body { width: 100%; height: 100%; overflow: hidden; }
 .speaker-current-tools { display: flex; justify-content: center; gap: 10px; padding-top: 12px; }
 /* While the laser is on, the dot replaces the cursor over the slide. */
 .laser-on .speaker-current { cursor: none; }
+/* The current slide's clips play (speakerView.ts playLiveVideos), and a click
+   on one plays or pauses it for the audience. Their chrome is drawn at screen
+   size, whatever the preview's scale. */
+[data-speaker-clip] { cursor: pointer; --s: var(--preview-scale, 1); }
+.laser-on [data-speaker-clip] { cursor: none; }
+.speaker-video-transport { position: absolute; inset: auto 0 0 0; display: flex; align-items: center; gap: calc(8px / var(--s)); padding: calc(10px / var(--s)) calc(8px / var(--s)) calc(6px / var(--s)); background: linear-gradient(transparent, rgb(0 0 0 / 55%)); color: #fff; font-family: system-ui, sans-serif; font-size: calc(12px / var(--s)); font-weight: 600; line-height: 1; font-variant-numeric: tabular-nums; pointer-events: none; }
+.speaker-video-track { flex: 1; height: calc(4px / var(--s)); border-radius: calc(2px / var(--s)); background: rgb(255 255 255 / 28%); overflow: hidden; }
+.speaker-video-fill { height: 100%; background: #fff; }
+.speaker-video-time { white-space: nowrap; text-shadow: 0 1px 2px rgb(0 0 0 / 60%); }
+.speaker-video-mark { position: absolute; left: 50%; top: 50%; width: calc(40px / var(--s)); height: calc(40px / var(--s)); transform: translate(-50%, -50%); border-radius: 50%; background: rgb(16 16 20 / 74%) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M8 5.5v13l10.5-6.5z' fill='white'/%3E%3C/svg%3E") center / 60% no-repeat; opacity: 0; transition: opacity .15s ease; pointer-events: none; }
+[data-speaker-paused] > .speaker-video-mark { opacity: 1; }
 
 /* Next slide, its drag bar, the timers at their own height, then the notes:
    the next slide and the notes divide what is left between them. */
