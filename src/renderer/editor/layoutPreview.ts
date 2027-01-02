@@ -1,3 +1,4 @@
+import { PLAIN_MATH } from '@shared/mathPreamble.js';
 import type { LayoutMaster, Slide, SlideElement } from '@shared/deck.js';
 import { defaultLayoutMasters, type FixedLayout } from '@shared/layoutMasters.js';
 import type { ThemePreset } from '@shared/themes.js';
@@ -120,6 +121,8 @@ export function masterTile(
   }
   if (theme) applyThemeInline(slide, theme);
   frame.appendChild(renderSlide(slide, {
+    // A master's placeholders hold no maths of the deck's.
+    math: PLAIN_MATH,
     resolveSrc: (src) => window.api?.assetUrl?.(src) ?? src,
     mediaPreload: 'metadata',
   }));

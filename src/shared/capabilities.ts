@@ -78,6 +78,7 @@ export function capabilities(): Capability[] {
         'In authoring HTML write < inside maths as &lt; or \\lt: a bare y_{<k} starts an HTML tag and the text is cut off there (apply warns; validate lists it under mathProblems).',
         'The equation is part of the text element’s html — not a separate element.',
         'Mark a term with \\step{label}{…} (or KaTeX’s \\htmlClass{step-label}{…}) so builds can reveal, colour or pulse it; see equation-builds.',
+        'Deck-wide macros live in deck.mathPreamble, a LaTeX preamble (\\newcommand, \\renewcommand, \\def, \\DeclareMathOperator) every equation can use; context lists them under style.math. Set it with an updateDeck transaction.',
       ],
       elements: [
         text('cap-latex-title', 'Maths is text, not layout', TITLE, { class: ['role-title'] }),

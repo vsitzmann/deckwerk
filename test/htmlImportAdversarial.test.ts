@@ -18,7 +18,7 @@ import { slidesFromMeasured, type MeasuredSlide } from '../src/shared/htmlSlides
  */
 
 function pageDocument(authored: string): Document {
-  const html = authoringPageHtml({
+  const html = authoringPageHtml({ mathPreamble: '',
     authored,
     typeCss: '.role-title { font-size: 92px; }',
     theme: '.slide { background: #ffffff; }',

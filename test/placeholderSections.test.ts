@@ -15,7 +15,7 @@ describe('untouched starter sections', () => {
   const parse = (html: string) => new DOMParser().parseFromString(html, 'text/html');
 
   it('are marked by the blank authoring page and recognised as pristine', () => {
-    const page = slidesToHtml([], emptyDeck().canvas, { typeCss: PLAYER_TYPE_CSS, base: '../', blank: 3 });
+    const page = slidesToHtml([], emptyDeck().canvas, { mathPreamble: '', typeCss: PLAYER_TYPE_CSS, base: '../', blank: 3 });
     const sections = [...parse(page).querySelectorAll('section.slide')];
     expect(sections).toHaveLength(3);
     expect(sections.every((section) => isPristinePlaceholder(section))).toBe(true);

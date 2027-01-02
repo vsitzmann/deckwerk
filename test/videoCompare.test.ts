@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { describe, expect, it } from 'vitest';
 import { emptyDeck, parseDeck, type SlideElement } from '../src/shared/deck.js';
 import { elementFromNode, slideToHtml, type MeasuredNode } from '../src/shared/htmlSlides.js';
@@ -166,7 +167,7 @@ describe('drawing the wipe', () => {
   const resolveSrc = (src: string) => src;
 
   it('clips the media body and draws the divider where the deck says', () => {
-    const node = renderElement(video({ compare: 'wipe', wipe: 0.3 }), { resolveSrc });
+    const node = renderElement(video({ compare: 'wipe', wipe: 0.3 }), { math: PLAIN_MATH, resolveSrc });
     const body = node.querySelector('video')!;
     expect(body.style.clipPath).toBe('inset(0 70% 0 0)');
     const divider = node.querySelector<HTMLElement>(':scope > .wipe-divider')!;
@@ -178,7 +179,7 @@ describe('drawing the wipe', () => {
 
   it('moves and removes it through the editor’s in-place patch', () => {
     const el = image({ compare: 'wipe', wipe: 0.5 });
-    const node = renderElement(el, { resolveSrc });
+    const node = renderElement(el, { math: PLAIN_MATH, resolveSrc });
     syncMediaFrame(node, { ...el, wipe: 0.8 });
     expect(node.querySelector<HTMLElement>('.wipe-divider')!.style.left).toBe('80%');
     expect(node.querySelector('img')!.style.clipPath).toBe('inset(0 20% 0 0)');
@@ -188,7 +189,7 @@ describe('drawing the wipe', () => {
   });
 
   it('leaves a plain picture alone', () => {
-    const node = renderElement(video(), { resolveSrc });
+    const node = renderElement(video(), { math: PLAIN_MATH, resolveSrc });
     expect(node.querySelector('.wipe-divider')).toBeNull();
     expect(node.querySelector('video')!.style.clipPath).toBe('');
   });

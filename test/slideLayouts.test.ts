@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -43,7 +44,7 @@ describe('slide layouts', () => {
     expect(slide.elements.some((el) => el.class.includes('role-body'))).toBe(true);
     applySlideLayout(slide, 'title');
     expect(slide.elements.some((el) => el.class.includes('role-body'))).toBe(false);
-    const rendered = renderSlide(slide, { resolveSrc: (src) => src });
+    const rendered = renderSlide(slide, { math: PLAIN_MATH, resolveSrc: (src) => src });
     expect(rendered.classList).toContain('layout-title');
   });
 
@@ -150,7 +151,7 @@ describe('slide layouts', () => {
     document.head.appendChild(styles);
     const slide = emptyDeck().slides[0];
     applySlideLayout(slide, 'standard');
-    const rendered = renderSlide(slide, { resolveSrc: (src) => src });
+    const rendered = renderSlide(slide, { math: PLAIN_MATH, resolveSrc: (src) => src });
     document.body.appendChild(rendered);
 
     expect(getComputedStyle(rendered.querySelector('.role-title')!).fontSize).toBe('92px');

@@ -1,3 +1,4 @@
+import { deckMath } from '@shared/mathPreamble.js';
 import type { Deck, Slide } from '@shared/deck.js';
 import type { PdfBuildMode } from '@shared/ipc.js';
 import { resolveState, stepCount, type SlideState } from '@shared/timeline.js';
@@ -66,7 +67,7 @@ export function buildPrintPages(
       // here: it pins the frame under a timeout, and 'metadata' would leave
       // that seek racing the network — nondeterministic frames in the
       // PDF-vs-player pixel test. The source itself is held back below.
-      stage.appendChild(renderSlide(slide, { resolveSrc }));
+      stage.appendChild(renderSlide(slide, { math: deckMath(deck), resolveSrc }));
       const state = resolveState(slide, step);
       applyStaticSlideState(stage, slide, state);
       for (const video of stage.querySelectorAll('video')) holdVideoSource(video);

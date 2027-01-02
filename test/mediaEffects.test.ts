@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { emptyDeck } from '../src/shared/deck.js';
 import { Inspector } from '../src/renderer/editor/inspector.js';
@@ -18,7 +19,7 @@ describe('stackable media effects', () => {
         { type: 'posterize', levels: 4 },
         { type: 'grayscale', amount: 0.75 },
       ],
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
     const image = node.querySelector<HTMLImageElement>('img')!;
 
     expect(image.style.filter).toBe('blur(12px) url("#posterize-photo-1") grayscale(0.75)');
@@ -34,7 +35,7 @@ describe('stackable media effects', () => {
       x: 0, y: 0, w: 640, h: 360, rot: 0, z: 1, opacity: 1, class: [], style: {},
       sourceBox: null,
       effects: [{ type: 'grayscale', amount: 1 }, { type: 'blur', radius: 3 }],
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
     expect(videoNode.querySelector<HTMLVideoElement>('video')!.style.filter)
       .toBe('grayscale(1) blur(3px)');
   });
@@ -50,7 +51,7 @@ describe('stackable media effects', () => {
       loop: true, muted: true, controls: false, start: 0, end: null, poster: null,
       x: 0, y: 0, w: 640, h: 360, rot: 0, z: 1, opacity: 1, class: [], style: {},
       sourceBox: null, effects: [effect],
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
     expect(videoNode.querySelector<HTMLVideoElement>('video')!.style.filter)
       .toBe('url("#gaussian-noise-noisy-clip-0")');
 
@@ -65,7 +66,7 @@ describe('stackable media effects', () => {
       id: 'noisy-title', type: 'text', html: 'Signal', align: 'left', valign: 'top',
       x: 0, y: 0, w: 640, h: 120, rot: 0, z: 1, opacity: 1, class: [], style: {},
       effects: [{ ...effect, amount: 1 }],
-    }, { resolveSrc: (src) => src });
+    }, { math: PLAIN_MATH, resolveSrc: (src) => src });
     expect(textNode.querySelector<HTMLElement>('.text-body')!.style.filter)
       .toBe('url("#gaussian-noise-noisy-title-0")');
     const textBlend = textNode.querySelector('feComposite[operator="arithmetic"]')!;

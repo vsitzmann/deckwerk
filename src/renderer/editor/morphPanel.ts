@@ -1,3 +1,4 @@
+import { deckMath, type DeckMath } from '@shared/mathPreamble.js';
 import { slideNumberLabel } from '@shared/slideNumbering.js';
 import type { Slide } from '@shared/deck.js';
 import { durationField } from './durationField.js';
@@ -25,6 +26,7 @@ interface PreviewSurface {
   slide: Slide;
   canvasW: number;
   canvasH: number;
+  math: DeckMath;
   frame: HTMLElement;
   surface: HTMLElement;
   observer: ResizeObserver | null;
@@ -489,8 +491,10 @@ export class MorphPanel {
   ): HTMLElement {
     const key = `${side}:${interactive ? 'modal' : 'compact'}`;
     const cached = this.previews.get(key);
+    const math = deckMath(this.store.get().deck);
     if (
       cached
+      && cached.math === math
       && cached.canvasW === canvas.w
       && cached.canvasH === canvas.h
       && sameSlideDrawing(cached.slide, slide)
@@ -532,6 +536,7 @@ export class MorphPanel {
     const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateScale);
     observer?.observe(frame);
     surface.appendChild(renderSlide(slide, {
+      math,
       resolveSrc: (src) => window.api.assetUrl(src),
       mediaPreload: 'metadata',
       deferVideoSrc: true,
@@ -553,6 +558,7 @@ export class MorphPanel {
       slide,
       canvasW: canvas.w,
       canvasH: canvas.h,
+      math,
       frame,
       surface,
       observer,

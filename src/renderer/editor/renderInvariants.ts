@@ -19,6 +19,7 @@
  * font size), so a divergence names a real property that two code paths
  * disagree about.
  */
+import { PLAIN_MATH, type DeckMath } from '@shared/mathPreamble.js';
 import type { Slide } from '../../shared/deck.js';
 import { renderSlide } from '../player/render.js';
 import { ungateVideoLoad } from '../player/mediaLoadGate.js';
@@ -91,11 +92,13 @@ export function findRenderDivergences(
   slideLayer: HTMLElement,
   slide: Slide,
   resolveSrc: (src: string) => string,
-  options: { skipElementIds?: Iterable<string> } = {},
+  options: { skipElementIds?: Iterable<string>; math?: DeckMath } = {},
 ): RenderDivergence[] {
   const live = slideLayer.querySelector<HTMLElement>(':scope > .slide');
   if (!live) return [];
-  const fresh = renderSlide(slide, { resolveSrc, mediaPreload: 'metadata' });
+  // The deck's macros, as the canvas drew them; without them every macro
+  // would read as a divergence.
+  const fresh = renderSlide(slide, { math: options.math ?? PLAIN_MATH, resolveSrc, mediaPreload: 'metadata' });
   try {
     return compareSlides(live, fresh, slide, options);
   } finally {
@@ -166,7 +169,7 @@ export function assertNoRenderDivergence(
   slideLayer: HTMLElement,
   slide: Slide,
   resolveSrc: (src: string) => string,
-  options: { skipElementIds?: Iterable<string>; context?: string } = {},
+  options: { skipElementIds?: Iterable<string>; context?: string; math?: DeckMath } = {},
 ): void {
   const divergences = findRenderDivergences(slideLayer, slide, resolveSrc, options);
   if (divergences.length === 0) return;
@@ -195,7 +198,7 @@ export function reportRenderDivergences(
   slideLayer: HTMLElement,
   slide: Slide,
   resolveSrc: (src: string) => string,
-  options: { skipElementIds?: Iterable<string>; context?: string } = {},
+  options: { skipElementIds?: Iterable<string>; context?: string; math?: DeckMath } = {},
 ): void {
   if (!reportingEnabled) return;
   let divergences: RenderDivergence[];

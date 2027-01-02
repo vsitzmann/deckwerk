@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { describe, expect, it } from 'vitest';
 import { emptyDeck } from '../src/shared/deck.js';
 import { renderSlide } from '../src/renderer/player/render.js';
@@ -11,7 +12,7 @@ describe('LaTeX text rendering', () => {
       opacity: 1, class: [], style: {}, align: 'left', valign: 'middle',
       html: 'Die Mitternachtsformel lautet $(a+b)^2 = (a^2 + 2ab + b^2)$',
     });
-    const rendered = renderSlide(slide, { resolveSrc: (src) => src });
+    const rendered = renderSlide(slide, { math: PLAIN_MATH, resolveSrc: (src) => src });
     const body = rendered.querySelector<HTMLElement>('.text-body')!;
     const content = body.querySelector<HTMLElement>(':scope > .text-content')!;
 
@@ -28,7 +29,7 @@ describe('LaTeX text rendering', () => {
       opacity: 1, class: [], style: {}, align: 'left', valign: 'top',
       html: String.raw`Price: \$5. Inline $E=mc^2$. Display $$\int_0^1 x^2\,dx$$`,
     });
-    const rendered = renderSlide(slide, { resolveSrc: (src) => src });
+    const rendered = renderSlide(slide, { math: PLAIN_MATH, resolveSrc: (src) => src });
     expect(rendered.querySelectorAll('.katex')).toHaveLength(2);
     expect(rendered.querySelector('.katex-display')).not.toBeNull();
     expect(rendered.textContent).toContain('Price: $5');
@@ -41,6 +42,6 @@ describe('LaTeX text rendering', () => {
       opacity: 1, class: [], style: {}, align: 'left', valign: 'top',
       html: String.raw`$$\notacommand{oops}$$`,
     });
-    expect(() => renderSlide(slide, { resolveSrc: (src) => src })).not.toThrow();
+    expect(() => renderSlide(slide, { math: PLAIN_MATH, resolveSrc: (src) => src })).not.toThrow();
   });
 });

@@ -28,6 +28,8 @@ import { numberField } from './inspector.js';
 import { lineSpacingValue } from '@shared/lineHeight.js';
 import { FIXED_LAYOUTS, LAYOUT_LABELS_BY_ID, masterTile } from './layoutPreview.js';
 import { barButton } from './shellWiring.js';
+import { showMathPreambleDialog } from './mathPreambleDialog.js';
+import { deckMath } from '@shared/mathPreamble.js';
 import type { EditorStore } from './store.js';
 import {
   createThemeGallery,
@@ -152,6 +154,7 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
   let themeApplyButton: HTMLButtonElement | null = null;
   let themeReadout: HTMLElement | null = null;
   let mastersHost: HTMLElement | null = null;
+  let mathSummary: HTMLElement | null = null;
   let mastersKey = '';
   let modeButtons = new Map<ThemeMode, HTMLButtonElement>();
   let activeThemeHost: HTMLElement | null = null;
@@ -744,12 +747,31 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
     const layoutsSection = panelSection('Layouts', 'layouts-section');
     layoutsSection.append(mastersHost, mastersRow);
 
-    wrap.append(intro, themeSection, applySection, layoutsSection);
+    /* --- maths --- */
+    mathSummary = document.createElement('p');
+    mathSummary.className = 'insp-hint math-preamble-summary';
+    const editMath = barButton('Edit macros…', () => showMathPreambleDialog(
+      store.get().deck.mathPreamble,
+      (preamble) => store.commit((deck) => { deck.mathPreamble = preamble; }, { label: 'Edit maths macros' }),
+    ));
+    editMath.classList.add('theme-section-action');
+    const mathSection = panelSection('Maths', 'math-preamble-section');
+    mathSection.append(mathSummary, editMath);
+
+    wrap.append(intro, themeSection, applySection, layoutsSection, mathSection);
     refreshPreviousBadge();
     renderActiveTheme();
     renderMasters(true);
     renderReadouts();
+    renderMathSummary();
     return wrap;
+  }
+
+  function renderMathSummary(): void {
+    if (!mathSummary) return;
+    const math = deckMath(store.get().deck);
+    mathSummary.textContent = math.error ?? (math.defined.map((macro) => macro.name).join(' ') || 'No macros');
+    mathSummary.classList.toggle('math-preamble-error', Boolean(math.error));
   }
 
   /* --- staged theme editor --- */
@@ -911,6 +933,7 @@ export function createThemePanel(deps: ThemePanelDeps): ThemePanel {
   const element = build();
   // The readouts are dry runs over live deck state, so they follow the deck.
   store.subscribe(() => {
+    renderMathSummary();
     if (draft) return;
     renderMasters();
     renderReadouts();

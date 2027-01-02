@@ -99,7 +99,7 @@ describe('retired field names', () => {
     const authored = '<div class="slide" data-slide-id="s1" data-magic-move-from-previous="true"'
       + ' data-magic-move-duration="700">'
       + '<div class="element element-text" data-element-id="title" data-magic-move="pair-1">Shared</div></div>';
-    const page = authoringPageHtml({
+    const page = authoringPageHtml({ mathPreamble: '',
       authored, typeCss: '', theme: '', canvas: { w: 1920, h: 1080 }, base: 'file:///deck/',
     });
     expect(page).toContain('data-morph-from-previous="true"');

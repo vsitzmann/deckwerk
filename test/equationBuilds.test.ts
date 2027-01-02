@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { describe, expect, it } from 'vitest';
 import { emptyDeck, parseDeck, parseDeckForPlayback, type Slide, type SlideElement, type TimelineEntry } from '../src/shared/deck.js';
 import {
@@ -66,7 +67,7 @@ describe('term markers', () => {
 
   it('renders a marked term as a classed span, in the player and nowhere as an error', () => {
     const slide = slideWith([equation()], []);
-    const rendered = renderSlide(slide, { resolveSrc: (src) => src });
+    const rendered = renderSlide(slide, { math: PLAIN_MATH, resolveSrc: (src) => src });
     expect(rendered.querySelector('.katex-error')).toBeNull();
     expect(rendered.querySelector('.katex-html .step-1')?.textContent).toContain('+');
     expect(rendered.querySelector('.katex-html .step-2')?.textContent).toContain('ρ');
@@ -85,7 +86,7 @@ describe('term markers', () => {
 
   it('still refuses every other HTML extension', () => {
     const slide = slideWith([equation(String.raw`$\htmlStyle{color:red}{x} + \href{https://x.y}{z}$`)], []);
-    const rendered = renderSlide(slide, { resolveSrc: (src) => src });
+    const rendered = renderSlide(slide, { math: PLAIN_MATH, resolveSrc: (src) => src });
     expect(rendered.querySelector('a[href]')).toBeNull();
     // The TeX source keeps its text in the annotation; nothing is painted from it.
     expect(rendered.querySelector('.katex-html')!.innerHTML).not.toMatch(/color:\s*red/);
@@ -140,7 +141,7 @@ describe('term builds on the timeline', () => {
       { id: 'paint', trigger: click, action: { type: 'terms', target: 'eq', value: 'color', term: '2', color: 'rgb(1, 2, 3)' } },
     ]);
     const stage = document.createElement('div');
-    stage.appendChild(renderSlide(slide, { resolveSrc: (src) => src }));
+    stage.appendChild(renderSlide(slide, { math: PLAIN_MATH, resolveSrc: (src) => src }));
     const term = (label: string) => stage.querySelector<HTMLElement>(`.katex-html .step-${label}`)!;
     applyStaticSlideState(stage, slide, resolveState(slide, 1));
     expect(term('1').style.visibility).toBe('');

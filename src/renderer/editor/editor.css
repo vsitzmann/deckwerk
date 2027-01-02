@@ -5898,3 +5898,22 @@ button.ghost:hover:not(:disabled) { color: var(--text); background: transparent;
 #ctx-menu button:disabled { opacity: 0.4; cursor: default; }
 
 .video-editing-preview-options input[type="range"] { width: 100%; }
+
+/* Maths macros: the Design panel's summary and the preamble dialog. */
+.math-preamble-summary { overflow-wrap: anywhere; font-family: var(--mono); }
+.math-preamble-error { color: var(--danger); }
+.math-preamble-dialog { width: min(640px, calc(100vw - 48px)); }
+.math-preamble-hint, .math-preamble-status { margin: 0; color: var(--muted); font-size: 12px; }
+.math-preamble-status.math-preamble-error { color: var(--danger); }
+.workflow-dialog textarea.math-preamble-source { font: 12px/1.55 var(--mono); white-space: pre; }
+.math-preamble-preview {
+  display: grid;
+  margin: 0;
+  padding: 8px;
+  grid-template-columns: max-content 1fr;
+  gap: 6px 16px;
+  border: 1px solid var(--line);
+  list-style: none;
+}
+.math-preamble-preview li { display: contents; }
+.math-preamble-preview code { color: var(--muted); font: 12px var(--mono); }

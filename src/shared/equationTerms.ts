@@ -1,4 +1,5 @@
 import type { Slide, SlideElement, TimelineEntry } from './deck.js';
+import type { DeckMath } from './mathPreamble.js';
 
 /**
  * Terms of an equation, as builds see them.
@@ -47,11 +48,15 @@ export function trustTermMarker(context: { command?: string; class?: string }): 
     && classes.every((name) => name.startsWith(TERM_CLASS_PREFIX) && LABEL.test(name.slice(TERM_CLASS_PREFIX.length)));
 }
 
-/** The KaTeX options every renderer of slide maths adds for term markers. */
-export function katexTermOptions(): { trust: typeof trustTermMarker; macros: Record<string, string> } {
+/**
+ * The KaTeX options every renderer of slide maths adds: the term markers, and
+ * the deck's own macros when it has a preamble (shared/mathPreamble.ts, whose
+ * table already carries the markers).
+ */
+export function katexTermOptions(math?: DeckMath): { trust: typeof trustTermMarker; macros: Record<string, unknown> } {
   // A fresh macro table per render: KaTeX writes `\gdef`s into the object it
   // is handed, and one slide's definitions must not leak into the next.
-  return { trust: trustTermMarker, macros: { ...TERM_MACROS } };
+  return { trust: trustTermMarker, macros: { ...(math?.macros ?? TERM_MACROS) } };
 }
 
 /** The class a rendered term with this label carries. */

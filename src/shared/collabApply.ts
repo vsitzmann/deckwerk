@@ -254,6 +254,7 @@ function applyLenient(
       if (op.customThemes !== undefined) deck.customThemes = structuredClone(op.customThemes);
       if (op.layoutMasters !== undefined) deck.layoutMasters = structuredClone(op.layoutMasters);
       if (op.morphEasing !== undefined) deck.morphEasing = op.morphEasing;
+      if (op.mathPreamble !== undefined) deck.mathPreamble = op.mathPreamble;
       draft.touchProps();
       return;
     }

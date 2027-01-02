@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { describe, expect, it } from 'vitest';
 import { arrowHeadSize, shapeSvg } from '../src/shared/shapeSvg.js';
 import { emptyDeck, type SlideElement } from '../src/shared/deck.js';
@@ -91,7 +92,7 @@ describe('the curl class', () => {
     const slide = emptyDeck('Look').slides[0];
     slide.elements.push(rect({ style: { '--curl-color': 'rgba(0, 0, 0, 0.5)' } }));
     const stage = document.createElement('div');
-    stage.appendChild(renderSlide(slide, { resolveSrc: (src) => src }));
+    stage.appendChild(renderSlide(slide, { math: PLAIN_MATH, resolveSrc: (src) => src }));
     expect(stage.querySelector('[data-element-id="card"]')?.classList.contains('shadow-curved')).toBe(true);
     applyStaticSlideState(stage, slide, resolveState(slide, 0));
     expect(stage.querySelector('[data-element-id="card"]')?.classList.contains('shadow-curved')).toBe(true);

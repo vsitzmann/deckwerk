@@ -155,6 +155,7 @@ const UpdateDeckOperation = z.object({
   customThemes: DeckSchema.shape.customThemes.removeDefault().optional(),
   layoutMasters: DeckSchema.shape.layoutMasters.removeDefault().optional(),
   morphEasing: z.enum(['ease-in-out', 'ease-out', 'linear']).optional(),
+  mathPreamble: z.string().optional(),
 });
 /**
  * Replace every slide property except `elements`, so slide-level edits
@@ -407,6 +408,7 @@ function applyOperation(deck: Deck, operation: AgentOperation): void {
         deck.customThemes = structuredClone(operation.customThemes);
       }
       if (operation.morphEasing !== undefined) deck.morphEasing = operation.morphEasing;
+      if (operation.mathPreamble !== undefined) deck.mathPreamble = operation.mathPreamble;
       return;
     case 'setSlideProperties': {
       const at = requireSlideIndex(deck, operation.slideId);

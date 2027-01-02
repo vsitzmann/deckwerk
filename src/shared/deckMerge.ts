@@ -315,7 +315,7 @@ function withMergedComments(slide: Slide, base: Slide | undefined, local: Slide 
 
 const DECK_FIELDS = [
   'title', 'canvas', 'theme', 'themePreset', 'themeStyle', 'themeSelection',
-  'themeHistory', 'customThemes', 'layoutMasters', 'morphEasing',
+  'themeHistory', 'customThemes', 'layoutMasters', 'morphEasing', 'mathPreamble',
 ] as const;
 
 function deckFields(deck: Deck): Record<string, unknown> {

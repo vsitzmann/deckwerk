@@ -33,6 +33,7 @@ export async function writeHtmlScope(
   // The file lives one folder below the deck, so that is what its assets and
   // its stylesheet are relative to when the author opens it in a browser.
   const contents = slidesToHtml(slides, deck.canvas, {
+    mathPreamble: deck.mathPreamble,
     typeCss: PLAYER_TYPE_CSS,
     base: '../',
     theme: deck.theme,

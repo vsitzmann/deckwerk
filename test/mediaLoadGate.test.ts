@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseDeck, type Deck } from '../src/shared/deck.js';
 import { renderSlide } from '../src/renderer/player/render.js';
@@ -56,7 +57,7 @@ beforeEach(() => {
 
 describe('preview video load gate', () => {
   it('lets only a few preview videos fetch at once', () => {
-    const root = renderSlide(slideWithVideos(6), {
+    const root = renderSlide(slideWithVideos(6), { math: PLAIN_MATH,
       resolveSrc: (s) => `/x/${s}`,
       mediaPreload: 'metadata',
     });
@@ -72,7 +73,7 @@ describe('preview video load gate', () => {
   });
 
   it('promotes the next waiter when a loading video decodes its frame', () => {
-    const root = renderSlide(slideWithVideos(5), {
+    const root = renderSlide(slideWithVideos(5), { math: PLAIN_MATH,
       resolveSrc: (s) => `/x/${s}`,
       mediaPreload: 'metadata',
     });
@@ -83,7 +84,7 @@ describe('preview video load gate', () => {
   });
 
   it('promotes the next waiter when a loading video fails', () => {
-    const root = renderSlide(slideWithVideos(5), {
+    const root = renderSlide(slideWithVideos(5), { math: PLAIN_MATH,
       resolveSrc: (s) => `/x/${s}`,
       mediaPreload: 'metadata',
     });
@@ -93,7 +94,7 @@ describe('preview video load gate', () => {
   });
 
   it('never gates the live player, where playback is imminent', () => {
-    const root = renderSlide(slideWithVideos(6), {
+    const root = renderSlide(slideWithVideos(6), { math: PLAIN_MATH,
       resolveSrc: (s) => `/x/${s}`,
       mediaPreload: 'auto',
     });
@@ -115,7 +116,7 @@ describe('preview video load gate', () => {
 describe('preview frame recovery', () => {
   function mount(count: number): HTMLElement {
     const host = document.createElement('div');
-    host.appendChild(renderSlide(slideWithVideos(count), {
+    host.appendChild(renderSlide(slideWithVideos(count), { math: PLAIN_MATH,
       resolveSrc: (s) => `/x/${s}`,
       mediaPreload: 'metadata',
     }));
@@ -224,7 +225,7 @@ describe('aborted preview loads come back', () => {
 
   it('restores the source of an element the gate abandoned while detached', () => {
     const host = document.createElement('div');
-    host.appendChild(renderSlide(slideWithVideos(1), {
+    host.appendChild(renderSlide(slideWithVideos(1), { math: PLAIN_MATH,
       resolveSrc: (s) => `/x/${s}`,
       mediaPreload: 'metadata',
     }));
@@ -265,7 +266,7 @@ describe('aborted preview loads come back', () => {
  */
 describe('preview stills', () => {
   it('lets one element per frame fetch, and releases the others', () => {
-    const root = renderSlide(slideWithVideos(1), {
+    const root = renderSlide(slideWithVideos(1), { math: PLAIN_MATH,
       resolveSrc: () => '/x/one-clip.05a38d7a.mp4',
       mediaPreload: 'metadata',
     });
@@ -290,7 +291,7 @@ describe('preview stills', () => {
   });
 
   it('forgets and tears down an evicted surface waiting for a distinct frame', () => {
-    const root = renderSlide(slideWithVideos(1), {
+    const root = renderSlide(slideWithVideos(1), { math: PLAIN_MATH,
       resolveSrc: () => '/x/unique-frame.05a38d7a.mp4',
       mediaPreload: 'metadata',
     });
@@ -304,7 +305,7 @@ describe('preview stills', () => {
     expect(isGated(video)).toBe(false);
     expect(video.getAttribute('src')).toBeNull();
 
-    const retry = renderSlide(slideWithVideos(1), {
+    const retry = renderSlide(slideWithVideos(1), { math: PLAIN_MATH,
       resolveSrc: () => '/x/unique-frame.05a38d7a.mp4',
       mediaPreload: 'metadata',
     });

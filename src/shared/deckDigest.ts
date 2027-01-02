@@ -1,3 +1,4 @@
+import { deckMath, type MathMacro } from './mathPreamble.js';
 import { slideProgress } from './slideNumbering.js';
 import type { Deck, Slide, SlideElement } from './deck.js';
 
@@ -56,6 +57,11 @@ export interface DeckStyleDigest {
    * an `insertSlides` operation. Ids are placeholders and must be replaced.
    */
   slideTemplate: Slide;
+  /**
+   * The deck's maths macros (`Deck.mathPreamble`), so new slides write
+   * `\\norm{x}` where the deck does. Absent when the deck defines none.
+   */
+  math?: { macros: MathMacro[]; error: string | null };
 }
 
 const TITLE_CLASSES = ['role-title', 'title'];
@@ -111,7 +117,14 @@ export function deckStyleDigest(deck: Deck): DeckStyleDigest {
     palette: deck.themeStyle?.palette ?? [],
     backgrounds,
     slideTemplate: slideTemplate(deck, roles),
+    ...mathDigest(deck),
   };
+}
+
+function mathDigest(deck: Deck): Pick<DeckStyleDigest, 'math'> {
+  if (!deck.mathPreamble.trim()) return {};
+  const { defined, error } = deckMath(deck);
+  return { math: { macros: [...defined], error } };
 }
 
 /**

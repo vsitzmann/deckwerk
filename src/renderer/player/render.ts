@@ -21,6 +21,7 @@ import { DRAWS_PDF_PAGES, drawPdfPage } from './pdfPages.js';
 import renderMathInElement from 'katex/contrib/auto-render';
 import 'katex/dist/katex.min.css';
 import { katexTermOptions } from '@shared/equationTerms.js';
+import type { DeckMath } from '@shared/mathPreamble.js';
 
 /**
  * deck.json -> DOM.
@@ -35,6 +36,14 @@ import { katexTermOptions } from '@shared/equationTerms.js';
  */
 export interface RenderOptions {
   resolveSrc: (src: string) => string;
+  /**
+   * The deck's compiled maths preamble (`deckMath(deck)`), which every
+   * equation starts from. Required, not defaulted: a surface that forgot it
+   * would draw each macro as a red error while the canvas drew it as maths.
+   * A preview of something that is not the deck's own (a layout master, a
+   * media tile) passes `PLAIN_MATH`.
+   */
+  math: DeckMath;
   /**
    * How much of each video to fetch when the slide mounts.
    *
@@ -139,7 +148,7 @@ export function elementBody(node: HTMLElement): HTMLElement | SVGElement | null 
 export function applyVideoPlaybackState(
   video: HTMLVideoElement,
   el: Extract<SlideElement, { type: 'video' }>,
-  opts: RenderOptions,
+  opts: Pick<RenderOptions, 'resolveSrc'>,
 ): void {
   // Chromium refuses unmuted autoplay without a user gesture, so an unmuted
   // autoplaying video would silently never start. Muting is the only way the
@@ -281,7 +290,7 @@ export function syncShapeBody(
 export function applySlideRootStyles(
   root: HTMLElement,
   slide: Slide,
-  opts: RenderOptions,
+  opts: Pick<RenderOptions, 'resolveSrc'>,
 ): void {
   root.className = `slide layout-${slide.layout ?? 'freeform'}`;
   if (slide.background.color) root.style.background = slide.background.color;
@@ -776,7 +785,8 @@ function renderBody(el: SlideElement, opts: RenderOptions): HTMLElement | SVGEle
         strict: 'ignore',
         // Equation terms (`\step{2}{…}`) render as classed spans that term
         // builds and pulses address; nothing else KaTeX gates is trusted.
-        ...katexTermOptions(),
+        // The deck's preamble macros come with them.
+        ...katexTermOptions(opts.math),
       });
       const walker = document.createTreeWalker(content, NodeFilter.SHOW_TEXT);
       while (walker.nextNode()) {

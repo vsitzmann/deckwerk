@@ -192,7 +192,7 @@ function importedPage(): string {
       ],
     },
   ];
-  return slidesToHtml(slides, { w: 1920, h: 1080 }, { typeCss: PLAYER_TYPE_CSS });
+  return slidesToHtml(slides, { w: 1920, h: 1080 }, { mathPreamble: '', typeCss: PLAYER_TYPE_CSS });
 }
 
 function runElectron(jobPath: string): Promise<void> {

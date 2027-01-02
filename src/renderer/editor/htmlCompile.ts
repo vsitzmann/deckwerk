@@ -1,3 +1,4 @@
+import { deckMath } from '@shared/mathPreamble.js';
 import { AGENT_PROTOCOL_VERSION, type AgentTransaction } from '@shared/agent.js';
 import type { Deck, Slide } from '@shared/deck.js';
 import type { AuthoredHtmlFile } from '@shared/ipc.js';
@@ -82,6 +83,7 @@ export async function compileAuthoredHtml(
       // Not a fixed string: the asset host names the deck, so a second window
       // measuring its own authored HTML must not resolve against this one's.
       base: window.api.assetUrl(''),
+      mathPreamble: deck.mathPreamble,
     }));
     doc.close();
 
@@ -90,7 +92,7 @@ export async function compileAuthoredHtml(
     // KaTeX, against the frame's document. The page's inlined KaTeX *style*
     // still applies (its fonts are data: URIs), which is what makes the
     // rendered maths measure the same here as in any other browser.
-    renderAuthoredMath(doc, renderMathInElement as (el: Element, opts: unknown) => void);
+    renderAuthoredMath(doc, renderMathInElement as (el: Element, opts: unknown) => void, deckMath(deck).macros);
 
     // An image that has not arrived measures as nothing and a font that has
     // not arrived measures as the fallback — either one bakes wrong geometry

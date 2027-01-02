@@ -74,6 +74,7 @@ export async function compileHtmlToSlides(request: CompileRequest): Promise<Comp
         themeHref: request.deck.theme,
         canvas: request.deck.canvas,
         base: pathToFileURL(`${request.deckDir}/`).href,
+        mathPreamble: request.deck.mathPreamble,
       }),
       'utf8',
     );
@@ -120,6 +121,7 @@ export async function measureBuiltTextOverflows(
     await writeFile(
       pagePath,
       slidesToHtml(slides, deck.canvas, {
+        mathPreamble: deck.mathPreamble,
         typeCss: PLAYER_TYPE_CSS,
         // The page sits in a temp folder, so assets and theme.css resolve
         // against the deck itself.

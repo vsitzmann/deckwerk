@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { PLAIN_MATH } from '../src/shared/mathPreamble.js';
 import { describe, expect, it } from 'vitest';
 import type { SlideElement } from '../src/shared/deck.js';
 import { applyElementBoxStyles, renderElement } from '../src/renderer/player/render.js';
@@ -17,7 +18,7 @@ const resolveSrc = (src: string) => `deck://deck/${src}`;
 
 describe('deck-relative url() in an element’s own CSS', () => {
   it('points a picture-filled title at the deck’s file, not the app’s page', () => {
-    const node = renderElement(filled, { resolveSrc });
+    const node = renderElement(filled, { math: PLAIN_MATH, resolveSrc });
     expect(node.style.backgroundImage).toContain('deck://deck/assets/title-code.png');
   });
 
